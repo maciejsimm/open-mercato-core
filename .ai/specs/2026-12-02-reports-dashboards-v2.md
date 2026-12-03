@@ -1,6 +1,6 @@
 # Reports: Dashboards v2
 
-> **Status:** Draft (2026-12-02). Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
+> **Status:** In progress (2026-12-03). Phases 1–4 implemented on PR #1; the Playwright integration test `TC-REPORTS-005` and UI QA with screenshots are still open (they need a running app and Postgres), so this spec is not yet Implemented. Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
 > **Decisions applied:** D6 (add "run as specified user"), D7 (materialised tiles).
 
 ## TLDR
@@ -98,10 +98,12 @@ Rules:
 | Method & path | Change |
 |---|---|
 | `POST /api/reports/dashboards/:id/tiles/:tileId/run` | new; `{ params, filters, viewAsUserId? }`; per-tile result with `asOf`, `materialized`, `status` |
-| `POST /api/reports/dashboards/:id/run` | PDF/schedule use only; concurrency 4 |
+| `POST /api/reports/dashboards/:id/run` | embeds, PDF and schedules; concurrency 4; per-tile `status`; `runAs` in the response |
 | `GET /api/reports/datasets/:id/values` | new; distinct values for filters |
 | `PUT /api/reports/dashboards/:id` | validates tile kinds, filters, run-as rules |
+| `GET /api/reports/dashboards/:id/run-as` | new; current identity (`mode`, `runAsUserId`, `runAsUserName`, `allowViewAs`) |
 | `PUT /api/reports/dashboards/:id/run-as` | new; `reports.dashboard.run_as`; audited |
+| `POST /api/reports/reports/:id/run` | gains `drill` (≤ 10 AND filters, not saved, never cached) |
 
 AI/MCP tools: `reports.run_dashboard_tile`, `reports.list_dashboards`.
 
@@ -152,7 +154,52 @@ New keys `reports.dashboard.tile.kind.*`, `reports.dashboard.filters.*`, `report
 - **Severity:** Medium
 - **Mitigation:** 3 in flight per page, tenant semaphore (spec 3), materialisation for heavy dashboards.
 
+## Implementation Status
+
+| Phase | Item | Status | Where |
+|---|---|---|---|
+| 1 | Per-tile endpoint, one shared tile runner that never throws (per-tile `status` `ok`/`too_heavy`/`forbidden`/`error`) | Done | `api/dashboards/[id]/tiles/[tileId]/run/route.ts`, `lib/dashboard-tile-run.ts`, `lib/dashboard-request.ts` |
+| 1 | Progressive loading: ≤ 3 in flight, visible tiles first (`IntersectionObserver`), `interactive` on first paint, `run` + cache bypass on Refresh, retry, debounced re-run on parameter/filter change | Done | `lib/tile-queue.ts`, `backend/reports/dashboards/[id]/useDashboardTiles.ts` |
+| 1 | All-tiles endpoint on the shared runner, concurrency 4 | Done | `api/dashboards/[id]/run/route.ts` |
+| 1 | Real `summary` (table, ≤ 10 rows) / `chart-only` (no header) variants; mobile order by reflow | Done | `backend/reports/dashboards/[id]/page.tsx`, `lib/dashboard-layout.ts` |
+| 2 | `metric` (target number/parameter, thresholds, previous period / same period last year), `gauge` (SVG, bands), `text` (safe markdown), `record_list` (≤ 5 columns, ≤ 20 rows, record links) | Done | `lib/dashboard-tiles.ts`, `lib/markdown.ts`, `backend/reports/dashboards/[id]/TileKinds.tsx`, `TileSettingsDialog.tsx`, `data/validators.ts` |
+| 2 | Non-report tiles in the dashboard PDF | Done | `lib/export-job.ts` |
+| 3 | Filters (≤ 5; field or static source; single / multi / date range; defaults), per-tile mappings, ignored-filter icon | Done | `lib/dashboard-filters.ts`, `DashboardFiltersBar.tsx`, `DashboardSettingsPanel.tsx` |
+| 3 | `GET /datasets/:id/values` | Done | `api/datasets/[id]/values/route.ts`, `lib/dataset-values.ts` |
+| 3 | Drill-down from table groups, cartesian chart points and metrics; report page runs `drill` with a notice | Done | `lib/drill.ts`, `widgets/ReportChart.tsx`, `ReportResultView.tsx`, `api/reports/[id]/run/route.ts`, `backend/reports/[id]/page.tsx` |
+| 4 | "As of" (header = oldest tile, tile on hover), Refresh, auto-refresh 5/15/60 paused when hidden | Done | `useDashboardTiles.ts`, `page.tsx` |
+| 4 | Breakpoint layouts `lg`/`md`/`sm` (stored when edited, reflow otherwise), layout switcher + reset, kind picker, duplicate tile, keyboard move/resize | Done | `lib/dashboard-layout.ts`, `DashboardGrid.tsx`, `grid.ts`, `page.tsx` |
+| 4 | Run-as modes, view-as, live running-user check, field ACL intersection, setter rules, tenant limit, audit + `reports.dashboard.run_as_changed`, banner | Done | `lib/dashboard-run-as.ts`, `commands/dashboard.ts`, `api/dashboards/[id]/run-as/route.ts`, `events.ts`, `acl.ts`, `setup.ts` |
+| 4 | Migration (`filters_json`, `run_as_mode`, `run_as_user_id`, `allow_view_as`, `refresh_interval_minutes`) | Done | `migrations/Migration20261206120000.ts` + snapshot |
+| — | AI tools `reports.list_dashboards`, `reports.run_dashboard_tile` | Done | `ai-tools.ts` |
+| — | i18n (en/de/es/ko/pl) | Done | `i18n/*.json` |
+| — | Unit tests | Done | `__tests__/dashboards-v2-lib.test.ts`, `dashboard-tile-run.test.ts`, `validators.test.ts`, `ai-tools.test.ts`, `dashboard-view.test.tsx`, `embed-card-run.test.tsx` |
+| — | Integration test `TC-REPORTS-005` (per-tile runs, filters, values, drill, run-as API) | Written, not run | `__integration__/TC-REPORTS-005.spec.ts` |
+| — | Browser checks: slow-tile progressive load, run-as row visibility with a second user, UI screenshots | Open | needs a running app |
+
+## As-built notes
+
+Deviations from the design above, and choices made where the spec was open:
+
+1. **The all-tiles endpoint runs on the `run` tier, not `async`.** `runInTier` has no async tier; a tile over budget answers `too_heavy`. The endpoint also stays the embed host's data source (record-page embeds of dashboards), not only PDF and schedules.
+2. **A `too_heavy` tile shows the shared "too heavy" notice** with the row estimate and a link to the report; there is no per-tile "Run in background" button (the report page has it).
+3. **Materialised results are read only when no dashboard filter narrows the tile**, because materialisations are computed for the report's own filters. For `specified_user` dashboards the materialisation is read with the running user's visibility fingerprint, so one result is shared by all viewers whenever it matches that user (D7). Metric and gauge tiles always run their single aggregate (cached).
+4. **Metric comparison** binds parameters first, then shifts every bound date range (`between` literal or `gte` + `lte` pair). Whole calendar months shift by their month count (Q2 → Q1, March → February); other ranges shift by their own duration; "same period last year" keeps month ends (29 Feb → 28 Feb). Without a date range the tile shows "comparison needs a date range" (`comparisonAvailable: false`).
+5. **Dashboard filters** are validated by zod (≤ 5, unique ids, mappings only to declared filters). Mappings pointing at a field the tile's dataset does not have are reported as ignored instead of failing. A `date_range` filter needs no value source; the editor stores it with a placeholder static source. The filter bar offers the date range tokens; a custom `{ from, to }` range is accepted by the API (and AI tool) but has no picker yet.
+6. **Distinct values** need `reports.view`; they run in the `interactive` tier, refuse date, JSON and encrypted fields, search text fields in SQL and other kinds (FK labels) by label after the aggregate, and enforce the viewer's field ACL.
+7. **Drill-down** adds `drill` (≤ 10 filters, ops `eq`/`in`/`is_null`/`gte`/`lte`) to the report run; drilled runs are never cached, materialised or escalated (over budget answers `too_heavy`), and "Count all" is hidden while drilled. The drill carries the tile's dashboard filters and parameters. Pie and donut charts do not drill (no point click handler in the chart component); drilling to the next grouping level or to the flat record list stays with spec 7. Drill-down always runs as the viewer; from a `specified_user` dashboard the report page shows a notice that numbers may differ.
+8. **Record links** come from a new optional `Dataset.recordHref` (`{id}` template), set for `sales.orders`, `sales.quotes`, `customers.deals` and `catalog.products` (an additive DSL change). Record lists add the `id` column only when the dataset has a link.
+9. **View-as "below in the org tree"** means the target user's home organization is in the viewer's organization subtree (`descendantIds`); viewing as yourself is always allowed. The candidate picker lists principals from `/api/reports/share-principals`; the server enforces the rule. The run-as user picker uses the same list.
+10. **Running-user validity is checked live** on every tile run: a deleted user or a user moved to another tenant/organization answers `409 run_as_user_invalid`, and the tiles show the error until an admin changes the identity.
+11. **`reports.dashboard.run_as` and `reports.dashboard.view_as` are granted to `admin` only** by default. Existing tenants need `yarn mercato auth sync-role-acls`. Switching a dashboard back to `viewer` also needs `reports.dashboard.run_as`.
+12. **The dashboard PDF still runs as the exporting user**, not as the run-as user (printing is an export by the requester; spec 4 note 10 stands).
+13. **Breakpoints in the editor:** the layout switcher (Desktop / Tablet / Phone) narrows the canvas to preview `md` / `sm`. Moving a tile there stores that breakpoint's layout; "Reset to automatic layout" removes it. Tiles added after a breakpoint was edited are appended by reflow below the edited ones.
+14. **Keyboard:** a focused tile moves with the arrow keys and resizes with Shift + arrows (one cell per press, clamped to the grid).
+
 ## Changelog
 
 ### 2026-12-02
 - Draft created (decisions D6, D7).
+
+### 2026-12-03
+- Phases 1–4 implemented on PR #1 (per-tile execution and progressive loading, metric/gauge/text/record-list tiles, dashboard filters and values endpoint, drill-down, as-of and refresh, breakpoint layouts and keyboard editing, run-as / view-as identity, AI tools). Unit tests added; `TC-REPORTS-005` written. Status: In progress until the integration test and UI QA run against a live app.
