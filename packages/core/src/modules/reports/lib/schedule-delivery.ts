@@ -12,6 +12,8 @@ export type DeliveryGroup = {
   /** Identity the group's single execution runs as. */
   runAsUserId: string
   emails: string[]
+  /** Users in the group (stored-file link fallback ownership). */
+  userIds: string[]
 }
 
 export type DeliveryPlan = {
@@ -43,8 +45,11 @@ export function planRecipientDelivery(
     }
     const key = rowScope === 'organization' ? `features:${featureFingerprint(evaluation.userFeatures)}` : `user:${evaluation.userId}`
     const existing = groups.get(key)
-    if (existing) existing.emails.push(evaluation.email)
-    else groups.set(key, { runAsUserId: evaluation.userId, emails: [evaluation.email] })
+    if (existing) {
+      existing.emails.push(evaluation.email)
+      existing.userIds.push(evaluation.userId)
+    }
+    else groups.set(key, { runAsUserId: evaluation.userId, emails: [evaluation.email], userIds: [evaluation.userId] })
   }
   return { groups: Array.from(groups.values()), skipped }
 }

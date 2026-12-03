@@ -4,6 +4,7 @@ import { estimateReportRows, executeReport } from '../lib/execute'
 import { reportDefinitionSchema } from '../data/validators'
 import { serializeReportResult } from '../lib/export'
 import { buildXlsx } from '../lib/xlsx'
+import { readZip } from './support/zip'
 import { memoryAggregateCalls, memoryDeps } from './support/memory-aggregate'
 
 jest.mock('../lib/sql/aggregate', () => {
@@ -233,24 +234,7 @@ describe('F19 — column descriptors + currency handling', () => {
   })
 })
 
-/** Read a STORED zip (no compression) into name → utf8 content. */
-function readStoredZip(buffer: Buffer): Record<string, string> {
-  const out: Record<string, string> = {}
-  let offset = 0
-  while (buffer.readUInt32LE(offset) === 0x04034b50) {
-    const method = buffer.readUInt16LE(offset + 8)
-    expect(method).toBe(0)
-    const size = buffer.readUInt32LE(offset + 18)
-    const nameLength = buffer.readUInt16LE(offset + 26)
-    const extraLength = buffer.readUInt16LE(offset + 28)
-    const name = buffer.subarray(offset + 30, offset + 30 + nameLength).toString('utf8')
-    const start = offset + 30 + nameLength + extraLength
-    out[name] = buffer.subarray(start, start + size).toString('utf8')
-    offset = start + size
-  }
-  expect(buffer.readUInt32LE(offset)).toBe(0x02014b50)
-  return out
-}
+const readStoredZip = readZip
 
 describe('Q10 / 3.6b — XLSX export', () => {
   test('workbook has the OOXML parts and typed cells', () => {

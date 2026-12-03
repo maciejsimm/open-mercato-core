@@ -17,6 +17,10 @@ export type BuiltAttachments = {
   attachments: EmailAttachment[]
   /** Formats left out because the aggregate size exceeded the limit (delivered as an in-app link). */
   omitted: string[]
+  /** The omitted artifacts themselves, in order, for the stored-file link fallback. */
+  omittedArtifacts: ReportSerializedExport[]
+  /** Sanitized file base name used for attachments and stored files. */
+  baseName: string
 }
 
 /**
@@ -33,6 +37,7 @@ export function buildEmailAttachments(
 ): BuiltAttachments {
   const attachments: EmailAttachment[] = []
   const omitted: string[] = []
+  const omittedArtifacts: ReportSerializedExport[] = []
   let used = 0
   const safeBase = baseName.replace(/[^a-z0-9_\-]/gi, '_') || 'report'
   for (const artifact of artifacts) {
@@ -40,6 +45,7 @@ export function buildEmailAttachments(
     const encodedSize = base64EncodedLength(buffer.length)
     if (used + encodedSize > limitBytes) {
       omitted.push(artifact.fileExtension)
+      omittedArtifacts.push(artifact)
       continue
     }
     used += encodedSize
@@ -49,5 +55,5 @@ export function buildEmailAttachments(
       contentType: artifact.contentType,
     })
   }
-  return { attachments, omitted }
+  return { attachments, omitted, omittedArtifacts, baseName: safeBase }
 }

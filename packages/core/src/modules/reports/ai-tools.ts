@@ -6,6 +6,10 @@
  *   report escalates to a background execution and the tool returns its id.
  * - `reports.get_execution` — status (and, once completed, the first result
  *   page) of a background execution.
+ * - `reports.export_report` — exports a saved report as a file (CSV / XLSX /
+ *   JSON / PDF, spec `2026-12-02-reports-exports-and-pdf.md`) in the background
+ *   and returns the execution id; `reports.get_execution` reports its
+ *   download URL once the file is ready.
  * - `reports.cancel_execution` — cancels a pending/running execution (mutation,
  *   gated by the pending-action approval contract).
  *
@@ -96,6 +100,13 @@ const executionInput = z.object({
 })
 type ExecutionInput = z.infer<typeof executionInput>
 
+const exportReportInput = z.object({
+  reportId: z.string().uuid().describe('Id of the saved report to export.'),
+  format: z.enum(['csv', 'xlsx', 'json', 'pdf']).describe('File format.'),
+  params: z.record(z.string(), z.unknown()).optional().describe('Values for the report parameters, keyed by parameter key.'),
+})
+type ExportReportInput = z.infer<typeof exportReportInput>
+
 type RunBody = {
   mode?: string
   status?: string
@@ -146,9 +157,36 @@ const runReportTool: ReportsAiToolDefinition<RunReportInput> = {
   },
 }
 
+const exportReportTool: ReportsAiToolDefinition<ExportReportInput> = {
+  name: 'reports.export_report',
+  displayName: 'Export report',
+  description:
+    'Exports a saved report as a CSV, XLSX, JSON or PDF file in the background and returns `{ status: "running", executionId }`. Poll `reports.get_execution` until it is completed, then share its `downloadUrl` (only the requester can download). The requester is also notified when the file is ready.',
+  inputSchema: exportReportInput as z.ZodType<ExportReportInput>,
+  requiredFeatures: ['reports.view', 'reports.export'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = exportReportInput.parse(rawInput)
+    const response = await runnerFactory(ctx).run<{ executionId?: string; progressJobId?: string | null; format?: string }>({
+      method: 'POST',
+      path: `/reports/reports/${encodeURIComponent(input.reportId)}/export`,
+      body: { format: input.format, mode: 'async', params: input.params ?? {} },
+    })
+    if (!response.success) throw failure(response, `Failed to export report "${input.reportId}"`)
+    const body = response.data ?? {}
+    if (typeof body.executionId !== 'string') throw new Error('Export did not return an execution id')
+    return { status: 'running', executionId: body.executionId, progressJobId: body.progressJobId ?? null, format: input.format }
+  },
+}
+
 type ExecutionStatus = {
   id?: string
-  reportId?: string
+  reportId?: string | null
+  dashboardId?: string | null
+  format?: string | null
+  downloadUrl?: string | null
   status?: string
   rowCount?: number | null
   error?: string | null
@@ -160,7 +198,7 @@ const getExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
   name: 'reports.get_execution',
   displayName: 'Get report execution',
   description:
-    'Returns the status of a background report execution (pending, running, completed, failed, cancelled). Once completed it also returns the first result rows (at most 50).',
+    'Returns the status of a background report execution or export (pending, running, completed, failed, cancelled). Once completed, an export returns its `downloadUrl`; a background run returns the first result rows (at most 50).',
   inputSchema: executionInput as z.ZodType<ExecutionInput>,
   requiredFeatures: ['reports.view'],
   tags: ['read', 'reports'],
@@ -178,13 +216,16 @@ const getExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
     const summary = {
       executionId: input.executionId,
       reportId: status.reportId ?? null,
+      dashboardId: status.dashboardId ?? null,
+      format: status.format ?? null,
+      downloadUrl: status.downloadUrl ?? null,
       status: status.status ?? 'unknown',
       rowCount: status.rowCount ?? null,
       error: status.error ?? null,
       asOf: status.asOf ?? null,
       cancelRequested: status.cancelRequested === true,
     }
-    if (status.status !== 'completed') return summary
+    if (status.status !== 'completed' || status.downloadUrl) return summary
     const page = await runner.run<{ rows?: unknown; total?: number }>({
       method: 'GET',
       path: `/reports/executions/${encodeURIComponent(input.executionId)}/result`,
@@ -236,6 +277,7 @@ const cancelExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
 export const aiTools: ReportsAiToolDefinition[] = [
   runReportTool as ReportsAiToolDefinition,
   getExecutionTool as ReportsAiToolDefinition,
+  exportReportTool as ReportsAiToolDefinition,
   cancelExecutionTool as ReportsAiToolDefinition,
 ]
 

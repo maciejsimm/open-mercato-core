@@ -12,7 +12,10 @@ export const metadata = {
 
 const executionStatusSchema = z.object({
   id: z.string().uuid(),
-  reportId: z.string().uuid(),
+  reportId: z.string().uuid().nullable(),
+  dashboardId: z.string().uuid().nullable().optional(),
+  format: z.string().nullable().optional(),
+  downloadUrl: z.string().nullable().optional(),
   status: z.enum(['pending', 'running', 'completed', 'failed', 'cancelled']),
   tier: z.enum(['interactive', 'run', 'async']).nullable(),
   progressJobId: z.string().uuid().nullable(),
@@ -27,7 +30,7 @@ const executionStatusSchema = z.object({
 
 const STATUS_FIELDS = [
   'id', 'tenantId', 'organizationId', 'reportId', 'requestedByUserId', 'status', 'tier', 'progressJobId',
-  'cancelRequestedAt', 'asOf', 'rowCount', 'startedAt', 'completedAt', 'errorText',
+  'cancelRequestedAt', 'asOf', 'rowCount', 'startedAt', 'completedAt', 'errorText', 'dashboardId', 'format', 'resultAttachmentId',
 ] as const
 
 /**
@@ -62,7 +65,11 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   return NextResponse.json({
     ...(rows ? { rows } : {}),
     id: execution.id,
-    reportId: execution.reportId,
+    reportId: execution.reportId ?? null,
+    dashboardId: execution.dashboardId ?? null,
+    format: execution.format ?? null,
+    downloadUrl:
+      execution.status === 'completed' && execution.resultAttachmentId ? `/api/reports/executions/${execution.id}/download` : null,
     status: execution.status,
     tier: execution.tier ?? null,
     progressJobId: execution.progressJobId ?? null,

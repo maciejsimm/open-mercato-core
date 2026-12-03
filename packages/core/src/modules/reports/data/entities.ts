@@ -322,6 +322,11 @@ export class Report {
 @Index({ name: 'reports_executions_started_at_idx', properties: ['startedAt'] })
 @Index({ name: 'reports_executions_requester_idx', properties: ['tenantId', 'organizationId', 'requestedByUserId', 'createdAt'] })
 @Index({ name: 'reports_executions_dedupe_idx', properties: ['tenantId', 'organizationId', 'reportId', 'paramsHash', 'status'] })
+@Index({
+  name: 'reports_executions_attachment_idx',
+  expression:
+    'create index "reports_executions_attachment_idx" on "reports_executions" ("result_attachment_id") where "result_attachment_id" is not null',
+})
 export class ReportExecution {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -332,8 +337,17 @@ export class ReportExecution {
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
 
-  @Property({ name: 'report_id', type: 'uuid' })
-  reportId!: string
+  /** Report this execution ran; null for dashboard exports (`dashboard_id` set instead). */
+  @Property({ name: 'report_id', type: 'uuid', nullable: true })
+  reportId?: string | null
+
+  /** Dashboard of a dashboard PDF export. */
+  @Property({ name: 'dashboard_id', type: 'uuid', nullable: true })
+  dashboardId?: string | null
+
+  /** Export file format (`csv` / `xlsx` / `json` / `pdf`) when the execution produced a file. */
+  @Property({ type: 'text', nullable: true })
+  format?: string | null
 
   @Property({ name: 'schedule_id', type: 'uuid', nullable: true })
   scheduleId?: string | null
@@ -354,7 +368,7 @@ export class ReportExecution {
   @Property({ name: 'progress_job_id', type: 'uuid', nullable: true })
   progressJobId?: string | null
 
-  /** Reserved for attachment-stored results (streaming exports, spec 4). */
+  /** Export file stored in the attachments module (private partition, owner `reports:execution`). */
   @Property({ name: 'result_attachment_id', type: 'uuid', nullable: true })
   resultAttachmentId?: string | null
 

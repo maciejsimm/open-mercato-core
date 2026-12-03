@@ -10,8 +10,8 @@ import { createModuleQueue, type Queue } from '@open-mercato/queue'
  *   `{ scheduleId, tenantId, organizationId }`.
  * - `reports-async-execute`: ad-hoc async report runs (used when a sync
  *   run would exceed `OM_REPORTS_INMEMORY_CAP`).
- * - `reports-export-build`: writes a finished export artifact to the
- *   attachments module after a schedule or async run.
+ * - `reports-export-build`: builds an export file (CSV / XLSX / JSON /
+ *   PDF, report or dashboard) and stores it in the attachments module.
  */
 export const REPORTS_SCHEDULE_RUNNER_QUEUE = 'reports-schedule-runner'
 export const REPORTS_SCHEDULE_EXECUTE_QUEUE = 'reports-schedule-execute'
@@ -53,16 +53,27 @@ export type AsyncExecuteJob = {
 }
 
 export type ExportBuildJob = {
-  reportId: string
+  /** `reports_executions` row created by the dispatching request (tracks status, file and progress). */
+  executionId?: string
+  /** ProgressJob tracking the export (cancellable). */
+  progressJobId?: string
+  /** Report to export (report exports). */
+  reportId?: string
+  /** Dashboard to export (dashboard PDF exports). */
+  dashboardId?: string
   tenantId: string
   organizationId: string
-  format: 'csv' | 'xlsx' | 'json' | 'xml' | 'markdown'
+  format: 'csv' | 'xlsx' | 'json' | 'pdf' | 'xml' | 'markdown'
   /** Schedule that requested this export (optional). */
   scheduleId?: string
   /** Pre-resolved parameter values. */
   params?: Record<string, unknown>
   /** User the export executes as (live ACL re-resolved in the worker). */
   requestedByUserId?: string
+  /** Requester's locale at dispatch (headers, PDF labels). */
+  locale?: string
+  /** IANA timezone for "As of" and dates in the PDF (default `UTC`). */
+  timeZone?: string
 }
 
 /**

@@ -606,7 +606,7 @@ const recipientSchema = z.union([
 ])
 export type ScheduleRecipient = z.infer<typeof recipientSchema>
 
-export const SCHEDULE_FORMATS = ['csv', 'xlsx', 'json', 'xml', 'markdown'] as const
+export const SCHEDULE_FORMATS = ['csv', 'xlsx', 'json', 'xml', 'markdown', 'pdf'] as const
 export type ScheduleFormat = (typeof SCHEDULE_FORMATS)[number]
 
 const scheduleFormatsSchema = z

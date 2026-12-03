@@ -50,6 +50,9 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   if (!execution || (execution.requestedByUserId !== access.userId && !isReportsAdmin(access.userFeatures))) {
     return NextResponse.json({ error: { code: 'REPORT_EXECUTION_NOT_FOUND', message: 'Execution not found' } }, { status: 404 })
   }
+  if (!execution.reportId) {
+    return NextResponse.json({ error: { code: 'REPORT_EXECUTION_NOT_FOUND', message: 'Execution not found' } }, { status: 404 })
+  }
   const report = await loadScopedReport(em, execution.reportId, scope)
   if (!report || !(await canRunReport(em, report, access))) {
     return NextResponse.json({ error: { code: 'REPORT_FOLDER_FORBIDDEN', message: 'You do not have access to this report' } }, { status: 403 })

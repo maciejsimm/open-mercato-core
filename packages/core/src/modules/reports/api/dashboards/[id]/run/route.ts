@@ -17,6 +17,7 @@ import { canRunReport, loadScopedEmbed, markArtifactExecuted } from '../../../..
 import { classifyRunError, embedBindingMissingResponse } from '../../../../lib/run-errors'
 import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
 import type { ReportsAccess } from '../../../../lib/access'
+import { mapWithConcurrency, mergeTileParams } from '../../../../lib/dashboard-params'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -189,20 +190,6 @@ type RunTileContext = {
 
 const TILE_CONCURRENCY = 2
 
-async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length)
-  let next = 0
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next
-      next += 1
-      out[index] = await fn(items[index])
-    }
-  })
-  await Promise.all(workers)
-  return out
-}
-
 async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<TileResult> {
   try {
     const report = await ctx.em.findOne(Report, {
@@ -303,31 +290,6 @@ async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<T
 
 function tileError(tile: DashboardTileInput, code: string, message: string): TileResult {
   return { tileId: tile.id, reportId: tile.reportId, mode: tile.mode, error: { code, message } }
-}
-
-/**
- * Merge dashboard-level params with per-tile param bindings. The tile bindings
- * are evaluated per-source:
- * - `literal`     → the literal value wins.
- * - `parameter`   → look up the value in the dashboard params map.
- * - `record-field`→ ignored at run-time (only meaningful for record-embed-host).
- */
-function mergeTileParams(
-  dashboardParams: Record<string, unknown>,
-  bindings: DashboardTileInput['paramBindings'],
-): Record<string, unknown> {
-  if (!bindings) return { ...dashboardParams }
-  const out: Record<string, unknown> = { ...dashboardParams }
-  for (const [paramKey, binding] of Object.entries(bindings)) {
-    if (binding.source === 'literal') {
-      out[paramKey] = binding.value
-    } else if (binding.source === 'parameter') {
-      const source = binding.parameter
-      if (dashboardParams[source] !== undefined) out[paramKey] = dashboardParams[source]
-    }
-    // 'record-field' is a no-op here; it's resolved by record-embed-host (Step 3.11).
-  }
-  return out
 }
 
 export const openApi = {

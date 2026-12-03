@@ -20,7 +20,7 @@ export function dayOfWeekLabel(day: DayOfWeek, t: TranslateFn): string {
 
 export function formatLabel(format: ScheduleFormat, t: TranslateFn): string {
   const fallbacks: Record<ScheduleFormat, string> = {
-    csv: 'CSV', xlsx: 'Excel (XLSX)', json: 'JSON', xml: 'XML', markdown: 'Markdown',
+    csv: 'CSV', xlsx: 'Excel (XLSX)', json: 'JSON', xml: 'XML', markdown: 'Markdown', pdf: 'PDF',
   }
   return t(`reports.schedules.formats.${format}`, fallbacks[format])
 }

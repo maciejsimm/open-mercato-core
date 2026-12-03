@@ -14,6 +14,8 @@ import {
 } from '../../../../lib/export'
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../../../../lib/field-redact'
 import { canRunReport, loadScopedReport } from '../../../../lib/report-access'
+import { canDownloadExecutionFile, isExecutionFileOwner } from '../../../../lib/export-access'
+import { readExportFile } from '../../../../lib/export-storage'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -24,10 +26,20 @@ function notFound() {
   return NextResponse.json({ error: { code: 'REPORT_EXECUTION_NOT_FOUND', message: 'Execution not found' } }, { status: 404 })
 }
 
+function notReady() {
+  return NextResponse.json(
+    { error: { code: 'REPORT_EXECUTION_NOT_READY', message: 'Execution has not completed' } },
+    { status: 409 },
+  )
+}
+
 /**
- * Download a completed async execution. Only the requester may download,
- * and access is re-checked now (folder ACL + field ACL against the live
- * grants), so a revoked share or field permission stops the download.
+ * Download a completed execution. Export files (CSV / XLSX / JSON / PDF)
+ * stream from attachments; older async run results are serialized from the
+ * stored rows in `?format=`. Only the requester (or, for a scheduled run's
+ * stored file, one of its recipients) may download, and access is
+ * re-checked now (folder ACL + field ACL against the live grants), so a
+ * revoked share or field permission stops the download.
  */
 export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const executionId = ctx.params?.id
@@ -35,7 +47,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const url = new URL(req.url)
   const rawFormat = url.searchParams.get('format')
   const format = rawFormat ? normalizeReportExportFormat(rawFormat) : 'csv'
-  if (!format) {
+  if (!format && rawFormat?.trim().toLowerCase() !== 'pdf') {
     return NextResponse.json(
       {
         error: {
@@ -48,7 +60,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   }
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
-  const { access, em } = resolved
+  const { access, auth, container, em } = resolved
   const execution = await findOneWithDecryption(
     em,
     ReportExecution,
@@ -56,11 +68,29 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     {},
     { tenantId: access.tenantId, organizationId: access.organizationId },
   )
-  if (!execution || execution.requestedByUserId !== access.userId) return notFound()
-  if (execution.status !== 'completed' || !execution.resultJson || !execution.resultMetaJson) {
+  if (!execution || !isExecutionFileOwner(execution, access.userId)) return notFound()
+  if (execution.resultAttachmentId) {
+    if (execution.status !== 'completed') return notReady()
+    if (!(await canDownloadExecutionFile(em, execution, access))) return notFound()
+    const file = await readExportFile(container, { attachmentId: execution.resultAttachmentId, executionId: execution.id, auth })
+    if (!file) return notFound()
+    const fileMeta = (execution.resultMetaJson as { file?: { fileName?: string; contentType?: string } } | null)?.file
+    const fileName = (fileMeta?.fileName ?? `report.${execution.format ?? 'csv'}`).replace(/["\r\n]/g, '_')
+    return new NextResponse(new Uint8Array(file.buffer), {
+      status: 200,
+      headers: {
+        'content-type': fileMeta?.contentType ?? file.mimeType,
+        'content-disposition': `attachment; filename="${fileName}"`,
+        'cache-control': 'no-store',
+      },
+    })
+  }
+  if (execution.requestedByUserId !== access.userId || !execution.reportId) return notFound()
+  if (execution.status !== 'completed' || !execution.resultJson || !execution.resultMetaJson) return notReady()
+  if (!format) {
     return NextResponse.json(
-      { error: { code: 'REPORT_EXECUTION_NOT_READY', message: 'Execution has not completed' } },
-      { status: 409 },
+      { error: { code: 'REPORT_EXPORT_FORMAT_UNSUPPORTED', message: `Format '${rawFormat}' is not available for this result.` } },
+      { status: 400 },
     )
   }
   const report = await loadScopedReport(em, execution.reportId, access)
@@ -108,12 +138,14 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
 
 export const openApi = {
   tag: reportsTag,
-  summary: 'Download an async report execution',
+  summary: 'Download a report execution',
   methods: {
     GET: {
-      summary: 'Download a completed async execution (csv / xlsx / json / xml / markdown)',
+      summary: 'Download a completed export file or async run result',
+      description:
+        'Export executions (CSV / XLSX / JSON / PDF, report or dashboard) stream the stored file from the attachments module after re-checking requester (or scheduled-delivery recipient), folder ACL and field ACL. Async run results without a stored file are serialized from the stored rows in `?format=` (csv / xlsx / json / xml / markdown).',
       tags: [reportsTag],
-      responses: [{ status: 200, description: 'Serialized result file' }],
+      responses: [{ status: 200, description: 'File (Content-Disposition: attachment)' }],
       errors: [
         { status: 400, description: 'Unsupported format', schema: reportsErrorSchema },
         { status: 403, description: 'Field ACL no longer allows this result', schema: reportsErrorSchema },

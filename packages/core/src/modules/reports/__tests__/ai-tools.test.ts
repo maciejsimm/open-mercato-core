@@ -34,8 +34,9 @@ function stubRunner(responses: Array<{ success: boolean; statusCode: number; dat
 afterEach(() => setReportsAiRunnerFactory(null))
 
 describe('reports AI tools', () => {
-  it('declares run/get/cancel with read features; only cancel is a mutation', () => {
-    expect(aiTools.map((entry) => entry.name)).toEqual(['reports.run_report', 'reports.get_execution', 'reports.cancel_execution'])
+  it('declares run/get/export/cancel with read features; only cancel is a mutation', () => {
+    expect(aiTools.map((entry) => entry.name)).toEqual(['reports.run_report', 'reports.get_execution', 'reports.export_report', 'reports.cancel_execution'])
+    expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
     expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution'])
     expect(tool('reports.cancel_execution').loadBeforeRecord).toBeDefined()
@@ -86,6 +87,26 @@ describe('reports AI tools', () => {
     const run = stubRunner([{ success: true, statusCode: 200, data: { id: EXECUTION_ID, status: 'cancelled' } }])
     expect(await tool('reports.cancel_execution').handler({ executionId: EXECUTION_ID }, ctx)).toEqual({ executionId: EXECUTION_ID, status: 'cancelled' })
     expect(run).toHaveBeenCalledWith({ method: 'POST', path: `/reports/executions/${EXECUTION_ID}/cancel` })
+  })
+
+  it('export_report starts a background export and returns the execution id', async () => {
+    const run = stubRunner([{ success: true, statusCode: 202, data: { mode: 'async', format: 'pdf', executionId: EXECUTION_ID, progressJobId: 'p1' } }])
+    const result = await tool('reports.export_report').handler({ reportId: REPORT_ID, format: 'pdf', params: { region: 'EU' } }, ctx)
+    expect(run).toHaveBeenCalledWith({
+      method: 'POST',
+      path: `/reports/reports/${REPORT_ID}/export`,
+      body: { format: 'pdf', mode: 'async', params: { region: 'EU' } },
+    })
+    expect(result).toEqual({ status: 'running', executionId: EXECUTION_ID, progressJobId: 'p1', format: 'pdf' })
+    await expect(tool('reports.export_report').handler({ reportId: REPORT_ID, format: 'docx' }, ctx)).rejects.toThrow()
+  })
+
+  it('get_execution returns the download URL of a finished export without reading rows', async () => {
+    const run = stubRunner([{ success: true, statusCode: 200, data: { id: EXECUTION_ID, reportId: REPORT_ID, status: 'completed', format: 'xlsx', downloadUrl: `/api/reports/executions/${EXECUTION_ID}/download` } }])
+    const result = (await tool('reports.get_execution').handler({ executionId: EXECUTION_ID }, ctx)) as Record<string, unknown>
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ status: 'completed', format: 'xlsx', downloadUrl: `/api/reports/executions/${EXECUTION_ID}/download` })
+    expect(result.rows).toBeUndefined()
   })
 
   it('requires a tenant and validates ids', async () => {

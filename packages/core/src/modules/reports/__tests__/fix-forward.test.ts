@@ -89,10 +89,10 @@ describe('F-A5 — schedule policy and delivery plan', () => {
       { userId: 'c', email: 'c@x', allowed: false, userFeatures: new Set(['x']) },
     ]
     expect(planRecipientDelivery(evals, undefined)).toEqual({
-      groups: [{ runAsUserId: 'a', emails: ['a@x'] }, { runAsUserId: 'b', emails: ['b@x'] }],
+      groups: [{ runAsUserId: 'a', emails: ['a@x'], userIds: ['a'] }, { runAsUserId: 'b', emails: ['b@x'], userIds: ['b'] }],
       skipped: ['c@x'],
     })
-    expect(planRecipientDelivery(evals, 'organization').groups).toEqual([{ runAsUserId: 'a', emails: ['a@x', 'b@x'] }])
+    expect(planRecipientDelivery(evals, 'organization').groups).toEqual([{ runAsUserId: 'a', emails: ['a@x', 'b@x'], userIds: ['a', 'b'] }])
     expect(featureFingerprint(new Set(['x', 'y']))).toBe(featureFingerprint(new Set(['y', 'x'])))
   })
 })

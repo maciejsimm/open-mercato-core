@@ -15,9 +15,11 @@ export type ScheduledReportEmailProps = {
   /** Formatted header + up to a handful of preview rows (already formatted by `formatReportValue`). */
   previewTable?: { headers: string[]; rows: string[][] }
   reportUrl?: string
+  /** Files too large to attach, stored for download by the recipients (needs APP_URL). */
+  downloadLinks?: Array<{ label: string; url: string }>
 }
 
-export function ScheduledReportEmail({ copy, previewTable, reportUrl }: ScheduledReportEmailProps) {
+export function ScheduledReportEmail({ copy, previewTable, reportUrl, downloadLinks }: ScheduledReportEmailProps) {
   return (
     <Html>
       <Head />
@@ -48,6 +50,15 @@ export function ScheduledReportEmail({ copy, previewTable, reportUrl }: Schedule
               </table>
             ) : null}
             <Text style={paragraph}>{copy.attachmentsNote}</Text>
+            {downloadLinks && downloadLinks.length > 0 ? (
+              <Section>
+                {downloadLinks.map((link) => (
+                  <Text key={link.url} style={paragraph}>
+                    <Link href={link.url}>{link.label}</Link>
+                  </Text>
+                ))}
+              </Section>
+            ) : null}
             {reportUrl ? (
               <Text>
                 <Link href={reportUrl} style={button}>{copy.cta}</Link>

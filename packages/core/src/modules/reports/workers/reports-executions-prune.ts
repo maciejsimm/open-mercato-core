@@ -9,6 +9,10 @@ import {
   type ReportsPruneRunResult,
 } from '../lib/prune'
 import { readJobTenantId } from '../lib/queues'
+import { releaseExportFile } from '../lib/export-storage'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+
+const logger = createLogger('reports').child({ component: 'workers/executions-prune' })
 
 export const metadata = {
   queue: REPORTS_EXECUTIONS_PRUNE_QUEUE,
@@ -24,7 +28,8 @@ type HandlerContext = {
  * Daily retention pass over `reports_executions`.
  *
  * Two passes per tick:
- *   1. Delete rows where `started_at < now - retentionDays`.
+ *   1. Release the stored export files of rows where `started_at < now -
+ *      retentionDays` (attachments), then delete those rows.
  *   2. Reap orphan `running` rows whose `started_at` predates
  *      `now - asyncTimeoutMs - 60s` — mark them `failed` instead of
  *      deleting so the schedule UI can still surface the failure.
@@ -44,9 +49,12 @@ export default async function handle(job: unknown, ctx: HandlerContext): Promise
   const tenantId = readJobTenantId(job)
   const tenantScope = tenantId ? { tenantId } : {}
 
+  const filesReleased = await releaseExpiredExportFiles(em, ctx, retentionCutoff, tenantScope)
+
   const prunedCount = await em.nativeDelete(ReportExecution, {
     ...tenantScope,
     startedAt: { $lt: retentionCutoff },
+    $or: [{ resultAttachmentId: null }, { id: { $in: filesReleased.releasedExecutionIds } }],
   } as Record<string, unknown>)
 
   const orphanRows = await em.find(ReportExecution, {
@@ -66,14 +74,55 @@ export default async function handle(job: unknown, ctx: HandlerContext): Promise
     await em.flush()
   }
 
-  if (typeof console !== 'undefined' && (prunedCount > 0 || reapedCount > 0)) {
-    console.info('[reports/executions-prune] completed', {
+  if (prunedCount > 0 || reapedCount > 0 || filesReleased.failed > 0) {
+    logger.info('Executions prune completed', {
       prunedCount,
       reapedCount,
+      filesReleased: filesReleased.releasedExecutionIds.length,
+      filesKept: filesReleased.failed,
       retentionCutoff: retentionCutoff.toISOString(),
       orphanCutoff: orphanCutoff.toISOString(),
     })
   }
 
   return { prunedCount, reapedCount, retentionCutoff, orphanCutoff }
+}
+
+const RELEASE_LIMIT_PER_RUN = 2000
+
+/**
+ * Release the stored export files of expired executions (attachment row +
+ * bytes). Executions whose file could not be released stay for the next
+ * run, so no file is ever orphaned by deleting its execution first.
+ */
+export async function releaseExpiredExportFiles(
+  em: EntityManager,
+  ctx: HandlerContext,
+  cutoff: Date,
+  tenantScope: { tenantId?: string },
+): Promise<{ releasedExecutionIds: string[]; failed: number }> {
+  const releasedExecutionIds: string[] = []
+  let failed = 0
+  const rows = await em.find(
+    ReportExecution,
+    { ...tenantScope, startedAt: { $lt: cutoff }, resultAttachmentId: { $ne: null } } as Record<string, unknown>,
+    { fields: ['id', 'tenantId', 'organizationId', 'resultAttachmentId'] as never, limit: RELEASE_LIMIT_PER_RUN },
+  )
+  for (const row of rows) {
+    if (!row.resultAttachmentId) continue
+    try {
+      const released = await releaseExportFile(ctx, {
+        attachmentId: row.resultAttachmentId,
+        executionId: row.id,
+        tenantId: row.tenantId,
+        organizationId: row.organizationId,
+      })
+      if (released) releasedExecutionIds.push(row.id)
+      else failed += 1
+    } catch (err) {
+      failed += 1
+      logger.warn('Could not release an expired export file', { executionId: row.id, err })
+    }
+  }
+  return { releasedExecutionIds, failed }
 }

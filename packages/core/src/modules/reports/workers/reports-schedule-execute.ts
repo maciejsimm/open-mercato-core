@@ -14,7 +14,17 @@ import { hashParams } from '../lib/async-run'
 import { loadDataset } from '../lib/datasets-registry'
 import { buildEmailAttachments } from '../lib/email-attachments'
 import { executeReport, readBackgroundAggregateTimeoutMs, type ExecutionResult } from '../lib/execute'
-import { isReportExportFormat, serializeReportResult, type ReportExportFormat } from '../lib/export'
+import {
+  humanizeHeader,
+  isReportExportFormat,
+  PDF_CONTENT_TYPE,
+  serializeReportResult,
+  type ReportExportFormat,
+  type ReportSerializedExport,
+} from '../lib/export'
+import { renderReportResultPdf } from '../lib/export-job'
+import { readPdfMaxRows } from '../lib/pdf/report-pdf'
+import { storeScheduleLinkFiles, type ScheduleDownloadLink } from '../lib/schedule-files'
 import { FieldAclDeniedError } from '../lib/field-redact'
 import { isAggregateUserError } from '../lib/sql/errors'
 import { isReportsAdmin } from '../lib/folder-acl'
@@ -79,7 +89,7 @@ function appBaseUrl(): string | null {
   return raw ? raw.replace(/\/+$/, '') : null
 }
 
-function buildPreviewTable(
+export function buildPreviewTable(
   result: ExecutionResult,
   locale: string,
   timeZone: string,
@@ -87,7 +97,10 @@ function buildPreviewTable(
 ): { headers: string[]; rows: string[][] } {
   const keys = result.meta.fields ?? (result.rows[0] ? Object.keys(result.rows[0]) : [])
   return {
-    headers: keys,
+    headers: keys.map((key) => {
+      const labelKey = findColumn(result.meta.columns, key)?.labelKey
+      return labelKey ? translate(labelKey, humanizeHeader(key)) : humanizeHeader(key)
+    }),
     rows: result.rows.slice(0, PREVIEW_ROWS).map((row) =>
       keys.map((key) =>
         formatReportValue(row[key], findColumn(result.meta.columns, key), { locale, timeZone, translate, row, fkLabels: result.meta.fkLabels }),
@@ -171,6 +184,7 @@ export default async function handle(
   try {
     if (!report) throw new ScheduleRunError('report_not_found')
     if (!ownerUserId) throw new ScheduleRunError('schedule_owner_missing')
+    const ownerId = ownerUserId
     const ownerAccess = await resolveAccessForUser(ctx, em, ownerUserId, scope)
     if (!(await canRunReport(em, report, ownerAccess))) throw new ScheduleRunError('report_access_denied')
     const ownerIsAdmin = isReportsAdmin(ownerAccess.userFeatures)
@@ -183,7 +197,9 @@ export default async function handle(
     }
 
     const definition = report.definitionJson as ReportDefinition
-    const formats = ((schedule.formatsJson as unknown[] | undefined) ?? ['csv']).filter(isReportExportFormat) as ReportExportFormat[]
+    const requestedFormats = (schedule.formatsJson as unknown[] | undefined) ?? ['csv']
+    const wantsPdf = requestedFormats.includes('pdf')
+    const formats = requestedFormats.filter(isReportExportFormat) as ReportExportFormat[]
     const runFor = async (access: ReportsAccess, dataset: Dataset) =>
       executeReport(ctx.resolve('queryEngine') as QueryEngine, {
         dataset,
@@ -209,12 +225,52 @@ export default async function handle(
     let attempted = 0
     let delivered = 0
     let maxRows = 0
-    const deliver = async (result: ExecutionResult, emails: readonly string[]) => {
+    const deliver = async (
+      result: ExecutionResult,
+      emails: readonly string[],
+      group: { access: ReportsAccess; dataset: Dataset; recipientUserIds: readonly string[] },
+    ) => {
       maxRows = Math.max(maxRows, result.rows.length)
-      const artifacts = (formats.length ? formats : (['csv'] as ReportExportFormat[])).map((format) =>
-        serializeReportResult(definition, result, format, { sheetName: report.name }),
+      const rowFormats = formats.length || wantsPdf ? formats : (['csv'] as ReportExportFormat[])
+      const artifacts: ReportSerializedExport[] = rowFormats.map((format) =>
+        serializeReportResult(definition, result, format, { sheetName: report.name, translate }),
       )
-      const { attachments, omitted } = buildEmailAttachments(report.name, artifacts)
+      if (wantsPdf) {
+        const pdf = await renderReportResultPdf({
+          ctx,
+          em,
+          report,
+          dataset: group.dataset,
+          access: group.access,
+          result,
+          total: result.total,
+          params,
+          translate,
+          locale: defaultLocale,
+          timeZone,
+          asOf: now,
+          maxRows: readPdfMaxRows(),
+        })
+        artifacts.push({ body: pdf.body, contentType: PDF_CONTENT_TYPE, fileExtension: 'pdf' })
+      }
+      const { attachments, omitted, omittedArtifacts, baseName } = buildEmailAttachments(report.name, artifacts)
+      const downloadLinks: ScheduleDownloadLink[] = baseUrl
+        ? await storeScheduleLinkFiles({
+            container: ctx,
+            em,
+            baseUrl,
+            baseName,
+            artifacts: omittedArtifacts,
+            scope,
+            reportId: report.id,
+            scheduleId: schedule.id,
+            ownerUserId: ownerId,
+            recipientUserIds: group.recipientUserIds,
+            definition,
+            paramsHash: hashParams(params),
+            rowCount: result.rows.length,
+          })
+        : []
       const vars = { reportName: report.name, scheduleName: schedule.name, rows: String(result.total) }
       const interpolate = (text: string) => text.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key as keyof typeof vars] ?? '')
       const subject = interpolate(translate('reports.email.scheduled.subject', '{scheduleName}: {reportName}'))
@@ -222,7 +278,9 @@ export default async function handle(
         preview: interpolate(translate('reports.email.scheduled.preview', '{reportName} — scheduled delivery')),
         title: interpolate(translate('reports.email.scheduled.title', '{reportName}')),
         summary: interpolate(translate('reports.email.scheduled.summary', 'Your scheduled report "{scheduleName}" returned {rows} rows.')),
-        attachmentsNote: omitted.length
+        attachmentsNote: omitted.length && downloadLinks.length === omitted.length
+          ? translate('reports.email.scheduled.attachmentsLinked', 'Some files were too large to attach — download them with the links below (sign-in required).')
+          : omitted.length
           ? translate('reports.email.scheduled.attachmentsOmitted', 'Some files were too large to attach — open the report in the app to download them.')
           : translate('reports.email.scheduled.attachmentsNote', 'The full result is attached.'),
         cta: translate('reports.email.scheduled.cta', 'Open report'),
@@ -235,7 +293,7 @@ export default async function handle(
           await sendEmail({
             to,
             subject,
-            react: ScheduledReportEmail({ copy, previewTable, reportUrl }),
+            react: ScheduledReportEmail({ copy, previewTable, reportUrl, downloadLinks }),
             attachments,
             tenantId,
             organizationId,
@@ -252,7 +310,11 @@ export default async function handle(
       const dataset = await loadDataset(report.datasetId, ownerAccess.userFeatures)
       if (!dataset) throw new ScheduleRunError('dataset_not_visible')
       const result = await runFor(ownerAccess, dataset)
-      await deliver(result, [...recipients.users.map((user) => user.email), ...recipients.externalEmails])
+      await deliver(result, [...recipients.users.map((user) => user.email), ...recipients.externalEmails], {
+        access: ownerAccess,
+        dataset,
+        recipientUserIds: recipients.users.map((user) => user.userId),
+      })
     } else {
       skipped.push(...recipients.externalEmails)
       const evaluations: RecipientEvaluation[] = []
@@ -278,7 +340,7 @@ export default async function handle(
         const dataset = datasetByUser.get(group.runAsUserId)
         if (!access || !dataset) continue
         try {
-          await deliver(await runFor(access, dataset), group.emails)
+          await deliver(await runFor(access, dataset), group.emails, { access, dataset, recipientUserIds: group.userIds })
         } catch (err) {
           if (!(err instanceof FieldAclDeniedError)) throw err
           skipped.push(...group.emails)

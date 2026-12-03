@@ -8,7 +8,11 @@ import { buildFolderAclContext, type ReportsAccess } from './access'
  * path — sync, async worker, schedule, download — against live ACL, so a
  * revoked folder share or role takes effect immediately.
  */
-export async function canRunReport(em: EntityManager, report: Report, access: ReportsAccess): Promise<boolean> {
+export async function canRunReport(
+  em: EntityManager,
+  report: Pick<Report, 'folderId' | 'ownerUserId'>,
+  access: ReportsAccess,
+): Promise<boolean> {
   const folder = await em.findOne(ReportFolder, {
     id: report.folderId,
     tenantId: access.tenantId,
@@ -49,6 +53,44 @@ export async function loadScopedReport(
     organizationId: scope.organizationId,
     deletedAt: null,
   } as Record<string, unknown>)
+}
+
+/** A dashboard is viewable under the same folder + artifact rule as a report. */
+export const canViewDashboard = canRunReport
+
+export async function loadScopedDashboard(
+  em: EntityManager,
+  dashboardId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<ReportDashboard | null> {
+  return em.findOne(ReportDashboard, {
+    id: dashboardId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: null,
+  } as Record<string, unknown>)
+}
+
+/** "Parent / Child" folder path of an artifact (bounded walk; null when the folder is gone). */
+export async function resolveFolderPath(
+  em: EntityManager,
+  folderId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<string | null> {
+  const names: string[] = []
+  let current: string | null = folderId
+  for (let depth = 0; current && depth < 10; depth += 1) {
+    const folder: ReportFolder | null = await em.findOne(ReportFolder, {
+      id: current,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    } as Record<string, unknown>)
+    if (!folder) break
+    names.unshift(folder.name)
+    current = folder.parentFolderId ?? null
+  }
+  return names.length ? names.join(' / ') : null
 }
 
 /**

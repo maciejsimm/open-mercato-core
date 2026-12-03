@@ -26,6 +26,11 @@ export type ReportsProgressService = {
     ctx: { tenantId: string; organizationId?: string | null; userId?: string | null },
   ): Promise<{ id: string }>
   startJob(jobId: string, ctx: { tenantId: string; organizationId?: string | null }): Promise<unknown>
+  updateProgress?(
+    jobId: string,
+    input: { processedCount?: number; totalCount?: number },
+    ctx: { tenantId: string; organizationId?: string | null },
+  ): Promise<unknown>
   completeJob(jobId: string, input: { resultSummary?: Record<string, unknown> } | undefined, ctx: { tenantId: string; organizationId?: string | null }): Promise<unknown>
   failJob(jobId: string, input: { errorMessage: string }, ctx: { tenantId: string; organizationId?: string | null }): Promise<unknown>
   cancelJob(jobId: string, ctx: { tenantId: string; organizationId?: string | null; userId?: string | null }): Promise<unknown>

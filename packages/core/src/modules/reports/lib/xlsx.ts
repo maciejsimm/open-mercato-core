@@ -1,10 +1,17 @@
+import { createDeflateRaw, deflateRawSync, type DeflateRaw } from 'node:zlib'
+
 /**
- * Minimal, dependency-free XLSX (Office Open XML spreadsheet) writer.
+ * Dependency-free XLSX (Office Open XML spreadsheet) writer.
  *
- * Writes one worksheet with typed cells — numbers stay numbers, dates are
- * real date serials with a date number format, booleans are booleans — so
- * spreadsheets can still compute over exported report data. The package is
- * a STORED (uncompressed) zip, which every spreadsheet application reads.
+ * Writes typed cells — numbers stay numbers, dates are real date serials
+ * with a date number format, booleans are booleans — so spreadsheets can
+ * still compute over exported report data. Parts are DEFLATE-compressed.
+ * The header row is bold, frozen and carries an auto filter. Above
+ * `XLSX_MAX_DATA_ROWS` rows a new sheet is started (`Data (2)`, …).
+ *
+ * `buildXlsx` serializes an in-memory result; `createXlsxStreamWriter`
+ * accepts rows page by page and keeps only the compressed sheet bytes in
+ * memory (background exports of large flat lists).
  */
 
 export type XlsxCellKind = 'string' | 'number' | 'money' | 'date' | 'datetime' | 'boolean'
@@ -21,7 +28,12 @@ export type XlsxSheetInput = {
   sheetName?: string
   columns: readonly XlsxColumn[]
   rows: ReadonlyArray<Record<string, unknown>>
+  /** Data rows per sheet before a new sheet starts (default `XLSX_MAX_DATA_ROWS`). */
+  maxRowsPerSheet?: number
 }
+
+/** Excel's row limit (1 048 576) minus the header row. */
+export const XLSX_MAX_DATA_ROWS = 1_048_575
 
 const CRC_TABLE: Uint32Array = (() => {
   const table = new Uint32Array(256)
@@ -33,48 +45,69 @@ const CRC_TABLE: Uint32Array = (() => {
   return table
 })()
 
-export function crc32(buffer: Uint8Array): number {
-  let crc = 0xffffffff
+/** Incremental CRC-32: start with `0xffffffff`, finish with `crc32Final`. */
+export function crc32Update(state: number, buffer: Uint8Array): number {
+  let crc = state
   for (let i = 0; i < buffer.length; i += 1) crc = CRC_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8)
-  return (crc ^ 0xffffffff) >>> 0
+  return crc >>> 0
 }
 
-type ZipEntry = { name: string; data: Buffer }
+export function crc32Final(state: number): number {
+  return (state ^ 0xffffffff) >>> 0
+}
 
-/** Build a STORED zip archive. */
-export function buildStoredZip(entries: readonly ZipEntry[]): Buffer {
+export function crc32(buffer: Uint8Array): number {
+  return crc32Final(crc32Update(0xffffffff, buffer))
+}
+
+/** One zip member. `data` is the stored payload (deflated when `method` is 8). */
+export type ZipMember = {
+  name: string
+  data: Buffer | readonly Buffer[]
+  method: 0 | 8
+  crc: number
+  uncompressedSize: number
+}
+
+function memberSize(data: ZipMember['data']): number {
+  return Buffer.isBuffer(data) ? data.length : data.reduce((sum, part) => sum + part.length, 0)
+}
+
+/** Assemble a zip archive from already prepared members. */
+export function assembleZip(members: readonly ZipMember[]): Buffer {
   const localParts: Buffer[] = []
   const centralParts: Buffer[] = []
   let offset = 0
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, 'utf8')
-    const crc = crc32(entry.data)
-    const size = entry.data.length
+  for (const member of members) {
+    const name = Buffer.from(member.name, 'utf8')
+    const compressedSize = memberSize(member.data)
     const local = Buffer.alloc(30)
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4)
     local.writeUInt16LE(0x0800, 6)
-    local.writeUInt16LE(0, 8)
+    local.writeUInt16LE(member.method, 8)
     local.writeUInt16LE(0, 10)
     local.writeUInt16LE(0x21, 12)
-    local.writeUInt32LE(crc, 14)
-    local.writeUInt32LE(size, 18)
-    local.writeUInt32LE(size, 22)
+    local.writeUInt32LE(member.crc, 14)
+    local.writeUInt32LE(compressedSize, 18)
+    local.writeUInt32LE(member.uncompressedSize, 22)
     local.writeUInt16LE(name.length, 26)
     local.writeUInt16LE(0, 28)
-    localParts.push(local, name, entry.data)
+    localParts.push(local, name)
+    if (Buffer.isBuffer(member.data)) localParts.push(member.data)
+    else localParts.push(...member.data)
 
     const central = Buffer.alloc(46)
     central.writeUInt32LE(0x02014b50, 0)
     central.writeUInt16LE(20, 4)
     central.writeUInt16LE(20, 6)
     central.writeUInt16LE(0x0800, 8)
-    central.writeUInt16LE(0, 10)
+    central.writeUInt16LE(member.method, 10)
     central.writeUInt16LE(0, 12)
     central.writeUInt16LE(0x21, 14)
-    central.writeUInt32LE(crc, 16)
-    central.writeUInt32LE(size, 20)
-    central.writeUInt32LE(size, 24)
+    central.writeUInt32LE(member.crc, 16)
+    central.writeUInt32LE(compressedSize, 20)
+    central.writeUInt32LE(member.uncompressedSize, 24)
     central.writeUInt16LE(name.length, 28)
     central.writeUInt16LE(0, 30)
     central.writeUInt16LE(0, 32)
@@ -83,19 +116,35 @@ export function buildStoredZip(entries: readonly ZipEntry[]): Buffer {
     central.writeUInt32LE(0, 38)
     central.writeUInt32LE(offset, 42)
     centralParts.push(central, name)
-    offset += local.length + name.length + size
+    offset += local.length + name.length + compressedSize
   }
   const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0)
   const end = Buffer.alloc(22)
   end.writeUInt32LE(0x06054b50, 0)
   end.writeUInt16LE(0, 4)
   end.writeUInt16LE(0, 6)
-  end.writeUInt16LE(entries.length, 8)
-  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt16LE(members.length, 8)
+  end.writeUInt16LE(members.length, 10)
   end.writeUInt32LE(centralSize, 12)
   end.writeUInt32LE(offset, 16)
   end.writeUInt16LE(0, 20)
   return Buffer.concat([...localParts, ...centralParts, end])
+}
+
+function deflatedMember(name: string, text: string): ZipMember {
+  const raw = Buffer.from(text, 'utf8')
+  return { name, data: deflateRawSync(raw), method: 8, crc: crc32(raw), uncompressedSize: raw.length }
+}
+
+/** Build a STORED (uncompressed) zip archive. */
+export function buildStoredZip(entries: ReadonlyArray<{ name: string; data: Buffer }>): Buffer {
+  return assembleZip(entries.map((entry) => ({
+    name: entry.name,
+    data: entry.data,
+    method: 0,
+    crc: crc32(entry.data),
+    uncompressedSize: entry.data.length,
+  })))
 }
 
 function escapeXml(value: string): string {
@@ -104,11 +153,11 @@ function escapeXml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '')
     .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
 }
 
-function columnLetter(index: number): string {
+export function columnLetter(index: number): string {
   let n = index + 1
   let out = ''
   while (n > 0) {
@@ -150,12 +199,18 @@ function parseDateValue(value: unknown): Date | null {
   return null
 }
 
+const MAX_PRECISION = 6
+
 /** Style index per kind — matches the `cellXfs` order in styles.xml. */
-const STYLE = { general: 0, integer: 1, decimal: 2, date: 3, datetime: 4 } as const
+const STYLE = { general: 0, integer: 1, decimal: 2, date: 3, datetime: 4, header: 5, precisionBase: 6 } as const
+
+function precisionStyle(precision: number): number {
+  return STYLE.precisionBase + Math.min(MAX_PRECISION, Math.max(0, Math.floor(precision)))
+}
 
 function numberStyle(column: XlsxColumn): number {
+  if (typeof column.precision === 'number') return precisionStyle(column.precision)
   if (column.kind === 'money') return STYLE.decimal
-  if (typeof column.precision === 'number') return column.precision === 0 ? STYLE.integer : STYLE.decimal
   return STYLE.general
 }
 
@@ -188,92 +243,239 @@ function renderCell(ref: string, value: unknown, column: XlsxColumn): string {
   return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`
 }
 
-function sheetXml(input: XlsxSheetInput): string {
-  const header = input.columns
-    .map((col, idx) => `<c r="${columnLetter(idx)}1" t="inlineStr"><is><t xml:space="preserve">${escapeXml(col.header)}</t></is></c>`)
-    .join('')
-  const body = input.rows
-    .map((row, rowIdx) => {
-      const r = rowIdx + 2
-      const cells = input.columns.map((col, colIdx) => renderCell(`${columnLetter(colIdx)}${r}`, row[col.key], col)).join('')
-      return `<row r="${r}">${cells}</row>`
-    })
+function sheetHead(columns: readonly XlsxColumn[]): string {
+  const header = columns
+    .map((col, idx) => `<c r="${columnLetter(idx)}1" s="${STYLE.header}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(col.header)}</t></is></c>`)
     .join('')
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-    `<sheetData><row r="1">${header}</row>${body}</sheetData></worksheet>`
+    '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+    `<sheetData><row r="1">${header}</row>`
   )
 }
 
-const STYLES_XML =
-  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-  '<numFmts count="1"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/></numFmts>' +
-  '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
-  '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
-  '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
-  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-  '<cellXfs count="5">' +
-  '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
-  '<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-  '<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-  '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-  '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-  '</cellXfs></styleSheet>'
+function sheetRows(columns: readonly XlsxColumn[], rows: ReadonlyArray<Record<string, unknown>>, firstRowNumber: number): string {
+  let out = ''
+  rows.forEach((row, rowIdx) => {
+    const r = firstRowNumber + rowIdx
+    const cells = columns.map((col, colIdx) => renderCell(`${columnLetter(colIdx)}${r}`, row[col.key], col)).join('')
+    out += `<row r="${r}">${cells}</row>`
+  })
+  return out
+}
 
-/** Serialize rows into an `.xlsx` workbook buffer. */
-export function buildXlsx(input: XlsxSheetInput): Buffer {
-  const sheetName = escapeXml((input.sheetName ?? 'Report').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Report')
-  const entries: ZipEntry[] = [
-    {
-      name: '[Content_Types].xml',
-      data: Buffer.from(
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-          '<Default Extension="xml" ContentType="application/xml"/>' +
-          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-          '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
-          '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-          '</Types>',
-        'utf8',
-      ),
-    },
-    {
-      name: '_rels/.rels',
-      data: Buffer.from(
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-          '</Relationships>',
-        'utf8',
-      ),
-    },
-    {
-      name: 'xl/workbook.xml',
-      data: Buffer.from(
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-          `<sheets><sheet name="${sheetName}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-        'utf8',
-      ),
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      data: Buffer.from(
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
-          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-          '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-          '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-          '</Relationships>',
-        'utf8',
-      ),
-    },
-    { name: 'xl/styles.xml', data: Buffer.from(STYLES_XML, 'utf8') },
-    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml(input), 'utf8') },
+function lastColumnOf(columns: readonly XlsxColumn[]): string {
+  return columnLetter(Math.max(0, columns.length - 1))
+}
+
+function filterRef(columns: readonly XlsxColumn[], dataRows: number): string {
+  return `A1:${lastColumnOf(columns)}${dataRows + 1}`
+}
+
+function sheetTail(columns: readonly XlsxColumn[], dataRows: number): string {
+  return `</sheetData><autoFilter ref="${filterRef(columns, dataRows)}"/></worksheet>`
+}
+
+function stylesXml(): string {
+  const precisionFormats = Array.from({ length: MAX_PRECISION + 1 }, (_, p) =>
+    `<numFmt numFmtId="${165 + p}" formatCode="${p === 0 ? '#,##0' : `#,##0.${'0'.repeat(p)}`}"/>`,
+  ).join('')
+  const precisionXfs = Array.from({ length: MAX_PRECISION + 1 }, (_, p) =>
+    `<xf numFmtId="${165 + p}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`,
+  ).join('')
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    `<numFmts count="${MAX_PRECISION + 2}"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/>${precisionFormats}</numFmts>` +
+    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+    '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    `<cellXfs count="${STYLE.precisionBase + MAX_PRECISION + 1}">` +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
+    precisionXfs +
+    '</cellXfs></styleSheet>'
+  )
+}
+
+/** Sheet names: `Report`, `Report (2)`, … — Excel-safe, ≤ 31 characters. */
+export function xlsxSheetName(base: string | undefined, index: number): string {
+  const clean = (base ?? 'Report').replace(/[\\/?*[\]:]/g, ' ').trim() || 'Report'
+  if (index === 0) return clean.slice(0, 31)
+  const suffix = ` (${index + 1})`
+  return clean.slice(0, 31 - suffix.length) + suffix
+}
+
+type SheetMeta = { name: string; dataRows: number; lastColumn: string }
+
+function packageMembers(sheets: readonly SheetMeta[]): ZipMember[] {
+  const overrides = sheets
+    .map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
+    .join('')
+  const sheetEntries = sheets
+    .map((sheet, i) => `<sheet name="${escapeXml(sheet.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`)
+    .join('')
+  const definedNames = sheets
+    .map((sheet, i) => `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${escapeXml(sheet.name.replace(/'/g, "''"))}'!$A$1:$${sheet.lastColumn}$${sheet.dataRows + 1}</definedName>`)
+    .join('')
+  const sheetRels = sheets
+    .map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
+    .join('')
+  return [
+    deflatedMember(
+      '[Content_Types].xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        overrides +
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        '</Types>',
+    ),
+    deflatedMember(
+      '_rels/.rels',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>',
+    ),
+    deflatedMember(
+      'xl/workbook.xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        `<sheets>${sheetEntries}</sheets><definedNames>${definedNames}</definedNames></workbook>`,
+    ),
+    deflatedMember(
+      'xl/_rels/workbook.xml.rels',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        sheetRels +
+        `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+        '</Relationships>',
+    ),
+    deflatedMember('xl/styles.xml', stylesXml()),
   ]
-  return buildStoredZip(entries)
+}
+
+function rowsPerSheet(input: { maxRowsPerSheet?: number }): number {
+  const max = input.maxRowsPerSheet
+  return typeof max === 'number' && max > 0 ? Math.min(XLSX_MAX_DATA_ROWS, Math.floor(max)) : XLSX_MAX_DATA_ROWS
+}
+
+/** Serialize in-memory rows into an `.xlsx` workbook buffer. */
+export function buildXlsx(input: XlsxSheetInput): Buffer {
+  const limit = rowsPerSheet(input)
+  const sheets: SheetMeta[] = []
+  const sheetMembers: ZipMember[] = []
+  let start = 0
+  do {
+    const chunk = input.rows.slice(start, start + limit)
+    const index = sheets.length
+    sheets.push({ name: xlsxSheetName(input.sheetName, index), dataRows: chunk.length, lastColumn: lastColumnOf(input.columns) })
+    sheetMembers.push(
+      deflatedMember(
+        `xl/worksheets/sheet${index + 1}.xml`,
+        sheetHead(input.columns) + sheetRows(input.columns, chunk, 2) + sheetTail(input.columns, chunk.length),
+      ),
+    )
+    start += limit
+  } while (start < input.rows.length)
+  return assembleZip([...packageMembers(sheets), ...sheetMembers])
+}
+
+/** Incremental writer for one worksheet part: deflates XML as it arrives, keeps only compressed bytes. */
+class SheetPartWriter {
+  private readonly deflate: DeflateRaw = createDeflateRaw()
+  private readonly chunks: Buffer[] = []
+  private crcState = 0xffffffff
+  private size = 0
+  private readonly ended: Promise<void>
+
+  constructor() {
+    this.deflate.on('data', (chunk: Buffer) => this.chunks.push(chunk))
+    this.ended = new Promise((resolve, reject) => {
+      this.deflate.once('end', () => resolve())
+      this.deflate.once('error', reject)
+    })
+  }
+
+  async write(text: string): Promise<void> {
+    if (!text) return
+    const raw = Buffer.from(text, 'utf8')
+    this.crcState = crc32Update(this.crcState, raw)
+    this.size += raw.length
+    if (!this.deflate.write(raw)) await new Promise<void>((resolve) => this.deflate.once('drain', () => resolve()))
+  }
+
+  async finish(name: string): Promise<ZipMember> {
+    this.deflate.end()
+    await this.ended
+    return { name, data: this.chunks, method: 8, crc: crc32Final(this.crcState), uncompressedSize: this.size }
+  }
+}
+
+export type XlsxStreamWriter = {
+  writeRows(rows: ReadonlyArray<Record<string, unknown>>): Promise<void>
+  finish(): Promise<Buffer>
+  readonly rowCount: number
+}
+
+/** Page-by-page XLSX writer (background exports). Splits sheets at `maxRowsPerSheet`. */
+export function createXlsxStreamWriter(input: Omit<XlsxSheetInput, 'rows'>): XlsxStreamWriter {
+  const limit = rowsPerSheet(input)
+  const sheets: SheetMeta[] = []
+  const finished: ZipMember[] = []
+  let current: SheetPartWriter | null = null
+  let rowsInSheet = 0
+  let total = 0
+
+  const openSheet = async () => {
+    current = new SheetPartWriter()
+    rowsInSheet = 0
+    sheets.push({ name: xlsxSheetName(input.sheetName, sheets.length), dataRows: 0, lastColumn: lastColumnOf(input.columns) })
+    await current.write(sheetHead(input.columns))
+  }
+  const closeSheet = async () => {
+    if (!current) return
+    const index = sheets.length - 1
+    sheets[index].dataRows = rowsInSheet
+    await current.write(sheetTail(input.columns, rowsInSheet))
+    finished.push(await current.finish(`xl/worksheets/sheet${index + 1}.xml`))
+    current = null
+  }
+
+  return {
+    get rowCount() {
+      return total
+    },
+    async writeRows(rows) {
+      let offset = 0
+      while (offset < rows.length) {
+        if (!current || rowsInSheet >= limit) {
+          await closeSheet()
+          await openSheet()
+        }
+        const take = Math.min(limit - rowsInSheet, rows.length - offset)
+        const slice = rows.slice(offset, offset + take)
+        await current!.write(sheetRows(input.columns, slice, rowsInSheet + 2))
+        rowsInSheet += take
+        total += take
+        offset += take
+      }
+    },
+    async finish() {
+      if (!current) await openSheet()
+      await closeSheet()
+      return assembleZip([...packageMembers(sheets), ...finished])
+    },
+  }
 }
 
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

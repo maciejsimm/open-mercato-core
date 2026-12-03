@@ -645,6 +645,23 @@
           "enumItems": [],
           "mappedType": "datetime"
         },
+        "dashboard_id": {
+          "name": "dashboard_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "duration_ms": {
           "name": "duration_ms",
           "type": "int",
@@ -664,6 +681,23 @@
         },
         "error_text": {
           "name": "error_text",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
+        "format": {
+          "name": "format",
           "type": "text",
           "unsigned": false,
           "autoincrement": false,
@@ -753,7 +787,7 @@
           "unsigned": false,
           "autoincrement": false,
           "primary": false,
-          "nullable": false,
+          "nullable": true,
           "unique": false,
           "length": null,
           "precision": null,
@@ -1047,6 +1081,17 @@
           "keyName": "reports_executions_dedupe_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [
+            "result_attachment_id"
+          ],
+          "composite": false,
+          "constraint": false,
+          "keyName": "reports_executions_attachment_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"reports_executions_attachment_idx\" on \"reports_executions\" (\"result_attachment_id\") where \"result_attachment_id\" is not null"
         }
       ],
       "checks": [],
