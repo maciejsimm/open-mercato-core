@@ -708,5 +708,11 @@
   "reports.schedules.new.success": "Schedule created.",
   "reports.schedules.new.validation.cadence": "Configure a valid cadence.",
   "reports.schedules.new.validation.report": "Pick a report.",
-  "reports.schedules.new.validation.timezone": "Pick a valid IANA timezone (e.g. Europe/Warsaw)."
+  "reports.schedules.new.validation.timezone": "Pick a valid IANA timezone (e.g. Europe/Warsaw).",
+  "reports.pivot.otherColumn": "Other",
+  "reports.run.errors.datasetNotAggregatable": "This data source cannot be summarized safely. Use a list report instead.",
+  "reports.run.errors.fieldNotAggregatable": "Some fields in this report cannot be grouped or summarized. Remove them and try again.",
+  "reports.run.errors.queryBlocked": "This report was blocked by an access rule.",
+  "reports.run.errors.timeout": "This report took too long. Add filters to narrow it down, or run it in the background.",
+  "reports.run.errors.cancelled": "The report run was cancelled."
 }

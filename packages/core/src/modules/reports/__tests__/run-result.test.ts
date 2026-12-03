@@ -30,6 +30,9 @@ describe('run-result helpers', () => {
     expect(binding.parameter).toBe('a, b')
     expect(runErrorMessage(readRunError({ error: { code: 'unsupported_filter' } }), translate)).toContain('filter')
     expect(runErrorMessage(readRunError({ error: { code: 'OTHER' } }), translate)).toBeNull()
+    for (const code of ['dataset_not_aggregatable', 'field_not_aggregatable', 'query_blocked', 'report_timeout', 'report_cancelled']) {
+      expect(runErrorMessage(readRunError({ error: { code } }), translate)).toEqual(expect.any(String))
+    }
   })
 
   it('polls until the execution completes', async () => {

@@ -27,7 +27,17 @@ export function readTruncation(meta: unknown): RunTruncation {
   }
 }
 
-export const RUN_ERROR_CODES = ['parameter_required', 'unsupported_filter', 'embed_binding_missing', 'forbidden'] as const
+export const RUN_ERROR_CODES = [
+  'parameter_required',
+  'unsupported_filter',
+  'embed_binding_missing',
+  'forbidden',
+  'dataset_not_aggregatable',
+  'field_not_aggregatable',
+  'query_blocked',
+  'report_timeout',
+  'report_cancelled',
+] as const
 export type RunErrorCode = (typeof RUN_ERROR_CODES)[number]
 
 export type RunError = { code: RunErrorCode | null; message: string | null; parameter: string | null }
@@ -65,6 +75,16 @@ export function runErrorMessage(error: RunError, t: Translate): string | null {
       })
     case 'forbidden':
       return t('reports.run.errors.forbidden', 'You do not have access to this report.')
+    case 'dataset_not_aggregatable':
+      return t('reports.run.errors.datasetNotAggregatable', 'This data source cannot be summarized safely. Use a list report instead.')
+    case 'field_not_aggregatable':
+      return t('reports.run.errors.fieldNotAggregatable', 'Some fields in this report cannot be grouped or summarized. Remove them and try again.')
+    case 'query_blocked':
+      return t('reports.run.errors.queryBlocked', 'This report was blocked by an access rule.')
+    case 'report_timeout':
+      return t('reports.run.errors.timeout', 'This report took too long. Add filters to narrow it down, or run it in the background.')
+    case 'report_cancelled':
+      return t('reports.run.errors.cancelled', 'The report run was cancelled.')
     default:
       return null
   }
