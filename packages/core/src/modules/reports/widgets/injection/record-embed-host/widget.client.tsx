@@ -18,6 +18,7 @@ import {
   type EmbedBinding,
   type EmbedBindings,
 } from '../../../lib/embed-spots'
+import { GaugeTileView, MetricTileView, type GaugeView, type MetricView } from '../../../backend/reports/dashboards/[id]/TileKinds'
 import { ReportResultView, readRunMeta } from './ReportResultView'
 import {
   executionResultUrl,
@@ -68,9 +69,17 @@ type ReportRunResponse = {
   error?: { code?: string; message?: string }
 }
 
-type DashboardTileResult =
-  | { tileId: string; reportId: string; mode: string; rows: Record<string, unknown>[]; total: number; meta: unknown }
-  | { tileId: string; reportId: string; mode: string; error: { code: string; message: string } }
+type DashboardTileResult = {
+  tileId: string
+  kind?: string
+  status?: 'ok' | 'too_heavy' | 'forbidden' | 'error'
+  rows?: Record<string, unknown>[]
+  meta?: unknown
+  metric?: unknown
+  gauge?: unknown
+  text?: { markdown: string } | null
+  error?: { code?: string; message?: string } | null
+}
 
 type DashboardRunResponse = {
   mode?: string
@@ -421,17 +430,23 @@ function EmbedBody({ result, definition }: { result: ReportRunResponse | Dashboa
   }
   return (
     <div className="space-y-3">
-      {tiles.map((tile) =>
-        'error' in tile ? (
-          <div key={tile.tileId} className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
-            {tile.error?.code === 'forbidden'
-              ? t('reports.run.errors.forbidden', 'You do not have access to this report.')
-              : tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
-          </div>
-        ) : (
-          <ReportResultView key={tile.tileId} rows={tile.rows} meta={readRunMeta(tile.meta)} />
-        ),
-      )}
+      {tiles.map((tile) => {
+        if (tile.status && tile.status !== 'ok') {
+          return (
+            <div key={tile.tileId} className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
+              {tile.status === 'forbidden'
+                ? t('reports.run.errors.forbidden', 'You do not have access to this report.')
+                : tile.status === 'too_heavy'
+                  ? t('reports.tiers.tooHeavy', 'This report is too heavy to show here.')
+                  : tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
+            </div>
+          )
+        }
+        if (tile.kind === 'text') return null
+        if (tile.kind === 'metric' && tile.metric) return <MetricTileView key={tile.tileId} metric={tile.metric as MetricView} />
+        if (tile.kind === 'gauge' && tile.gauge) return <GaugeTileView key={tile.tileId} gauge={tile.gauge as GaugeView} />
+        return <ReportResultView key={tile.tileId} rows={tile.rows ?? []} meta={readRunMeta(tile.meta)} />
+      })}
     </div>
   )
 }

@@ -16,6 +16,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, Pencil, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { ReportChart } from '../../../widgets/ReportChart'
+import { decodeDrill, decodeDrillParams, type DrillFilter } from '../../../lib/drill'
 import {
   Dialog,
   DialogContent,
@@ -642,6 +643,9 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   const [resultCursor, setResultCursor] = React.useState<{ executionId: string | null; cursor: string | null } | null>(null)
   const [isLoadingMore, setIsLoadingMore] = React.useState(false)
   const [isCounting, setIsCounting] = React.useState(false)
+  const [drill, setDrill] = React.useState<{ filters: DrillFilter[]; fromRunAs: boolean } | null>(null)
+  const drillRef = React.useRef<DrillFilter[]>([])
+  drillRef.current = drill?.filters ?? []
   const pollCancelled = React.useRef(false)
   React.useEffect(() => () => { pollCancelled.current = true }, [])
   const reportsFeatures = useReportsFeatures()
@@ -978,7 +982,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode, tier: 'run', params: buildRunParams(parameters, runParamValues) }),
+          body: JSON.stringify({ mode, tier: 'run', params: buildRunParams(parameters, runParamValues), ...(drillRef.current.length ? { drill: drillRef.current } : {}) }),
         },
       )
       if (!call.ok) {
@@ -995,6 +999,10 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       }
       const tierMeta = readRunTierMeta(body)
       setRunTierMeta(tierMeta)
+      if (drillRef.current.length && (body as { status?: string } | null)?.status === 'too_heavy') {
+        setRunError(t('reports.detail.drill.tooHeavy', 'This drill-down is too large to show interactively. Narrow the filters and try again.'))
+        return
+      }
       if (tierMeta.nextCursor) setResultCursor({ executionId: null, cursor: tierMeta.nextCursor })
       setRunResult(body)
     } catch (err) {
@@ -1090,7 +1098,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       const call = await apiCall<ReportRunResponse>(`/api/reports/reports/${encodeURIComponent(report.id)}/run`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: 'sync', tier: 'run', cursor: resultCursor.cursor, params: buildRunParams(parameters, runParamValues) }),
+        body: JSON.stringify({ mode: 'sync', tier: 'run', cursor: resultCursor.cursor, params: buildRunParams(parameters, runParamValues), ...(drillRef.current.length ? { drill: drillRef.current } : {}) }),
       })
       if (!call.ok || call.result?.mode === 'async') throw new Error(runErrorMessage(readRunError(call.result), t) ?? t('reports.detail.error.run', 'Failed to run report.'))
       const nextMeta = readRunTierMeta(call.result)
@@ -1137,6 +1145,32 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     setRunError(null)
     void awaitExecution(executionId)
   }, [awaitExecution, report])
+
+  const drillDeepLinkHandled = React.useRef(false)
+  const [drillRunPending, setDrillRunPending] = React.useState(false)
+  React.useEffect(() => {
+    if (!report || drillDeepLinkHandled.current || typeof window === 'undefined') return
+    drillDeepLinkHandled.current = true
+    const search = new URLSearchParams(window.location.search)
+    const filters = decodeDrill(search.get('drill'))
+    if (!filters.length) return
+    const drillParams = decodeDrillParams(search.get('params'))
+    setRunParamValues((prev) => ({ ...prev, ...drillParams }))
+    setDrill({ filters, fromRunAs: search.get('drillFrom') === 'run_as' })
+    setDrillRunPending(true)
+  }, [report])
+  React.useEffect(() => {
+    if (!drillRunPending) return
+    setDrillRunPending(false)
+    void executeRun('sync')
+  }, [drillRunPending, executeRun])
+
+  const clearDrill = React.useCallback(() => {
+    setDrill(null)
+    drillRef.current = []
+    if (typeof window !== 'undefined') router.replace(`/backend/reports/${encodeURIComponent(reportId)}`)
+    setDrillRunPending(true)
+  }, [reportId, router])
 
   const handleEditAgain = React.useCallback(() => {
     pollCancelled.current = true
@@ -1437,6 +1471,21 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                 onRun={handleRun}
                 t={t}
               />
+              {drill ? (
+                <Alert status="information" size="sm" data-testid="reports-run-drill-notice">
+                  <AlertDescription>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {t('reports.detail.drill.notice', 'Showing the records behind the dashboard selection ({count} filters).', { count: drill.filters.length })}
+                        {drill.fromRunAs ? ` ${t('reports.detail.drill.runAsNotice', 'The dashboard showed data as another user; these records are filtered by your own access.')}` : ''}
+                      </span>
+                      <Button type="button" size="sm" variant="outline" onClick={clearDrill} data-testid="reports-run-drill-clear">
+                        {t('reports.detail.drill.clear', 'Show all records')}
+                      </Button>
+                    </div>
+                  </AlertDescription>
+                </Alert>
+              ) : null}
               {asyncPending ? (
                 <Alert status="information" size="sm" data-testid="reports-run-async-pending">
                   <AlertDescription>
@@ -1463,7 +1512,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                 viewMode="run"
                 fieldByKey={fieldByKey}
                 tierMeta={runTierMeta}
-                toolbar={runResult && runTierMeta?.totalIsFloor ? (
+                toolbar={runResult && runTierMeta?.totalIsFloor && !drill ? (
                   <Button type="button" size="sm" variant="outline" onClick={handleCountAll} disabled={isCounting} data-testid="reports-count-all">
                     {isCounting ? <Spinner className="size-4" /> : null}
                     <span>{t('reports.tiers.countAll', 'Count all')}</span>
