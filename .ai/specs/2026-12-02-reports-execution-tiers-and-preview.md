@@ -1,6 +1,6 @@
 # Reports: Execution Tiers, Live Preview & Materialised Results
 
-> **Status:** Draft (2026-12-02). Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
+> **Status:** In progress (2026-12-03). Phases 1–4 implemented on PR #1. The live integration tests and the Phase 4 benchmark are still open (they need a running app and Postgres), so this spec is not yet Implemented. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
 > **Decisions applied:** D4 (no read replica yet), D7 (materialised results in scope now).
 
 ## TLDR
@@ -171,6 +171,50 @@ All with `openApi`, `requireFeatures` and AI/MCP tools (`reports.run_report`, `r
 - Unit: tier resolution, cost-guard thresholds, fingerprint (same features + `rowScope: organization` -> same key; `rowScope: user` -> different), cursor encode/decode, `queryShapeHash` ignores display-only fields, materialisation due-time maths.
 - Integration: cancel a running preview (backend gone in `pg_stat_activity`), escalation to async, async cancel, cache invalidation after an order update, materialisation served with `asOf` and refreshed after data change.
 
+## Implementation Status
+
+| Phase | Item | Status | Where |
+|---|---|---|---|
+| 1 | Tier config (env), per-tier `statement_timeout` | Done | `reports/lib/tiers.ts`, `lib/tiered-run.ts` (`runInTier`) |
+| 1 | Cost guard (`EXPLAIN` scan rows + large seq scans) | Done (aggregates) | `lib/tiers.ts` (`evaluateCostGuard`), `lib/sql/aggregate.ts` (`scanRows`), `lib/execute.ts` (`estimateReportCost`) |
+| 1 | Tenant / per-user semaphores, `429 reports_busy` + `Retry-After` | Done | `lib/concurrency.ts`, `lib/run-errors.ts` |
+| 1 | Cancellation: `req.signal`, client `AbortController`, preview session abort, `pg_cancel_backend` | Done | `api/preview/route.ts`, `lib/concurrency.ts` (`beginPreviewSession`), builder/dashboard/embed clients |
+| 2 | Auto-preview toggle (remembered per user), Refresh, `queryShapeHash` gating | Done | `lib/query-shape.ts`, `backend/reports/[id]/page.tsx` |
+| 2 | Sample mode, too-heavy state with "Run in background" | Done | `lib/tiered-run.ts`, `widgets/RunTierStatus.tsx` |
+| 2 | Keyset paging, "10 000+" floor total, Count all | Done | `lib/keyset.ts`, `lib/execute.ts`, `api/reports/[id]/count/route.ts`, builder Load more / Count all |
+| 3 | Async runs: `ProgressJob`, dedupe, cancel (command + route), paged result | Done | `lib/async-run.ts`, `workers/reports-async-execute.ts`, `commands/execution.ts`, `api/executions/[id]/{cancel,result}/route.ts` |
+| 3 | Attachment storage for large async flat lists | **Deferred** to spec 4 | column `result_attachment_id` reserved |
+| 3 | Visibility-fingerprint cache key, `rowScope`, per-report TTL, debounced data-change invalidation, "As of" | Done | `lib/visibility.ts`, `lib/result-cache.ts`, `subscribers/data-change-invalidate.ts`, `lib/data-invalidation.ts` |
+| 3 | Generator validation of `rowScope` | **Not done** | runtime fail-safe instead (As-built 4) |
+| 4 | `ReportMaterialization` entity, migration, snapshot, encryption map | Done | `data/entities.ts`, `migrations/Migration20261204120000.ts`, `encryption.ts` |
+| 4 | Refresh worker (interval + on_change), scheduler tick, per-tenant limit, size limits | Done | `workers/reports-materialize-refresh.ts`, `lib/materialize.ts`, `setup.ts` |
+| 4 | Read path with stale serving, settings UI, `reports.materialize` | Done | run + dashboard routes, `api/reports/[id]/materialization/**`, `backend/reports/[id]/components/PerformanceSettings.tsx`, `acl.ts` |
+| 4 | Benchmark (materialised read p95 ≤ 200 ms, 20 concurrent dashboard opens) | **Open** | needs a Postgres host |
+| — | AI tools `reports.run_report`, `reports.get_execution`, `reports.cancel_execution` | Done | `reports/ai-tools.ts` |
+| — | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | **Open** | needs a running app + DB |
+
+Verified in this change: the reports Jest suite (45 suites, 745 tests, including tier/guard/semaphore/session, keyset/shape-hash/fingerprint, materialisation maths, debounce, AI tool and tier-UI tests) and a targeted `tsc` over `packages/core/src/modules/reports/**`. Not verified: anything that needs Postgres or a browser (real `EXPLAIN` numbers, `statement_timeout`, `pg_cancel_backend`, the refresh worker against a database, UI screenshots). `yarn generate` was not run here, so the new `ai-tools.ts` and worker/subscriber files are picked up at the next generate.
+
+## As-built notes
+
+Deviations from the design above, and choices made where the spec was open:
+
+1. **Flat lists skip the `EXPLAIN` cost guard.** They run on the QueryEngine, which has no `statement_timeout` or abort signal. A keyset page is bounded by design, and the tier budget is a soft timeout (`withSoftTimeout`): the request answers in time, but the DB statement is not cancelled. Aggregates use the hard `statement_timeout` and `pg_cancel_backend` from spec 2.
+2. **Keyset fallback.** When a sort value of the last row is `null`, a sort field is a custom field (`cf:*`), or a cursor does not match the sort, paging falls back to offset (the cursor carries the offset). `id` is always the final tiebreaker.
+3. **Count all** runs a SQL `count(*)` through `runAggregate` in the `run` tier, so a dataset that cannot be aggregated answers 422 there.
+4. **`rowScope` default.** Undeclared datasets count as `'user'` (fail-safe, as kept from spec 1), not `'organization'`. That keeps the shared cache safe without generator validation; datasets opt in to org-level sharing with `rowScope: 'organization'`. Generator validation was not added.
+5. **Async flat-list results** stay inline in the encrypted `result_json` and are paged by `GET /api/reports/executions/:id/result` (offset cursors, `pageSize` ≤ 100). Attachment storage moves to spec 4 (exports); `result_attachment_id` is reserved.
+6. **`GET /api/reports/executions/:id`** is status-only. `?include=rows` still works but is deprecated in favour of `/result`.
+7. **`queryShapeHash`** treats measure aliases as query-shaping (conservative), and ignores flat-list column order. The builder renders the current column order from the cached rows.
+8. **Materialisation scope.** Only aggregated report types can be materialised (flat lists answer 422). Rows are computed with the configuring user's visibility (run-as = that user, live ACL at refresh time), and served only to viewers with the same visibility fingerprint; a fingerprint change marks the row failed. Dashboard-tile materialisation (`dashboard_tile_id`) is reserved for spec 5; tiles read the report's materialisation.
+9. **`on_change` policy** adds a 24 h safety refresh; data changes make rows due at least 5 min after the last refresh. A `refreshing` row older than 15 min is treated as abandoned.
+10. **Refresh endpoint** (`POST /materialization/refresh`) requires `reports.materialize`. Viewers refresh their own view with `run { refresh: true }`, which bypasses cache and materialisation.
+11. **Data-change invalidation** matches datasets by module and entity name (over-invalidation is safe). The 30 s debounce is per process (in memory) and keyed by tenant and dataset set.
+12. **Dashboards** run tiles 2 at a time. First paint uses `interactive`; the Refresh button uses `run` with `refresh: true`. A tile over budget shows the too-heavy notice; tile-level background runs belong to spec 5.
+13. **Result table.** The builder keeps the existing `ResultTable` (column-format editing, FK labels) and adds server-paged Load more and Count all, instead of switching to `DataTable`.
+14. **`OM_REPORTS_BACKGROUND_TIMEOUT_MS`** (spec 1) still overrides the async tier timeout when set.
+15. **Run as async from the builder** ("Run in background" on a too-heavy preview) runs the saved version, after a confirm when there are unsaved edits.
+
 ## Risks & Impact Review
 
 #### Shared cache or materialisation leaks rows
@@ -192,3 +236,6 @@ All with `openApi`, `requireFeatures` and AI/MCP tools (`reports.run_report`, `r
 
 ### 2026-12-02
 - Draft created (decisions D4, D7).
+
+### 2026-12-03
+- Phases 1–4 implemented on PR #1 (tiers, cost guard, concurrency, cancellation, live preview, keyset paging, async runs with ProgressJob, visibility-fingerprint cache, materialised results, AI tools). Implementation Status and As-built notes 1–15 added. Integration tests and the Phase 4 benchmark remain open.

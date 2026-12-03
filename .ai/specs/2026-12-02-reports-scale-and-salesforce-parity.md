@@ -88,3 +88,4 @@ The budgets are targets until the first benchmark run (spec 2, Phase 3) confirms
 ### 2026-12-03
 - Spec 1 (`2026-12-02-reports-pr1-fix-forward.md`) implemented on PR #1 except F-A14 live verification.
 - Spec 2 (`2026-12-02-reports-sql-aggregation-engine.md`) Phases 1–2 implemented on PR #1. Bench tooling shipped; the benchmark run that confirms the shared performance budgets is still open.
+- Spec 3 (`2026-12-02-reports-execution-tiers-and-preview.md`) Phases 1–4 implemented on PR #1. Live integration tests and the materialisation benchmark are still open.
