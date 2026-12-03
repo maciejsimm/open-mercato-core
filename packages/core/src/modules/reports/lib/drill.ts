@@ -134,3 +134,27 @@ export function dateBucketRange(start: string | number, granularity: DateGranula
   }
   return { from: from.toISOString(), to: new Date(end.getTime() - 1).toISOString() }
 }
+
+/**
+ * Dashboard filter conditions (literal `eq` / `in` and `gte` + `lte` groups)
+ * as drill filters, so a drill-down keeps the dashboard filters of the tile.
+ */
+export function filterExprsToDrill(filters: readonly FilterExpr[]): DrillFilter[] {
+  const out: DrillFilter[] = []
+  const visit = (filter: FilterExpr) => {
+    if (filter.kind === 'group') {
+      if (filter.op === 'and') filter.children.forEach(visit)
+      return
+    }
+    if (filter.kind !== 'literal') return
+    const value = filter.value
+    if ((filter.op === 'eq' || filter.op === 'gte' || filter.op === 'lte') && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) {
+      out.push({ field: filter.field, op: filter.op, value })
+    } else if (filter.op === 'in' && Array.isArray(value)) {
+      const list = value.filter((entry): entry is string | number | boolean => typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean')
+      if (list.length) out.push({ field: filter.field, op: 'in', value: list.slice(0, 200) })
+    }
+  }
+  filters.forEach(visit)
+  return out
+}
