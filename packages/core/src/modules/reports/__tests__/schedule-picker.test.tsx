@@ -139,10 +139,10 @@ describe('schedule validators', () => {
   })
 
   test('accepts every export format and rejects duplicates or unknown ones', () => {
-    const formats = ['csv', 'xlsx', 'json', 'xml', 'markdown']
+    const formats = ['csv', 'xlsx', 'json', 'xml', 'markdown', 'pdf']
     expect(scheduleCreateSchema.safeParse({ ...base, cadence: 'daily@09:00', formats }).success).toBe(true)
     expect(scheduleCreateSchema.safeParse({ ...base, cadence: 'daily@09:00', formats: ['csv', 'csv'] }).success).toBe(false)
-    expect(scheduleCreateSchema.safeParse({ ...base, cadence: 'daily@09:00', formats: ['pdf'] }).success).toBe(false)
+    expect(scheduleCreateSchema.safeParse({ ...base, cadence: 'daily@09:00', formats: ['docx'] }).success).toBe(false)
     expect(scheduleCreateSchema.safeParse({ ...base, cadence: 'daily@09:00', formats: [] }).success).toBe(false)
   })
 })

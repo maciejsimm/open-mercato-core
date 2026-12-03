@@ -1006,6 +1006,51 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     }
   }, [awaitExecution, parameters, report, runParamValues, t])
 
+  const handleExportFile = React.useCallback(async (format: ExportFileFormat) => {
+    if (!report) return
+    const missing = missingRequiredParams(parameters, runParamValues)
+    if (missing.length > 0) {
+      flash(runErrorMessage({ code: 'parameter_required', message: null, parameter: missing.join(', ') }, t) ?? t('reports.detail.error.export', 'Export failed.'), 'error')
+      return
+    }
+    try {
+      const call = await apiCall<{ mode?: string; error?: { message?: string } }>(
+        `/api/reports/reports/${encodeURIComponent(report.id)}/export`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            format,
+            params: buildRunParams(parameters, runParamValues),
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }),
+        },
+        { parse: async (response) => ((response.headers.get('content-type') ?? '').includes('application/json') ? response.json() : null) },
+      )
+      if (!call.ok) {
+        flash(call.result?.error?.message ?? t('reports.detail.error.export', 'Export failed.'), 'error')
+        return
+      }
+      if (call.status === 202) {
+        flash(t('reports.detail.export.started', 'The export is being prepared. You will be notified when the file is ready to download.'), 'info')
+        return
+      }
+      const blob = await call.response.blob()
+      const disposition = call.response.headers.get('content-disposition') ?? ''
+      const fileName = /filename="?([^";]+)"?/i.exec(disposition)?.[1] ?? `report.${format}`
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = fileName
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      flash(t('reports.detail.error.export', 'Export failed.'), 'error')
+    }
+  }, [parameters, report, runParamValues, t])
+
   const handleRun = React.useCallback(async () => {
     if (!report) return
     if (isDirty) {
@@ -1265,6 +1310,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
             isDirty={isDirty}
             viewMode={viewMode}
             canExport={reportsFeatures.canExport}
+            onExportFile={handleExportFile}
             onRun={handleRun}
             onSave={handleSave}
             onDelete={handleDelete}
@@ -1467,6 +1513,7 @@ type BuilderHeaderProps = {
   isRunning: boolean
   isDirty: boolean
   viewMode: 'edit' | 'run'
+  onExportFile: (format: ExportFileFormat) => void | Promise<void>
   canExport: boolean
   onRun: () => void
   onSave: () => void
@@ -1476,9 +1523,16 @@ type BuilderHeaderProps = {
   t: ReturnType<typeof useT>
 }
 
-const EXPORT_FORMATS: Array<{ value: 'csv' | 'json' | 'xml' | 'markdown'; labelKey: string; fallback: string }> = [
+type ExportFileFormat = 'csv' | 'xlsx' | 'json' | 'pdf'
+
+const EXPORT_FILE_FORMATS: Array<{ value: ExportFileFormat; labelKey: string; fallback: string }> = [
   { value: 'csv', labelKey: 'reports.detail.actions.exportCsv', fallback: 'Export CSV' },
+  { value: 'xlsx', labelKey: 'reports.detail.actions.exportXlsx', fallback: 'Export Excel (XLSX)' },
   { value: 'json', labelKey: 'reports.detail.actions.exportJson', fallback: 'Export JSON' },
+  { value: 'pdf', labelKey: 'reports.detail.actions.exportPdf', fallback: 'Export PDF' },
+]
+
+const EXPORT_FORMATS: Array<{ value: 'xml' | 'markdown'; labelKey: string; fallback: string }> = [
   { value: 'xml', labelKey: 'reports.detail.actions.exportXml', fallback: 'Export XML' },
   { value: 'markdown', labelKey: 'reports.detail.actions.exportMarkdown', fallback: 'Export Markdown' },
 ]
@@ -1491,6 +1545,7 @@ function BuilderHeader({
   isDirty,
   viewMode,
   canExport,
+  onExportFile,
   onRun,
   onSave,
   onDelete,
@@ -1556,6 +1611,22 @@ function BuilderHeader({
           {exportOpen ? (
             <div className="absolute right-0 z-10 mt-1 w-48 rounded-md border border-border bg-popover p-1 shadow-lg">
               <ul className="space-y-0.5">
+                {EXPORT_FILE_FORMATS.map((fmt) => (
+                  <li key={fmt.value}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="w-full justify-start font-normal"
+                      data-testid={`reports-export-${fmt.value}`}
+                      onClick={() => {
+                        setExportOpen(false)
+                        void onExportFile(fmt.value)
+                      }}
+                    >
+                      {t(fmt.labelKey, fmt.fallback)}
+                    </Button>
+                  </li>
+                ))}
                 {EXPORT_FORMATS.map((fmt) => {
                   const href = `/api/reports/reports/${encodeURIComponent(report.id)}/export?format=${fmt.value}`
                   return (

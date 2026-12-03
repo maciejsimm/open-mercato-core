@@ -1,6 +1,6 @@
 # Reports: Exports at Scale & PDF
 
-> **Status:** Draft (2026-12-02). Spec 4 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 2 and 3.
+> **Status:** In progress (2026-12-03). Phases 1–3 implemented on PR #1; the integration tests and the 1M-row performance check are still open (they need a running app, Postgres and Chromium), so this spec is not yet Implemented. Spec 4 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 2 and 3.
 > **Decisions applied:** D5 (extract the Chromium renderer into a shared `pdfRenderer` service), D8 (per-recipient schedule runs, from spec 1).
 
 ## TLDR
@@ -150,6 +150,49 @@ AI/MCP tools: `reports.export_report` (returns execution id), `reports.get_execu
 - Integration: 100k-row CSV export end to end with progress and download; PDF contains the chart `<svg>` text and the row cap footer; dashboard PDF; schedule email with link fallback.
 - Performance: 1M-row CSV ≤ 2 min, RSS growth ≤ 256 MB.
 
+## Implementation Status
+
+| Phase | Item | Status | Where |
+|---|---|---|---|
+| 1 | `POST /reports/:id/export`: small sync answer or execution + `ProgressJob` + `reports-export-build` | Done | `api/reports/[id]/export/route.ts`, `lib/export-dispatch.ts` |
+| 1 | Keyset reader for flat lists (pages of 100), aggregate writer path, cancellation | Done | `lib/export-build.ts`, `lib/export-job.ts` |
+| 1 | Streaming CSV (BOM, numeric-safe guard), NDJSON, JSON array, XLSX (DEFLATE, frozen bold header, autofilter, number formats, sheet split) | Done | `lib/export-writers.ts`, `lib/xlsx.ts` |
+| 1 | Attachment storage (private partition, `reports:execution` owner), download re-checks, attachment access resolver, prune with file release | Done | `lib/export-storage.ts`, `lib/export-access.ts`, `api/executions/[id]/download/route.ts`, `data/attachment-access.ts`, `workers/reports-executions-prune.ts` |
+| 1 | Migration: `dashboard_id`, `format`, nullable `report_id`, attachment index | Done | `migrations/Migration20261205120000.ts` + snapshot |
+| 2 | `pdfRenderer` extracted to `@open-mercato/shared/lib/pdf/renderer`, DI service registered by `documents`, `documents` switched | Done | `packages/shared/src/lib/pdf/renderer.ts`, `packages/documents/.../lib/pdfRenderer.ts`, `.../di.ts` |
+| 2 | Report print HTML (header, criteria, as-of, run-by, folder, page numbers, repeated headers, row cap footer), SVG charts, `pdf-lib` fallback | Done | `lib/pdf/{html,report-pdf,chart-svg,render}.ts` |
+| 2 | Dashboard PDF (`POST /dashboards/:id/export`, tiles 4 at a time, 12-column print grid) | Done | `api/dashboards/[id]/export/route.ts`, `lib/export-job.ts` |
+| 3 | `pdf` schedule format, per-group PDF, base64 budget, stored-file link fallback, labelled preview headers | Done | `workers/reports-schedule-execute.ts`, `lib/schedule-files.ts`, `lib/email-attachments.ts`, `emails/ScheduledReportEmail.tsx` |
+| — | AI tools `reports.export_report`, `reports.get_execution` (download URL) | Done | `ai-tools.ts`, `api/executions/[id]/route.ts` |
+| — | Builder Export menu uses the POST route (CSV / XLSX / JSON / PDF); XML and Markdown stay on GET | Done | `backend/reports/[id]/page.tsx` |
+| — | Integration tests (100k-row CSV end to end, PDF with chart SVG and row cap footer, dashboard PDF, schedule email with link fallback) | **Open** | need a running app, Postgres and Chromium |
+| — | Performance check (1M-row CSV ≤ 2 min, RSS growth ≤ 256 MB) | **Open** | needs a Postgres host |
+| — | XLSX opened by LibreOffice headless in CI | **Open** | covered by zip/XML/CRC unit checks only |
+
+Verified in this change: the reports Jest suite (49 suites, 782 tests; new: `export-writers`, `report-pdf`, `export-pipeline`, `schedule-pdf`, extended `ai-tools`), the shared renderer tests (`packages/shared/src/lib/pdf/__tests__/renderer.test.ts`), the `documents` `pdfRenderer` and export policy tests, `yarn i18n:check-sync`, and a targeted `tsc` over `packages/core/src/modules/reports/**` (non-test sources), the shared renderer and the touched `documents` files. Not verified: anything that needs Postgres, Chromium or a browser (real PDFs from Chromium, the download in a browser, UI screenshots). `yarn generate` was not run here; `data/attachment-access.ts` is picked up by the attachments generator plugin at the next generate.
+
+## As-built notes
+
+Deviations from the design above, and choices made where the spec was open:
+
+1. **`pdfRenderer` is registered by `documents`.** `@open-mercato/shared` holds the generic renderer (`createPdfRenderer` with an injected browser launcher), the service contract and the Chromium path resolver, but no `puppeteer-core` dependency. `documents`, which already depends on `puppeteer-core`, registers the `pdfRenderer` DI service. Reports resolves it softly; without it (documents disabled, no Chromium) the `pdf-lib` table-only fallback runs and the file says "charts unavailable". `OM_PDF_CHROMIUM_PATH` is read after `DOCUMENTS_PDF_CHROMIUM_PATH` and before `PUPPETEER_EXECUTABLE_PATH`.
+2. **Charts use a small server-side SVG renderer** (`lib/pdf/chart-svg.ts`, driven by the same `ChartRenderPlan` as the UI), not recharts `renderToStaticMarkup`. Recharts needs a measured DOM size and client hooks; the custom renderer is deterministic and dependency-free. Colours are print-safe CSS variables (`--report-chart-*`).
+3. **PDF is always async**, also for small results (Chromium time is not request-bound). Small CSV / XLSX / JSON answer synchronously when the result is one page (≤ 100 rows) and ≤ 1 MB serialized; a request that times out falls back to the async path. `mode: 'async'` forces the background path.
+4. **JSON exports of flat lists are NDJSON** (`.ndjson`, one object per line) so they stream; aggregated reports stay a JSON array.
+5. **XML and Markdown** stay on the deprecated GET route only (sync, capped by `OM_REPORTS_INMEMORY_CAP`); the POST route and the background pipeline support CSV, XLSX, JSON and PDF.
+6. **`OM_REPORTS_ASYNC_CAP` is kept** for on-screen background runs (spec 3 inline results). Exports no longer use it: flat lists have no row cap except the XLSX sheet split and the PDF table cap.
+7. **File size limits come from attachments.** Files are stored with `attachmentService.createScoped`, so the upload cap (`OM_ATTACHMENT_MAX_UPLOAD_MB`, 25 MB by default) and the tenant quota apply. Larger files fail with `export_file_too_large` / `export_quota_exceeded` in the execution and the progress job. Operators exporting very large files must raise the attachment limit.
+8. **Download returns a buffer, not a stream.** `attachmentService.readScoped` returns the bytes; the route serves them with `no-store`. Writing stays streamed (temp file, mode 0600).
+9. **Download ownership.** The requester, or (for files stored by a scheduled delivery) the recipients listed in `resultMetaJson.recipientUserIds`, may download. Folder ACL and field ACL are re-checked on every download (dashboard files check the dashboard and every rendered tile report). The download route still requires `reports.view` + `reports.export`. The same check runs in the `reports.execution-files` attachment access resolver, so the generic attachment routes cannot bypass it; that resolver allows reads only (deletion belongs to the prune).
+10. **Dashboard PDF identity is the requester.** The "specified user" identity of D6 belongs to spec 5. Dashboard criteria show the raw parameter keys and values (dashboards have no parameter definitions yet). Failed or forbidden tiles render an inline notice and are not counted as rendered, so they do not block the download.
+11. **Locale and time zone.** There is no stored per-user locale. Exports use the request locale captured at dispatch (`detectLocale`) and the browser time zone sent in the body (`timeZone`, default UTC). Scheduled emails, PDFs and preview tables use the default locale and the schedule time zone (spec: "falls back to default locale").
+12. **Link fallback without `APP_URL`.** When files exceed the email budget and `APP_URL` is set, each omitted file is stored on its own completed execution (`format`, `resultMetaJson.recipientUserIds` = the recipient group) and the email links to the download route (sign-in required). External addresses of owner-mode schedules cannot use the links. Without `APP_URL` no file is stored and the email keeps the "open the report in the app" note; schedule validation does not refuse such schedules, because the file size is only known at run time.
+13. **Overload.** `pdf_overloaded` (renderer queue full), `pdf_timeout` and `pdf_too_large` fail the execution with that code; there is no automatic requeue.
+14. **Retention default is 7 days** (`OM_REPORTS_EXECUTION_RETENTION_DAYS`, was 30). The prune releases at most 2,000 files per run and deletes an execution only after its file was released.
+15. **Execution status** (`GET /api/reports/executions/:id`) additively returns `dashboardId`, `format` and `downloadUrl`; `reportId` is nullable for dashboard exports.
+16. **Builder Export menu** calls `POST /export` for CSV / XLSX / JSON / PDF: a small result downloads at once, otherwise a flash says the file is being prepared and the `reports.export_ready` notification links to the download.
+17. **Schedule delivery groups** gained `userIds` (additive) for the link ownership.
+
 ## Risks & Impact Review
 
 #### Chromium unavailable or crashing
@@ -169,3 +212,6 @@ AI/MCP tools: `reports.export_report` (returns execution id), `reports.get_execu
 
 ### 2026-12-02
 - Draft created (decision D5).
+
+### 2026-12-03
+- Phases 1–3 implemented on PR #1 (async export pipeline with keyset reads, streaming CSV/NDJSON/XLSX writers, attachment storage with live ACL re-checks and prune, shared `pdfRenderer`, report and dashboard PDF with SVG charts and `pdf-lib` fallback, PDF in schedules with stored-file links, AI export tool, builder Export menu on POST). Implementation Status and As-built notes 1–17 added. Integration tests and the performance check remain open.
