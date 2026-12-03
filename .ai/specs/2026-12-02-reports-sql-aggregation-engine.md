@@ -1,6 +1,6 @@
 # Reports: SQL Aggregation Engine
 
-> **Status:** Draft (2026-12-02). Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
+> **Status:** In progress (2026-12-03). Phases 1–2 implemented on PR #1; Phase 3 tooling shipped, the benchmark gate (live 1M-row run) is still open, so this spec is not yet Implemented. Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
 > **Decisions applied:** D2 (aggregation lives in the `reports` module for now, shaped for a later upstream `QueryEngine.aggregate()`), D3 (refuse, no in-memory fallback).
 
 ## TLDR
@@ -168,8 +168,10 @@ No new routes. `GET /api/reports/datasets/:id` adds `aggregatable: boolean`, per
 |---|---|---|
 | `OM_REPORTS_MAX_GROUPS` | 10000 | hard cap on returned groups |
 | `OM_REPORTS_PIVOT_MAX_COLS` | 50 | pivot column cap |
+| `OM_REPORTS_AGGREGATE_TIMEOUT_MS` | 30000 | per-statement timeout for interactive runs (preview, run, dashboard tiles, CLI `run`) |
+| `OM_REPORTS_BACKGROUND_TIMEOUT_MS` | 300000 | per-statement timeout for queue workers (async run, export build, schedules) |
 
-`OM_REPORTS_INMEMORY_CAP` is removed (read and ignored with a deprecation warning for one minor).
+`OM_REPORTS_INMEMORY_CAP` no longer applies to aggregated reports. As built it still caps multi-page flat-list reads (see As-built notes).
 
 ## Migration & Compatibility
 
@@ -220,7 +222,51 @@ No new routes. `GET /api/reports/datasets/:id` adds `aggregatable: boolean`, per
 - **Severity:** Medium
 - **Mitigation:** guarded casts; non-numeric values count as null.
 
+## Implementation Status
+
+| Phase | Item | Status | Where |
+|---|---|---|---|
+| 1 | Types + Kysely builder, scope guard, filter translation | Done | `reports/lib/sql/build.ts`, `lib/query-translator.ts` (`translateFilterExprs`) |
+| 1 | `*.querying` integration, row-safety check, encrypted guard | Done | `reports/lib/sql/aggregate.ts` (`prepareAggregate`, `collectRowSafetyBlockers`) |
+| 1 | Unit tests: SQL snapshots, params, scope on every table, injection | Done | `__tests__/sql-aggregate.test.ts` |
+| 2 | Date granularity + timezone, ROLLUP levels, having, sort, limit, Other | Done | `build.ts`, `mapAggregateRows` |
+| 2 | Custom fields via `entity_indexes`, many-to-one joins with scope | Done | `build.ts`, `aggregate.ts` |
+| 2 | Timeout, cancel (`pg_cancel_backend`), explain, sample | Done | `runAggregate` |
+| 2 | Executor switch (grouped/chart/summary/pivot), in-memory path removed | Done | `lib/execute.ts`, `lib/pivot.ts`; every caller passes `aggregateDeps` |
+| 2 | Dataset capabilities on `GET /api/reports/datasets/:id` | Done | `api/datasets/[id]/route.ts` (`describeDatasetAggregation`) |
+| 3 | `mercato reports bench:seed` | Done (not executed here) | `reports/cli.ts`, `lib/bench.ts` |
+| 3 | `mercato reports bench:run` (p50/p95, `--explain` = `EXPLAIN (ANALYZE, BUFFERS)`) | Done (not executed here) | `reports/cli.ts`, `lib/bench.ts` |
+| 3 | Run the benchmark, add indexes from the plans, record results | **Open** | needs a Postgres host matching the roadmap reference |
+| — | Live integration tests (two tenants, querying narrows, queried blocks, cancel, timeout) | **Open** | needs a running app + DB |
+
+Verified in this change: the reports Jest suite (40 suites, 666 tests, including 53 SQL-builder/runtime tests and 13 bench tests), and a targeted `tsc` over `packages/core/src/modules/reports/**` plus the touched bootstrap/enricher files. Not verified: anything that needs Postgres (statement execution, plans, timings, the cancel path against a real backend).
+
+## As-built notes
+
+Deviations from the design above, and choices made where the spec was open:
+
+1. **Granularity storage.** `groupBy` / `rows` / `cols` stay `string[]`, and granularity lives in a sibling map, `granularity: { [field]: DateGranularity }`. `{ field, granularity }` entries are still accepted: `normalizeGroupByEntries` (in `definition-migrate.ts`, also the validator's `z.preprocess`) converts them. This keeps every existing reader of `groupBy` working. Type switches carry granularity for surviving keys only.
+2. **`OM_REPORTS_INMEMORY_CAP`** is still read, but only by the flat-list multi-page reader (`readPagesUntilCap`). It never touches aggregation. There is no deprecation warning: the flat-list path still needs a cap until keyset paging lands in spec 3.
+3. **`estimateReportRows`** returns 0 for aggregated definitions. The cost guard and tiers belong to spec 3; `runAggregate({ explainOnly })` is the hook it will use.
+4. **Rollup, having and otherBucket** exist in the DSL, the validators and the executor, but no builder UI exposes them yet (spec 7). Under `rollup`, measure sorts are ignored (levels stay ordered) and the Other row is not computed. `having` applies to every rollup level.
+5. **Count semantics.** `count` is `COUNT(*)`. `count_distinct` ignores nulls, as SQL does. The old in-memory aggregator counted null as one distinct value.
+6. **Joins.** `<joinId>.<field>` refs work in the engine and the executor (joined datasets are loaded with their own field ACL). The definition validator and builder UI do not offer them yet (spec 7). A join to an entity with `*.querying` subscribers is refused, because the subscriber cannot narrow a joined table.
+7. **Encrypted fields.** A field is treated as encrypted when the dataset marks it `encrypted`, when the tenant encryption map lists it, or when the custom-field definition has `encrypted`. Such fields cannot be grouped, aggregated or range-filtered. `like` / `ilike` filters on encrypted base columns are resolved through the search-token index (`findEntityIdsBySearchTokens`) into an `id in (…)` filter, matching the query engine; when the token index cannot be consulted, the run fails closed. Equality filters are not refused: they are compared against the stored value, as before. Follow-up: confirm equality semantics on encrypted columns against the query engine in the live integration test. If `tenantEncryptionService` cannot be resolved while encryption is enabled, the run also fails closed.
+8. **Unknown fields from subscribers.** A filter that a `*.querying` subscriber adds on a field the builder cannot resolve fails the run (`query_blocked`) instead of being dropped.
+9. **Table resolution** uses the strict `resolveRegisteredEntityTableName`. An entity type with no registered table is refused.
+10. **Pivot.** The SQL groups over rows × cols and the pivot is built in JS (`lib/pivot.ts`). Columns beyond `OM_REPORTS_PIVOT_MAX_COLS` fold into `__other__` (label key `reports.pivot.otherColumn`); the columns with the largest absolute totals are the ones kept. Folding uses exact decimal addition for money strings, and only `count` / `sum` fold; other aggregations yield `null`.
+11. **Money transport.** Money measures stay exact decimal strings and counts become numbers. Mixed currency is detected per measure from `min(currency)` / `count(distinct currency)`. It is skipped when the currency column is itself a group key.
+12. **Index guidance.** Datasets may declare `large: true` and `indexedFields`. Runs on large datasets return `meta.warnings: [{ code: 'non_indexed_field', field }]` for group keys and range filters on non-indexed fields. No core dataset declares `large` yet: index migrations wait for the benchmark plans (Phase 3 step 3).
+13. **Row safety.** `aggregateSafe` is an additive flag on subscriber metadata (generator and bootstrap pass it through) and on `EnricherQueryEngineConfig`. The staff query-engine enricher is marked `aggregateSafe`, because it only adds fields.
+14. **Errors.** New typed errors: `dataset_not_aggregatable` (422), `field_not_aggregatable` (400), `query_blocked`, `report_timeout` (504) and `report_cancelled` (499). They map through `run-errors.ts` to HTTP responses, through the async and schedule workers to failure codes, and through `widgets/run-result.ts` to translated messages in all five locales.
+15. **Bench reference reports.** The seed has no owner column, so the roadmap's "pivot owner × quarter (50 cols)" is benchmarked as status × week. That gives about 104 weekly columns, capped to 50 + Other, and exercises the same column cap. Seeded rows are deterministic (hash-derived), use the `BENCH-` order-number prefix, and are removed with `bench:seed --reset`. `bench:run` exits with code 2 when any p95 exceeds its budget.
+
 ## Changelog
 
 ### 2026-12-02
 - Draft created (decisions D2, D3).
+
+### 2026-12-03
+- Phases 1–2 implemented on PR #1: SQL builder and runtime in `reports/lib/sql/`, executor switch, pivot over SQL groups, dataset capability flags, typed errors, `aggregateSafe` flag.
+- Phase 3 tooling: `mercato reports bench:seed` / `bench:run`. The benchmark itself has not run yet (no Postgres in the implementation environment), so the spec stays In progress.
+- As-built notes 1–15 record the deviations.

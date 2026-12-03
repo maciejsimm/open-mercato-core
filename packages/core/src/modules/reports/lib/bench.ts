@@ -158,28 +158,46 @@ export type BenchReport = {
   definition: ReportDefinition
 }
 
-/** The roadmap's reference reports, expressed as report definitions. */
+/**
+ * The roadmap's reference reports (shared performance budgets table) plus
+ * three supporting shapes. The seed has no owner column, so the 50-column
+ * pivot uses status × week (≈104 weekly columns, capped to 50 + Other).
+ */
 export const BENCH_REFERENCE_REPORTS: readonly BenchReport[] = [
   {
-    id: 'orders-by-status',
+    id: 'orders-month-x-status',
     datasetId: 'sales.orders',
-    budgetMs: 2000,
+    budgetMs: 3000,
     definition: {
       type: 'grouped',
-      fields: ['status'],
-      groupBy: ['status'],
+      fields: ['placed_at', 'status'],
+      groupBy: ['placed_at', 'status'],
+      granularity: { placed_at: 'month' },
       measures: [
-        { field: 'id', aggregation: 'count' },
         { field: 'grand_total_gross_amount', aggregation: 'sum' },
+        { field: 'id', aggregation: 'count' },
       ],
       filters: [],
       sort: [],
     },
   },
   {
+    id: 'orders-pivot-50-cols',
+    datasetId: 'sales.orders',
+    budgetMs: 5000,
+    definition: {
+      type: 'pivot',
+      rows: ['status'],
+      cols: ['placed_at'],
+      granularity: { placed_at: 'week' },
+      value: { field: 'id', aggregation: 'count' },
+      filters: [],
+    },
+  },
+  {
     id: 'orders-by-month-last-year',
     datasetId: 'sales.orders',
-    budgetMs: 2000,
+    budgetMs: 3000,
     definition: {
       type: 'grouped',
       fields: ['placed_at'],
@@ -188,19 +206,6 @@ export const BENCH_REFERENCE_REPORTS: readonly BenchReport[] = [
       measures: [{ field: 'grand_total_net_amount', aggregation: 'sum' }],
       filters: [{ kind: 'date_range', field: 'placed_at', token: 'last_year' }],
       sort: [],
-    },
-  },
-  {
-    id: 'orders-status-by-quarter-pivot',
-    datasetId: 'sales.orders',
-    budgetMs: 3000,
-    definition: {
-      type: 'pivot',
-      rows: ['status'],
-      cols: ['placed_at'],
-      granularity: { placed_at: 'quarter' },
-      value: { field: 'id', aggregation: 'count' },
-      filters: [],
     },
   },
   {
@@ -221,7 +226,7 @@ export const BENCH_REFERENCE_REPORTS: readonly BenchReport[] = [
   {
     id: 'revenue-summary',
     datasetId: 'sales.orders',
-    budgetMs: 2000,
+    budgetMs: 3000,
     definition: {
       type: 'summary',
       measures: [

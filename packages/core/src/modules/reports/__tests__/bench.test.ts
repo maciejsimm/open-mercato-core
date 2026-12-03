@@ -17,6 +17,7 @@ import {
   summarizeTimings,
 } from '../lib/bench'
 import { reportDefinitionSchema } from '../data/validators'
+import { buildAggregateShape } from '../lib/execute'
 
 const db = new Kysely<any>({
   dialect: {
@@ -74,6 +75,16 @@ describe('bench seed planning', () => {
 describe('bench reference reports', () => {
   test.each(BENCH_REFERENCE_REPORTS.map((r) => [r.id, r]))('%s is a valid report definition', (_id, report) => {
     expect(reportDefinitionSchema.safeParse(report.definition).success).toBe(true)
+  })
+
+  test('sorts reference real measure aliases', () => {
+    for (const report of BENCH_REFERENCE_REPORTS) {
+      if (report.definition.type !== 'grouped') continue
+      const aliases = buildAggregateShape(report.definition).measures.map((m) => m.alias)
+      for (const entry of report.definition.sort) {
+        expect([...aliases, ...report.definition.groupBy]).toContain(entry.field)
+      }
+    }
   })
 })
 
