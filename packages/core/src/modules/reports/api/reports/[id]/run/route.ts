@@ -17,6 +17,8 @@ import { getMaterializeRefreshQueue } from '../../../../lib/queues'
 import { visibilityFingerprint } from '../../../../lib/visibility'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
+import { appendDefinitionFilters } from '../../../../lib/dashboard-filters'
+import { drillToFilterExprs } from '../../../../lib/drill'
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['reports.view'] },
 }
@@ -72,7 +74,8 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     )
   }
 
-  const definition = report.definitionJson as ReportDefinition
+  const drill = parsedBody.data.drill ?? []
+  const definition = appendDefinitionFilters(report.definitionJson as ReportDefinition, drillToFilterExprs(drill))
   const params = parsedBody.data.params ?? {}
   if (parsedBody.data.embedId) {
     const embed = await loadScopedEmbed(em, parsedBody.data.embedId, { type: 'report', id: report.id }, access)
@@ -87,6 +90,17 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const fingerprint = visibilityFingerprint({ dataset, userFeatures, userId: access.userId })
 
   const escalate = async (reason: string, estimatedRows: number | null) => {
+    // A drilled run is an unsaved variant; background runs execute the saved definition only.
+    if (drill.length) {
+      return NextResponse.json({
+        mode: 'sync',
+        status: 'too_heavy',
+        executionId: report.id,
+        rows: [],
+        total: 0,
+        meta: { tier, reason, estimateRows: estimatedRows, drilled: true },
+      })
+    }
     const dispatched = await dispatchAsyncRun({ em, report, access, params, visibilityFingerprint: fingerprint, container })
     return NextResponse.json(
       {
@@ -106,7 +120,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
 
   // Materialised results answer in one indexed read (aggregates only).
   let materializationHint: string | null = null
-  if (!parsedBody.data.refresh && report.materializationJson && definition.type !== 'flat_list') {
+  if (!parsedBody.data.refresh && !drill.length && report.materializationJson && definition.type !== 'flat_list') {
     const read = await readMaterializedResult({ em, report, dataset, params, userFeatures, userId: access.userId })
     if (read.hit) {
       if (read.stale) {
@@ -158,7 +172,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
       input: executionInput,
       execute: (attempt) =>
         executeReportCached(queryEngine, attempt, {
-          cache: cacheService,
+          cache: drill.length ? null : cacheService,
           reportId: report.id,
           dataset,
           ttlMs: resolveCacheTtlMs(report.cacheTtlSeconds),
@@ -217,7 +231,7 @@ export const openApi = {
     POST: {
       summary: 'Run a report in the `run` (default) or `interactive` tier',
       description:
-        'Resolves parameters, applies field-level ACL against the **running** user and runs the report inside its tier budget. A materialised result matching the viewer visibility is served first (`meta.materialized`, `meta.stale`, `meta.asOf`). Otherwise the EXPLAIN cost guard runs; over budget, the `run` tier escalates to an async run (202 with `executionId` + `progressJobId`) and the `interactive` tier answers `status: "too_heavy"`. Flat lists page with a keyset `cursor` (`meta.nextCursor`); `meta.totalIsFloor` marks a capped total (use `POST /count`). Busy tenants get 429 `reports_busy` with `Retry-After`.',
+        'Resolves parameters, applies field-level ACL against the **running** user and runs the report inside its tier budget. A materialised result matching the viewer visibility is served first (`meta.materialized`, `meta.stale`, `meta.asOf`). Otherwise the EXPLAIN cost guard runs; over budget, the `run` tier escalates to an async run (202 with `executionId` + `progressJobId`) and the `interactive` tier answers `status: "too_heavy"`. `drill` adds unsaved AND filters (drill-down from dashboards; never cached, materialised or escalated: over budget answers `too_heavy`). Flat lists page with a keyset `cursor` (`meta.nextCursor`); `meta.totalIsFloor` marks a capped total (use `POST /count`). Busy tenants get 429 `reports_busy` with `Retry-After`.',
       tags: [reportsTag],
       responses: [
         { status: 200, description: 'Sync result (`status: "ok"`) or `status: "too_heavy"` (interactive tier)' },

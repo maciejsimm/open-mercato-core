@@ -62,6 +62,7 @@ export const datasets = [
    */
   defineDataset({
     id: 'customers.deals',
+    recordHref: '/backend/customers/deals/{id}',
     moduleId: 'customers',
     labelKey: 'customers.reports.datasets.deals.label',
     descriptionKey: 'customers.reports.datasets.deals.description',

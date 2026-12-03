@@ -19,6 +19,7 @@ import { defineDataset } from '@open-mercato/shared/modules/reports/dsl'
 export const datasets = [
   defineDataset({
     id: 'sales.orders',
+    recordHref: '/backend/sales/orders/{id}',
     moduleId: 'sales',
     labelKey: 'sales.reports.datasets.orders.label',
     descriptionKey: 'sales.reports.datasets.orders.description',
@@ -204,6 +205,7 @@ export const datasets = [
 
   defineDataset({
     id: 'sales.quotes',
+    recordHref: '/backend/sales/quotes/{id}',
     moduleId: 'sales',
     labelKey: 'sales.reports.datasets.quotes.label',
     descriptionKey: 'sales.reports.datasets.quotes.description',

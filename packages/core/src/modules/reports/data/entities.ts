@@ -112,6 +112,23 @@ export class ReportDashboard {
   @Property({ name: 'parameters_json', type: 'json' })
   parametersJson: unknown = []
 
+  /** Dashboard filters and per-tile field mappings (`{ filters, mappings }`). */
+  @Property({ name: 'filters_json', type: 'json', nullable: true })
+  filtersJson?: unknown = null
+
+  /** `viewer` (default) or `specified_user` (decision D6). */
+  @Property({ name: 'run_as_mode', type: 'text', default: 'viewer' })
+  runAsMode: 'viewer' | 'specified_user' = 'viewer'
+
+  @Property({ name: 'run_as_user_id', type: 'uuid', nullable: true })
+  runAsUserId?: string | null
+
+  @Property({ name: 'allow_view_as', type: 'boolean', default: false })
+  allowViewAs: boolean = false
+
+  @Property({ name: 'refresh_interval_minutes', type: 'int', nullable: true })
+  refreshIntervalMinutes?: number | null
+
   @Property({ name: 'version', type: 'int', default: 1 })
   version: number = 1
 

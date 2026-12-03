@@ -5,6 +5,7 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ReportDashboard, ReportFolder, ReportFolderShare } from '../../data/entities'
 import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../lib/folder-acl'
+import { parseDashboardFilters } from '../../lib/dashboard-filters'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 const listQuerySchema = z
@@ -145,6 +146,11 @@ export async function GET(req: Request) {
         permission: perm,
         layout: d.layoutJson ?? null,
         parameters: d.parametersJson ?? [],
+        filters: parseDashboardFilters(d.filtersJson),
+        refreshIntervalMinutes: d.refreshIntervalMinutes ?? null,
+        runAsMode: d.runAsMode ?? 'viewer',
+        runAsUserId: d.runAsUserId ?? null,
+        allowViewAs: d.allowViewAs === true,
         version: d.version,
         lastExecutedAt: d.lastExecutedAt?.toISOString() ?? null,
         createdAt: d.createdAt?.toISOString() ?? null,
@@ -177,7 +183,7 @@ export const openApi = {
       summary: 'List visible dashboards',
       tags: [reportsTag],
       query: listQuerySchema,
-      responses: [{ status: 200, description: 'Dashboards visible to the caller (folder ACL applied)' }],
+      responses: [{ status: 200, description: 'Dashboards visible to the caller (folder ACL applied), with layout (tile kinds, breakpoints), filters, refresh interval and run-as identity' }],
       errors: [{ status: 401, description: 'Authentication required', schema: reportsErrorSchema }],
     },
     POST: { summary: 'Create a dashboard', tags: [reportsTag], responses: [{ status: 201, description: 'Dashboard created' }] },

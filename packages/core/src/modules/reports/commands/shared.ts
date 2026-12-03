@@ -141,3 +141,34 @@ export async function assertDefinitionSavable(
     throw err
   }
 }
+
+/**
+ * Record-list tiles (dashboards v2) read a dataset directly: on save, the
+ * author must see the dataset and every column / filter field of each
+ * record-list tile (field ACL), like a report definition.
+ */
+export async function assertRecordListTilesVisible(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  layout: unknown,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const tiles = ((layout as { tiles?: Array<{ id?: string; kind?: string; recordList?: { datasetId: string; columns: string[]; filters?: unknown[]; sort?: Array<{ field: string; dir: 'asc' | 'desc' }> } }> } | null)?.tiles ?? [])
+    .filter((tile) => tile.kind === 'record_list' && tile.recordList)
+  if (!tiles.length) return
+  const access = await loadCommandAccess(ctx, em, scope.tenantId, scope.organizationId)
+  for (const tile of tiles) {
+    const config = tile.recordList!
+    const dataset = await loadDataset(config.datasetId, access.userFeatures)
+    if (!dataset) throw new CrudHttpError(403, { error: 'Forbidden — dataset not visible', code: 'tile_dataset_forbidden', tileId: tile.id })
+    const definition = { type: 'flat_list', fields: config.columns, filters: config.filters ?? [], sort: config.sort ?? [] } as ReportDefinition
+    try {
+      validateDefinitionAgainstAcl(definition, dataset, access.userFeatures)
+    } catch (err) {
+      if (err instanceof FieldAclDeniedError) {
+        throw new CrudHttpError(403, { error: 'Forbidden — field not visible', code: err.code, fields: err.fields, tileId: tile.id })
+      }
+      throw err
+    }
+  }
+}

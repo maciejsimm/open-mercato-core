@@ -11,6 +11,7 @@ const events = [
   { id: 'reports.dashboard.created', label: 'Dashboard Created', entity: 'dashboard', category: 'crud' },
   { id: 'reports.dashboard.updated', label: 'Dashboard Updated', entity: 'dashboard', category: 'crud' },
   { id: 'reports.dashboard.deleted', label: 'Dashboard Deleted', entity: 'dashboard', category: 'crud' },
+  { id: 'reports.dashboard.run_as_changed', label: 'Dashboard Run-As Changed', entity: 'dashboard', category: 'lifecycle' },
 
   // Folders
   { id: 'reports.folder.created', label: 'Folder Created', entity: 'folder', category: 'crud' },

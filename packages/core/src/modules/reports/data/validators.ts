@@ -3,6 +3,7 @@ import { normalizeGroupByEntries } from '../lib/definition-migrate'
 import { measureAlias } from '@open-mercato/shared/modules/reports/dsl'
 import { isKnownEmbedSpot } from '../lib/embed-spots'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
+import { drillFiltersSchema } from '../lib/drill'
 
 const uuid = () => z.string().uuid()
 
@@ -404,6 +405,8 @@ export const reportRunSchema = z.object({
   tier: z.enum(['interactive', 'run']).optional(),
   /** Skip the result cache and materialisation (the "Refresh" button). */
   refresh: z.boolean().optional(),
+  /** Drill-down: extra AND filters for this run only (never saved). */
+  drill: drillFiltersSchema.optional(),
 })
 export type ReportRunInput = z.infer<typeof reportRunSchema>
 
@@ -453,9 +456,56 @@ const parameterBindingSchema = z.union([
   z.object({ source: z.literal('record-field'), recordField: z.string().min(1) }),
 ])
 
+export const DASHBOARD_TILE_KINDS = ['report', 'metric', 'gauge', 'text', 'record_list'] as const
+export type DashboardTileKind = (typeof DASHBOARD_TILE_KINDS)[number]
+
+export const DASHBOARD_TONES = ['success', 'warning', 'error', 'neutral'] as const
+const toneSchema = z.enum(DASHBOARD_TONES)
+const thresholdSchema = z.object({ upTo: z.number().finite().nullable(), tone: toneSchema })
+
+const metricTargetSchema = z.union([
+  z.object({ source: z.literal('number'), value: z.number().finite() }),
+  z.object({ source: z.literal('parameter'), parameter: z.string().min(1).max(120) }),
+])
+
+const metricConfigSchema = z.object({
+  measure: z.string().min(1).max(200),
+  label: z.string().trim().max(200).optional(),
+  target: metricTargetSchema.optional(),
+  thresholds: z.array(thresholdSchema).max(10).optional(),
+  comparison: z.enum(['previous_period', 'same_period_last_year', 'none']).default('none'),
+})
+export type MetricTileConfig = z.infer<typeof metricConfigSchema>
+
+const gaugeConfigSchema = z.object({
+  measure: z.string().min(1).max(200),
+  min: z.number().finite().default(0),
+  max: z.number().finite(),
+  bands: z.array(thresholdSchema).max(10).optional(),
+}).refine((gauge) => gauge.max > gauge.min, { message: 'gauge max must be greater than min', path: ['max'] })
+export type GaugeTileConfig = z.infer<typeof gaugeConfigSchema>
+
+const textConfigSchema = z.object({
+  markdown: z.string().max(10_000),
+})
+
+export const RECORD_LIST_MAX_COLUMNS = 5
+export const RECORD_LIST_MAX_LIMIT = 20
+
+const recordListConfigSchema = z.object({
+  datasetId: datasetIdSchema,
+  filters: z.array(filterSchema).max(20).default([]),
+  columns: z.array(z.string().min(1).max(200)).min(1).max(RECORD_LIST_MAX_COLUMNS),
+  sort: z.array(sortSchema).max(3).default([]),
+  limit: z.number().int().min(1).max(RECORD_LIST_MAX_LIMIT).default(10),
+})
+export type RecordListTileConfig = z.infer<typeof recordListConfigSchema>
+
 const dashboardTileSchema = z.object({
   id: z.string().min(1).max(80),
-  reportId: uuid(),
+  kind: z.enum(DASHBOARD_TILE_KINDS).default('report'),
+  /** Required for `report`, `metric` and `gauge` tiles. */
+  reportId: uuid().optional(),
   x: z.number().int().min(0).max(1000),
   y: z.number().int().min(0).max(10_000),
   w: z.number().int().min(1).max(48),
@@ -463,6 +513,27 @@ const dashboardTileSchema = z.object({
   mode: tileModeSchema.default('inline'),
   title: z.string().trim().max(200).optional(),
   paramBindings: z.record(z.string(), parameterBindingSchema).optional(),
+  metric: metricConfigSchema.optional(),
+  gauge: gaugeConfigSchema.optional(),
+  text: textConfigSchema.optional(),
+  recordList: recordListConfigSchema.optional(),
+}).superRefine((tile, ctx) => {
+  const needsReport = tile.kind === 'report' || tile.kind === 'metric' || tile.kind === 'gauge'
+  if (needsReport && !tile.reportId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reportId'], message: `A ${tile.kind} tile needs a report` })
+  }
+  if (tile.kind === 'metric' && !tile.metric) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['metric'], message: 'A metric tile needs a metric config' })
+  }
+  if (tile.kind === 'gauge' && !tile.gauge) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['gauge'], message: 'A gauge tile needs a gauge config' })
+  }
+  if (tile.kind === 'text' && !tile.text) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['text'], message: 'A text tile needs markdown' })
+  }
+  if (tile.kind === 'record_list' && !tile.recordList) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['recordList'], message: 'A record list tile needs a list config' })
+  }
 })
 export type DashboardTileInput = z.infer<typeof dashboardTileSchema>
 
@@ -472,9 +543,25 @@ const dashboardGridSchema = z.object({
   gap: z.number().int().min(0).max(64).default(8),
 })
 
+const tileLayoutSchema = z.object({
+  id: z.string().min(1).max(80),
+  x: z.number().int().min(0).max(1000),
+  y: z.number().int().min(0).max(10_000),
+  w: z.number().int().min(1).max(48),
+  h: z.number().int().min(1).max(96),
+})
+export type TileLayoutInput = z.infer<typeof tileLayoutSchema>
+
 export const dashboardLayoutSchema = z.object({
   grid: dashboardGridSchema.default({ cols: 12, rowHeight: 80, gap: 8 }),
   tiles: z.array(dashboardTileSchema).max(60),
+  /** Edited tablet (`md`, 6 cols) / phone (`sm`, 1 col) layouts; derived by reflow when absent. */
+  breakpoints: z
+    .object({
+      md: z.array(tileLayoutSchema).max(60).optional(),
+      sm: z.array(tileLayoutSchema).max(60).optional(),
+    })
+    .optional(),
 })
   .superRefine((layout, ctx) => {
     const ids = new Set<string>()
@@ -491,12 +578,58 @@ export const dashboardLayoutSchema = z.object({
   })
 export type DashboardLayoutInput = z.infer<typeof dashboardLayoutSchema>
 
+export const DASHBOARD_MAX_FILTERS = 5
+export const DASHBOARD_REFRESH_INTERVALS = [5, 15, 60] as const
+
+const dashboardFilterOptionSchema = z.object({
+  value: z.union([z.string().max(500), z.number().finite(), z.boolean()]),
+  label: z.string().trim().max(200).optional(),
+})
+
+const dashboardFilterSchema = z.object({
+  id: z.string().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/),
+  label: z.string().trim().min(1).max(200),
+  source: z.union([
+    z.object({ type: z.literal('field'), datasetId: datasetIdSchema, field: z.string().min(1).max(200) }),
+    z.object({ type: z.literal('static'), options: z.array(dashboardFilterOptionSchema).min(1).max(200) }),
+  ]),
+  mode: z.enum(['single', 'multi', 'date_range']),
+  defaultValue: z.unknown().optional(),
+})
+export type DashboardFilterInput = z.infer<typeof dashboardFilterSchema>
+
+export const dashboardFiltersSchema = z.object({
+  filters: z.array(dashboardFilterSchema).max(DASHBOARD_MAX_FILTERS).default([]),
+  /** `tileId -> filterId -> field` in the tile's dataset. Unmapped tiles ignore the filter. */
+  mappings: z.record(z.string().min(1).max(80), z.record(z.string().min(1).max(80), z.string().min(1).max(200))).default({}),
+}).superRefine((value, ctx) => {
+  const ids = new Set<string>()
+  value.filters.forEach((filter, idx) => {
+    if (ids.has(filter.id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['filters', idx, 'id'], message: `Duplicate filter id '${filter.id}'` })
+    ids.add(filter.id)
+  })
+  for (const [tileId, mapping] of Object.entries(value.mappings)) {
+    for (const filterId of Object.keys(mapping)) {
+      if (!ids.has(filterId)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mappings', tileId, filterId], message: `Unknown filter '${filterId}'` })
+    }
+  }
+})
+export type DashboardFiltersInput = z.infer<typeof dashboardFiltersSchema>
+
+const refreshIntervalSchema = z
+  .number()
+  .int()
+  .refine((value) => (DASHBOARD_REFRESH_INTERVALS as readonly number[]).includes(value), { message: 'refresh interval must be 5, 15 or 60 minutes' })
+  .nullable()
+
 export const dashboardCreateSchema = z.object({
   folderId: uuid(),
   name: nameSchema,
   description: descriptionSchema.optional().nullable(),
   layout: dashboardLayoutSchema,
   parameters: z.array(parameterDefSchema).optional(),
+  filters: dashboardFiltersSchema.optional(),
+  refreshIntervalMinutes: refreshIntervalSchema.optional(),
 })
 export type DashboardCreateInput = z.infer<typeof dashboardCreateSchema>
 
@@ -507,6 +640,8 @@ export const dashboardUpdateSchema = z.object({
   description: descriptionSchema.optional().nullable(),
   layout: dashboardLayoutSchema.optional(),
   parameters: z.array(parameterDefSchema).optional(),
+  filters: dashboardFiltersSchema.optional(),
+  refreshIntervalMinutes: refreshIntervalSchema.optional(),
   version: z.number().int().min(1).optional(),
 })
 export type DashboardUpdateInput = z.infer<typeof dashboardUpdateSchema>
@@ -531,6 +666,43 @@ export const dashboardRunSchema = z.object({
   refresh: z.boolean().optional(),
 })
 export type DashboardRunInput = z.infer<typeof dashboardRunSchema>
+
+export const dashboardFilterValuesSchema = z.record(z.string().min(1).max(80), z.unknown())
+
+export const dashboardTileRunSchema = z.object({
+  params: z.record(z.string(), z.unknown()).optional(),
+  /** Dashboard filter selections, `filterId -> value`. */
+  filters: dashboardFilterValuesSchema.optional(),
+  /** `specified_user` dashboards with `allowViewAs`: run as this user (self or a subordinate). */
+  viewAsUserId: uuid().optional(),
+  embedId: uuid().optional(),
+  tier: z.enum(['interactive', 'run']).optional(),
+  refresh: z.boolean().optional(),
+})
+export type DashboardTileRunInput = z.infer<typeof dashboardTileRunSchema>
+
+export const DASHBOARD_RUN_AS_MODES = ['viewer', 'specified_user'] as const
+export type DashboardRunAsMode = (typeof DASHBOARD_RUN_AS_MODES)[number]
+
+export const dashboardRunAsBodySchema = z.object({
+  mode: z.enum(DASHBOARD_RUN_AS_MODES),
+  runAsUserId: uuid().nullable().optional(),
+  allowViewAs: z.boolean().optional(),
+})
+
+export const dashboardRunAsSchema = dashboardRunAsBodySchema.extend({ id: uuid() }).superRefine((value, ctx) => {
+  if (value.mode === 'specified_user' && !value.runAsUserId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['runAsUserId'], message: 'Pick the user the dashboard runs as' })
+  }
+})
+export type DashboardRunAsInput = z.infer<typeof dashboardRunAsSchema>
+
+export const datasetValuesQuerySchema = z.object({
+  field: z.string().min(1).max(200),
+  search: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+})
+export type DatasetValuesQuery = z.infer<typeof datasetValuesQuerySchema>
 
 // ---------- Embeds ----------
 

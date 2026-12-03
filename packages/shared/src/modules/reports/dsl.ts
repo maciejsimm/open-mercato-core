@@ -196,6 +196,12 @@ export type Dataset = {
   indexedFields?: string[]
   /** The primary table is expected to hold 1M+ rows per organization. */
   large?: boolean
+  /**
+   * Backend record page for a row, with `{id}` replaced by the row id
+   * (e.g. `/backend/sales/orders/{id}`). Dashboard record-list tiles link rows
+   * to it; datasets without it render rows without links.
+   */
+  recordHref?: string
 }
 
 /**

@@ -178,6 +178,8 @@ export const setup: ModuleSetupConfig = {
       'reports.export',
       'reports.embed.manage',
       'reports.materialize',
+      'reports.dashboard.run_as',
+      'reports.dashboard.view_as',
       'reports.admin',
     ],
     employee: [
