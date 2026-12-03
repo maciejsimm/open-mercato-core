@@ -265,6 +265,7 @@ type SerializableSubscriberMetadata = {
   persistent?: boolean
   sync?: boolean
   priority?: number
+  aggregateSafe?: boolean
 }
 
 type SerializableWorkerMetadata = {
@@ -2027,6 +2028,7 @@ function normalizeSubscriberMetadata(raw: unknown): SerializableSubscriberMetada
   if (typeof source.persistent === 'boolean') normalized.persistent = source.persistent
   if (typeof source.sync === 'boolean') normalized.sync = source.sync
   if (typeof source.priority === 'number') normalized.priority = source.priority
+  if (typeof source.aggregateSafe === 'boolean') normalized.aggregateSafe = source.aggregateSafe
   return Object.keys(normalized).length > 0 ? normalized : null
 }
 
@@ -3339,6 +3341,7 @@ function processSubscribersAst(discovered: DiscoveredSubscriber[]): WriterFuncti
         { name: 'persistent', value: metadata?.persistent },
         { name: 'sync', value: metadata?.sync },
         { name: 'priority', value: metadata?.priority },
+        { name: 'aggregateSafe', value: metadata?.aggregateSafe },
         {
           name: 'handler',
           value: callExpression(identifier('createLazyModuleSubscriber'), [

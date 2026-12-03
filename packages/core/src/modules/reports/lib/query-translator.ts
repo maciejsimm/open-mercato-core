@@ -105,6 +105,17 @@ function translateFilter(filter: FilterExpr): Filter[] {
   }
 }
 
+/**
+ * Translate bound DSL filters into engine `Filter[]` (AND semantics; OR
+ * groups are rejected). Shared by the flat-list translator and the SQL
+ * aggregation builder.
+ */
+export function translateFilterExprs(filters: FilterExpr[] | undefined): Filter[] {
+  const out: Filter[] = []
+  for (const f of flattenFilters(filters)) out.push(...translateFilter(f))
+  return out
+}
+
 function translateSort(sort: DslSort[] | undefined): Sort[] | undefined {
   if (!sort?.length) return undefined
   return sort.map((s) => ({
@@ -141,10 +152,7 @@ export function translateFlatList(
       throw new Error(`translateFlatList: field '${field}' is not declared in dataset '${dataset.id}'`)
     }
   }
-  const filtersIn = ctx.filters ?? definition.filters
-  const flatFilters = flattenFilters(filtersIn)
-  const filters: Filter[] = []
-  for (const f of flatFilters) filters.push(...translateFilter(f))
+  const filters = translateFilterExprs(ctx.filters ?? definition.filters)
 
   const sort = translateSort(definition.sort) ?? translateSort(dataset.defaultSort)
   const pageSize = Math.min(

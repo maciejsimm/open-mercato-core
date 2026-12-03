@@ -101,6 +101,16 @@ export type DatasetFieldBase = {
   currency?: string
   /** Display defaults; the viewer's locale and timezone still apply. */
   format?: FieldFormat
+  /**
+   * The column is encrypted at rest. Encrypted fields can never be dimensions,
+   * measures or range filters (SQL aggregation compares ciphertext);
+   * `defineDataset` derives `groupable: false, aggregatable: false`.
+   */
+  encrypted?: boolean
+  /** Whether the field can be a group key. Defaults to true unless encrypted / json. */
+  groupable?: boolean
+  /** Whether the field can feed a measure. Defaults to true unless encrypted. */
+  aggregatable?: boolean
 }
 
 export type DatasetEnumField = DatasetFieldBase & {
@@ -179,6 +189,13 @@ export type Dataset = {
    * so deliveries run once per recipient.
    */
   rowScope?: 'organization' | 'user'
+  /**
+   * Fields backed by a database index (leading column or covered for the
+   * tenant/organization scope). Used for builder warnings on `large` datasets.
+   */
+  indexedFields?: string[]
+  /** The primary table is expected to hold 1M+ rows per organization. */
+  large?: boolean
 }
 
 /**
@@ -196,7 +213,36 @@ export function defineDataset(spec: Dataset): Dataset {
   if (!spec.moduleId) throw new Error(`defineDataset(${spec.id}): moduleId is required`)
   if (!spec.entityType) throw new Error(`defineDataset(${spec.id}): entityType is required`)
   if (!spec.fields?.length) throw new Error(`defineDataset(${spec.id}): at least one field is required`)
-  return spec
+  if (!spec.fields.some((field) => field.encrypted === true)) return spec
+  return {
+    ...spec,
+    fields: spec.fields.map((field) =>
+      field.encrypted === true ? { ...field, groupable: false, aggregatable: false } : field,
+    ),
+  }
+}
+
+/** Date bucket sizes for date / datetime group keys (weeks are ISO, Monday first). */
+export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export const DATE_GRANULARITIES: readonly DateGranularity[] = ['day', 'week', 'month', 'quarter', 'year']
+
+/** Whether a dataset field can be a group key in SQL aggregation. */
+export function isFieldGroupable(field: Pick<DatasetFieldBase, 'kind' | 'encrypted' | 'groupable'>): boolean {
+  if (field.encrypted === true) return false
+  if (field.groupable !== undefined) return field.groupable
+  return field.kind !== 'json'
+}
+
+/** Whether a dataset field can feed a measure in SQL aggregation. */
+export function isFieldAggregatable(field: Pick<DatasetFieldBase, 'kind' | 'encrypted' | 'aggregatable'>): boolean {
+  if (field.encrypted === true) return false
+  if (field.aggregatable !== undefined) return field.aggregatable
+  return field.kind !== 'json'
+}
+
+/** Granularities offered for a field (date / datetime kinds only). */
+export function fieldGranularities(field: Pick<DatasetFieldBase, 'kind'>): DateGranularity[] {
+  return field.kind === 'date' || field.kind === 'datetime' ? [...DATE_GRANULARITIES] : []
 }
 
 /** Convenience helper to declare a measure expression. */
@@ -262,6 +308,8 @@ export type ReportColumnDescriptor = {
   /** Source dataset field when the column is a measure. */
   sourceField?: string
   aggregation?: Aggregation
+  /** Date bucket of a group-key column; values are `YYYY-MM-DD` bucket starts in the report timezone. */
+  granularity?: DateGranularity
 }
 
 // ---------- Report definition shape (shared between server + UI) ----------
@@ -296,6 +344,14 @@ export type ReportDefinition =
       type: 'grouped'
       fields: string[]
       groupBy: string[]
+      /** Date bucket per group key (`date` / `datetime` fields), e.g. `{ placed_at: 'month' }`. */
+      granularity?: Record<string, DateGranularity>
+      /** Subtotal rows per group-key prefix plus a grand total (`_level` on each row). */
+      rollup?: boolean
+      /** Literal conditions on measure / group-key aliases, applied after aggregation. */
+      having?: FilterExpr[]
+      /** With `limit`: sum the remaining groups into one "Other" row (`_other: true`; count / sum only). */
+      otherBucket?: boolean
       measures: MeasureExpr[]
       filters: FilterExpr[]
       /** Per-report column format overrides (keyed by output column). */
@@ -307,6 +363,8 @@ export type ReportDefinition =
       type: 'pivot'
       rows: string[]
       cols: string[]
+      /** Date bucket per group key (`date` / `datetime` fields), e.g. `{ placed_at: 'month' }`. */
+      granularity?: Record<string, DateGranularity>
       value: MeasureExpr
       filters: FilterExpr[]
       /** Per-report column format overrides (keyed by output column). */
@@ -319,6 +377,12 @@ export type ReportDefinition =
       /** Per-report column format overrides (keyed by output column). */
       columnFormats?: ColumnFormats
       groupBy?: string[]
+      /** Date bucket per group key (`date` / `datetime` fields), e.g. `{ placed_at: 'month' }`. */
+      granularity?: Record<string, DateGranularity>
+      /** Literal conditions on measure / group-key aliases, applied after aggregation. */
+      having?: FilterExpr[]
+      /** With `limit`: sum the remaining groups into one "Other" point (count / sum only). */
+      otherBucket?: boolean
       measures?: MeasureExpr[]
       limit?: number
     }
