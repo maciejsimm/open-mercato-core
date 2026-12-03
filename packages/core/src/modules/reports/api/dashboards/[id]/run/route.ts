@@ -8,7 +8,10 @@ import { dashboardLayoutSchema, dashboardRunSchema, type DashboardLayoutInput, t
 import { loadDataset } from '../../../../lib/datasets-registry'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
 import type { AggregateDeps } from '../../../../lib/sql/aggregate'
-import { executeReportCached, type ReportsCacheService } from '../../../../lib/result-cache'
+import { executeReportCached, resolveCacheTtlMs, type ReportsCacheService } from '../../../../lib/result-cache'
+import { runInTier } from '../../../../lib/tiered-run'
+import { readMaterializedResult } from '../../../../lib/materialize'
+import { getMaterializeRefreshQueue } from '../../../../lib/queues'
 import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
 import { canRunReport, loadScopedEmbed, markArtifactExecuted } from '../../../../lib/report-access'
 import { classifyRunError, embedBindingMissingResponse } from '../../../../lib/run-errors'
@@ -22,7 +25,7 @@ export const metadata = {
 
 type TileResult =
   | { tileId: string; reportId: string; mode: string; rows: Record<string, unknown>[]; total: number; meta: Record<string, unknown> }
-  | { tileId: string; reportId: string; mode: string; error: { code: string; message: string; fields?: string[] } }
+  | { tileId: string; reportId: string; mode: string; error: { code: string; message: string; fields?: string[]; estimateRows?: number | null } }
 
 export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const dashboardId = ctx.params?.id
@@ -138,22 +141,25 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const now = new Date()
   const tenantId = access.tenantId
 
-  const tilePromises = layout.tiles.map((tile) =>
-    runTile(tile, {
-      em,
-      tenantId,
-      organizationId,
-      userFeatures,
-      userId: access.userId,
-      access,
-      queryEngine,
-      cacheService,
-      now,
-      dashboardParams,
-      container,
-    }),
-  )
-  const results = await Promise.all(tilePromises)
+  const tileCtx: RunTileContext = {
+    em,
+    tenantId,
+    organizationId,
+    userFeatures,
+    userId: access.userId,
+    access,
+    queryEngine,
+    cacheService: parsedBody.data.refresh ? null : cacheService,
+    now,
+    dashboardParams,
+    container,
+    tier: parsedBody.data.tier ?? 'run',
+    refresh: parsedBody.data.refresh === true,
+    signal: req.signal,
+  }
+  // Bounded fan-out: at most TILE_CONCURRENCY statements per dashboard open, so
+  // one dashboard never takes every tenant slot (OM_REPORTS_TENANT_CONCURRENCY).
+  const results = await mapWithConcurrency(layout.tiles, TILE_CONCURRENCY, (tile) => runTile(tile, tileCtx))
 
   await markArtifactExecuted(em, 'dashboard', dashboard.id, access)
 
@@ -176,6 +182,25 @@ type RunTileContext = {
   now: Date
   dashboardParams: Record<string, unknown>
   container: AggregateDeps['container']
+  tier: 'interactive' | 'run'
+  refresh: boolean
+  signal?: AbortSignal
+}
+
+const TILE_CONCURRENCY = 2
+
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      out[index] = await fn(items[index])
+    }
+  })
+  await Promise.all(workers)
+  return out
 }
 
 async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<TileResult> {
@@ -201,9 +226,28 @@ async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<T
 
     const params = mergeTileParams(ctx.dashboardParams, tile.paramBindings)
 
-    const out = await executeReportCached(
-      ctx.queryEngine,
-      {
+    if (!ctx.refresh && report.materializationJson && definition.type !== 'flat_list') {
+      const read = await readMaterializedResult({ em: ctx.em, report, dataset, params, userFeatures: ctx.userFeatures, userId: ctx.userId })
+      if (read.hit) {
+        if (read.stale) {
+          void getMaterializeRefreshQueue()
+            .enqueue({ tenantId: ctx.tenantId, organizationId: ctx.organizationId, materializationId: read.materializationId })
+            .catch(() => undefined)
+        }
+        return {
+          tileId: tile.id,
+          reportId: tile.reportId,
+          mode: tile.mode,
+          rows: read.result.rows,
+          total: read.result.total,
+          meta: { ...read.result.meta, fields: read.result.meta.fields ?? undefined },
+        }
+      }
+    }
+
+    const outcome = await runInTier({
+      tier: ctx.tier,
+      input: {
         dataset,
         definition,
         userFeatures: ctx.userFeatures,
@@ -214,20 +258,32 @@ async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<T
         parameterDefs,
         now: ctx.now,
         aggregateDeps: { em: ctx.em, container: ctx.container },
+        signal: ctx.signal,
       },
-      {
-        cache: ctx.cacheService,
-        reportId: report.id,
-        dataset,
-      },
-    )
+      execute: (attempt) =>
+        executeReportCached(ctx.queryEngine, attempt, {
+          cache: ctx.cacheService,
+          reportId: report.id,
+          dataset,
+          ttlMs: resolveCacheTtlMs(report.cacheTtlSeconds),
+        }),
+    })
+    if (outcome.status !== 'ok') {
+      return {
+        tileId: tile.id,
+        reportId: tile.reportId,
+        mode: tile.mode,
+        error: { code: 'too_heavy', message: 'This tile is too heavy to run here; run the report in the background.', estimateRows: outcome.estimateRows },
+      }
+    }
+    const out = outcome.result
     return {
       tileId: tile.id,
       reportId: tile.reportId,
       mode: tile.mode,
       rows: out.rows,
       total: out.total,
-      meta: { ...out.meta, fields: out.meta.fields ?? undefined },
+      meta: { ...out.meta, fields: out.meta.fields ?? undefined, tier: ctx.tier },
     }
   } catch (err) {
     if (err instanceof FieldAclDeniedError) {
@@ -281,7 +337,7 @@ export const openApi = {
     POST: {
       summary: 'Execute every tile of a dashboard in parallel',
       description:
-        'Resolves dashboard-level params, fans out to every tile through `executeReport`, and returns one entry per tile. Each tile re-checks the viewer folder ACL for the tile report (code `forbidden` when denied). A tile that fails (missing report, field-ACL denial, etc.) returns `{ error: { code, message } }` instead of `rows`; one bad tile does not fail the whole dashboard.',
+        'Resolves dashboard-level params, fans out to every tile through `executeReport`, and returns one entry per tile. Each tile re-checks the viewer folder ACL for the tile report (code `forbidden` when denied). A tile that fails (missing report, field-ACL denial, etc.) returns `{ error: { code, message } }` instead of `rows`; one bad tile does not fail the whole dashboard. Tiles run at most 2 at a time in the requested tier (`interactive` for first paint, `run` for refresh); a materialised tile result matching the viewer visibility is served first (`meta.materialized`, `meta.asOf`), and a tile over its tier budget answers `error.code: "too_heavy"`. `refresh: true` bypasses the cache and materialisations.',
       tags: [reportsTag],
       responses: [{ status: 200, description: 'Per-tile execution payload' }],
       errors: [

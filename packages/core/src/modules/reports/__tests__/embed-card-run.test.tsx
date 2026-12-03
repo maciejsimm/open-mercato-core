@@ -85,7 +85,7 @@ describe('EmbedCard run', () => {
     await screen.findByText('Alice Smith')
     expect(screen.getByTestId('reports-truncation-notice')).toBeTruthy()
     const body = JSON.parse(String((runCalls()[0][1] as { body: string }).body))
-    expect(body).toEqual({ params: { companyId: 'c-1' }, mode: 'sync', embedId: EMBED_ID })
+    expect(body).toEqual({ params: { companyId: 'c-1' }, mode: 'sync', tier: 'interactive', embedId: EMBED_ID })
   })
 
   it('renders a friendly message for embed_binding_missing', async () => {

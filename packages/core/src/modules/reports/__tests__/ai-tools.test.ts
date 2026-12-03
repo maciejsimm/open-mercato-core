@@ -1,0 +1,95 @@
+jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner', () => ({
+  createAiApiOperationRunner: jest.fn(() => {
+    throw new Error('runner factory must be stubbed in tests')
+  }),
+}))
+
+import { aiTools, AI_RESULT_ROW_LIMIT, setReportsAiRunnerFactory, type ReportsToolContext } from '../ai-tools'
+
+const REPORT_ID = '11111111-1111-4111-8111-111111111111'
+const EXECUTION_ID = '22222222-2222-4222-8222-222222222222'
+
+const ctx = {
+  tenantId: 't1',
+  organizationId: 'o1',
+  userId: 'u1',
+  container: {} as ReportsToolContext['container'],
+  userFeatures: ['reports.view'],
+  isSuperAdmin: false,
+} satisfies ReportsToolContext
+
+function tool(name: string) {
+  const found = aiTools.find((entry) => entry.name === name)
+  if (!found) throw new Error(`missing tool ${name}`)
+  return found
+}
+
+function stubRunner(responses: Array<{ success: boolean; statusCode: number; data?: unknown; error?: string; details?: unknown }>) {
+  const run = jest.fn()
+  for (const response of responses) run.mockResolvedValueOnce(response)
+  setReportsAiRunnerFactory(() => ({ run }))
+  return run
+}
+
+afterEach(() => setReportsAiRunnerFactory(null))
+
+describe('reports AI tools', () => {
+  it('declares run/get/cancel with read features; only cancel is a mutation', () => {
+    expect(aiTools.map((entry) => entry.name)).toEqual(['reports.run_report', 'reports.get_execution', 'reports.cancel_execution'])
+    expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
+    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution'])
+    expect(tool('reports.cancel_execution').loadBeforeRecord).toBeDefined()
+  })
+
+  it('run_report runs in the run tier and caps rows for the model', async () => {
+    const rows = Array.from({ length: AI_RESULT_ROW_LIMIT + 5 }, (_, index) => ({ n: index }))
+    const run = stubRunner([{ success: true, statusCode: 200, data: { mode: 'sync', rows, total: 1000, meta: { asOf: '2026-12-03T10:00:00.000Z', totalIsFloor: true } } }])
+    const result = (await tool('reports.run_report').handler({ reportId: REPORT_ID, params: { region: 'EU' } }, ctx)) as Record<string, unknown>
+    expect(run).toHaveBeenCalledWith({
+      method: 'POST',
+      path: `/reports/reports/${REPORT_ID}/run`,
+      body: { mode: 'sync', tier: 'run', params: { region: 'EU' } },
+    })
+    expect(result).toMatchObject({ status: 'completed', total: 1000, truncatedForModel: true, totalIsFloor: true, asOf: '2026-12-03T10:00:00.000Z' })
+    expect((result.rows as unknown[]).length).toBe(AI_RESULT_ROW_LIMIT)
+  })
+
+  it('run_report returns the execution id when the run escalates', async () => {
+    stubRunner([{ success: true, statusCode: 202, data: { mode: 'async', status: 'escalated', executionId: EXECUTION_ID, progressJobId: 'p1', reason: 'scan_rows' } }])
+    const result = await tool('reports.run_report').handler({ reportId: REPORT_ID, background: false }, ctx)
+    expect(result).toEqual({ status: 'running', executionId: EXECUTION_ID, progressJobId: 'p1', reason: 'scan_rows' })
+  })
+
+  it('run_report surfaces API errors with their code', async () => {
+    stubRunner([{ success: false, statusCode: 429, error: 'busy', details: { error: { code: 'reports_busy' } } }])
+    await expect(tool('reports.run_report').handler({ reportId: REPORT_ID }, ctx)).rejects.toMatchObject({ message: 'busy', code: 'reports_busy', status: 429 })
+  })
+
+  it('get_execution returns status only until completed, then the first page', async () => {
+    stubRunner([{ success: true, statusCode: 200, data: { id: EXECUTION_ID, reportId: REPORT_ID, status: 'running' } }])
+    expect(await tool('reports.get_execution').handler({ executionId: EXECUTION_ID }, ctx)).toMatchObject({ status: 'running', reportId: REPORT_ID })
+
+    const run = stubRunner([
+      { success: true, statusCode: 200, data: { id: EXECUTION_ID, reportId: REPORT_ID, status: 'completed', rowCount: 2 } },
+      { success: true, statusCode: 200, data: { rows: [{ a: 1 }, { a: 2 }], total: 2 } },
+    ])
+    const done = await tool('reports.get_execution').handler({ executionId: EXECUTION_ID }, ctx)
+    expect(run.mock.calls[1][0]).toEqual({ method: 'GET', path: `/reports/executions/${EXECUTION_ID}/result`, query: { pageSize: AI_RESULT_ROW_LIMIT } })
+    expect(done).toMatchObject({ status: 'completed', rows: [{ a: 1 }, { a: 2 }], total: 2, truncatedForModel: false })
+  })
+
+  it('cancel_execution previews the execution and calls the guarded cancel route', async () => {
+    stubRunner([{ success: true, statusCode: 200, data: { status: 'running', reportId: REPORT_ID } }])
+    const before = await tool('reports.cancel_execution').loadBeforeRecord!({ executionId: EXECUTION_ID }, ctx)
+    expect(before).toEqual({ recordId: EXECUTION_ID, entityType: 'reports.execution', recordVersion: null, before: { status: 'running', reportId: REPORT_ID } })
+
+    const run = stubRunner([{ success: true, statusCode: 200, data: { id: EXECUTION_ID, status: 'cancelled' } }])
+    expect(await tool('reports.cancel_execution').handler({ executionId: EXECUTION_ID }, ctx)).toEqual({ executionId: EXECUTION_ID, status: 'cancelled' })
+    expect(run).toHaveBeenCalledWith({ method: 'POST', path: `/reports/executions/${EXECUTION_ID}/cancel` })
+  })
+
+  it('requires a tenant and validates ids', async () => {
+    await expect(tool('reports.run_report').handler({ reportId: REPORT_ID }, { ...ctx, tenantId: null })).rejects.toThrow('Tenant context')
+    await expect(tool('reports.get_execution').handler({ executionId: 'nope' }, ctx)).rejects.toThrow()
+  })
+})

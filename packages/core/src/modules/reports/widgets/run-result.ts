@@ -37,6 +37,7 @@ export const RUN_ERROR_CODES = [
   'query_blocked',
   'report_timeout',
   'report_cancelled',
+  'reports_busy',
 ] as const
 export type RunErrorCode = (typeof RUN_ERROR_CODES)[number]
 
@@ -85,6 +86,8 @@ export function runErrorMessage(error: RunError, t: Translate): string | null {
       return t('reports.run.errors.timeout', 'This report took too long. Add filters to narrow it down, or run it in the background.')
     case 'report_cancelled':
       return t('reports.run.errors.cancelled', 'The report run was cancelled.')
+    case 'reports_busy':
+      return t('reports.run.errors.busy', 'Many reports are running right now. Try again in a few seconds.')
     default:
       return null
   }
@@ -95,7 +98,7 @@ export function pollDelayMs(attempt: number): number {
   return Math.min(10_000, 2_000 * (Math.max(0, attempt) + 1))
 }
 
-export type ExecutionStatus = 'running' | 'completed' | 'failed' | 'cancelled'
+export type ExecutionStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 export type ExecutionPollResult =
   | { status: 'completed'; rows: Record<string, unknown>[]; rowCount: number | null }
@@ -114,6 +117,8 @@ export type PollDeps = {
   sleep: (ms: number) => Promise<void>
   isCancelled: () => boolean
   onAttempt?: (attempt: number) => void
+  /** Load the rows of a completed execution (paged `/result` endpoint). Falls back to `body.rows`. */
+  fetchResult?: (executionId: string) => Promise<Record<string, unknown>[] | null>
   /** Give up after this many attempts (defaults to 180 ≈ 30 min). */
   maxAttempts?: number
 }
@@ -129,9 +134,11 @@ export async function pollExecution(executionId: string, deps: PollDeps): Promis
     if (deps.isCancelled()) return { status: 'aborted' }
     if (!ok || !body) continue
     if (body.status === 'completed') {
+      const fetched = deps.fetchResult ? await deps.fetchResult(executionId) : null
+      if (deps.isCancelled()) return { status: 'aborted' }
       return {
         status: 'completed',
-        rows: Array.isArray(body.rows) ? body.rows : [],
+        rows: fetched ?? (Array.isArray(body.rows) ? body.rows : []),
         rowCount: typeof body.rowCount === 'number' ? body.rowCount : null,
       }
     }
@@ -142,6 +149,64 @@ export async function pollExecution(executionId: string, deps: PollDeps): Promis
   return { status: 'failed', error: null }
 }
 
+/** Status-only execution URL (never loads the stored result). */
 export function executionStatusUrl(executionId: string): string {
-  return `/api/reports/executions/${encodeURIComponent(executionId)}?include=rows`
+  return `/api/reports/executions/${encodeURIComponent(executionId)}`
+}
+
+/** Paged result of a completed execution. */
+export function executionResultUrl(executionId: string, cursor?: string | null, pageSize = 100): string {
+  const params = new URLSearchParams({ pageSize: String(pageSize) })
+  if (cursor) params.set('cursor', cursor)
+  return `/api/reports/executions/${encodeURIComponent(executionId)}/result?${params.toString()}`
+}
+
+export type ExecutionResultPage = {
+  rows?: Record<string, unknown>[]
+  total?: number
+  nextCursor?: string | null
+  meta?: Record<string, unknown>
+}
+
+/** Execution cancel endpoint. */
+export function executionCancelUrl(executionId: string): string {
+  return `/api/reports/executions/${encodeURIComponent(executionId)}/cancel`
+}
+
+/** Run-response meta of the execution tiers (`status`, sample/materialised flags, as-of). */
+export type RunTierMeta = {
+  status: 'ok' | 'too_heavy'
+  mode: 'full' | 'sample' | null
+  cached: boolean
+  materialized: boolean
+  stale: boolean
+  asOf: string | null
+  estimateRows: number | null
+  sampleRows: number | null
+  nextCursor: string | null
+  totalIsFloor: boolean
+}
+
+export function readRunTierMeta(body: unknown): RunTierMeta {
+  const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const meta = record.meta && typeof record.meta === 'object' ? (record.meta as Record<string, unknown>) : {}
+  const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+  return {
+    status: record.status === 'too_heavy' ? 'too_heavy' : 'ok',
+    mode: meta.mode === 'sample' ? 'sample' : meta.mode === 'full' ? 'full' : null,
+    cached: meta.cached === true,
+    materialized: meta.materialized === true,
+    stale: meta.stale === true,
+    asOf: typeof meta.asOf === 'string' ? meta.asOf : null,
+    estimateRows: num(meta.estimateRows),
+    sampleRows: num(meta.sampleRows),
+    nextCursor: typeof meta.nextCursor === 'string' ? meta.nextCursor : null,
+    totalIsFloor: meta.totalIsFloor === true,
+  }
+}
+
+/** Compact "~3.2M" style estimate for the too-heavy state. */
+export function formatEstimate(rows: number | null, locale?: string): string | null {
+  if (rows === null || rows <= 0) return null
+  return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(rows)
 }

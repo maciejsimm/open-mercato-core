@@ -21,7 +21,8 @@ export function runErrorStatus(err: unknown): number {
     err instanceof FieldNotAggregatableError ||
     err instanceof AggregateBlockedError ||
     err instanceof ReportCancelledError ||
-    err instanceof ReportTimeoutError
+    err instanceof ReportTimeoutError ||
+    err instanceof ReportsBusyError
   ) {
     return err.status
   }
@@ -45,6 +46,9 @@ export function classifyRunError(err: unknown): RunErrorBody | null {
   }
   if (err instanceof UnsupportedFilterError) {
     return { error: { code: 'unsupported_filter', message: err.message } }
+  }
+  if (err instanceof ReportsBusyError) {
+    return { error: { code: err.code, message: err.message } }
   }
   if (err instanceof FieldNotAggregatableError) {
     return { error: { code: err.code, message: err.message, fields: err.fields } }

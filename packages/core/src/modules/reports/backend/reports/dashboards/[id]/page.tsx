@@ -26,6 +26,7 @@ import { ParameterValueInput, parameterLabel } from '../../../../widgets/injecti
 import { DashboardGrid } from './DashboardGrid'
 import { TileBindingsDialog, type TileBinding, type TileBindings } from './TileBindingsDialog'
 import { DEFAULT_TILE_SIZE, findFreeSlot } from './grid'
+import { TooHeavyNotice } from '../../../../widgets/RunTierStatus'
 
 type TileMode = 'inline' | 'summary' | 'chart-only'
 
@@ -84,7 +85,7 @@ type TileRunResult = {
   rows?: Record<string, unknown>[]
   total?: number
   meta?: unknown
-  error?: { code?: string; message?: string }
+  error?: { code?: string; message?: string; estimateRows?: number | null }
 }
 
 type ViewMode = 'view' | 'edit'
@@ -249,6 +250,9 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
   React.useEffect(() => {
     if (!dashboard) return
     let cancelled = false
+    const controller = new AbortController()
+    const explicitRefresh = refreshRequested.current
+    refreshRequested.current = false
     const handle = window.setTimeout(async () => {
       setIsRunning(true)
       try {
@@ -257,7 +261,12 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
           {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ params: JSON.parse(runParamsKey) as Record<string, unknown> }),
+            body: JSON.stringify({
+              params: JSON.parse(runParamsKey) as Record<string, unknown>,
+              tier: explicitRefresh ? 'run' : 'interactive',
+              ...(explicitRefresh ? { refresh: true } : {}),
+            }),
+            signal: controller.signal,
           },
         )
         if (cancelled) return
@@ -265,7 +274,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
         for (const tile of Array.isArray(result?.tiles) ? result!.tiles! : []) map.set(tile.tileId, tile)
         setRunResults(map)
       } catch (err) {
-        if (cancelled) return
+        if (cancelled || controller.signal.aborted) return
         flash(err instanceof Error ? err.message : tRef.current('reports.dashboards.detail.error.run', 'Failed to run dashboard.'), 'error')
       } finally {
         if (!cancelled) setIsRunning(false)
@@ -274,10 +283,15 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     return () => {
       cancelled = true
       window.clearTimeout(handle)
+      controller.abort()
     }
   }, [dashboard?.id, runParamsKey, runToken])
 
-  const rerun = React.useCallback(() => setRunToken((value) => value + 1), [])
+  const refreshRequested = React.useRef(false)
+  const rerun = React.useCallback(() => {
+    refreshRequested.current = true
+    setRunToken((value) => value + 1)
+  }, [])
 
   const updateParamValue = React.useCallback((key: string, value: unknown) => {
     setParamValues((prev) => ({ ...prev, [key]: value }))
@@ -503,6 +517,8 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
             <div className="flex h-full items-center justify-center py-6">
               <Spinner className="size-5" />
             </div>
+          ) : result?.error?.code === 'too_heavy' ? (
+            <TooHeavyNotice estimateRows={typeof result.error.estimateRows === 'number' ? result.error.estimateRows : null} />
           ) : result?.error ? (
             <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
               {result.error.code === 'forbidden'

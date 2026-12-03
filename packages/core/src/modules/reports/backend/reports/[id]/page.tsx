@@ -8,11 +8,12 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import { Switch } from '@open-mercato/ui/primitives/switch'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, Pencil, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, Pencil, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { ReportChart } from '../../../widgets/ReportChart'
 import {
@@ -81,9 +82,11 @@ import {
 } from '../../../lib/definition-migrate'
 import { ResultTable, buildSeriesLabels, measureLabel } from './components/ResultView'
 import { SortEditor } from './components/SortEditor'
+import { PerformanceSettings } from './components/PerformanceSettings'
 import {
   buildPreviewRequestBody,
   buildRunParams,
+  previewParameters,
   buildTypeSwitchMessage,
   filterFieldsByQuery,
   initialRunParamValues,
@@ -94,13 +97,20 @@ import { ParameterValueInput, parameterLabel } from '../../../widgets/injection/
 import { TruncationNotice } from '../../../widgets/TruncationNotice'
 import { useReportsFeatures } from '../../../widgets/useReportsFeatures'
 import {
+  executionCancelUrl,
+  executionResultUrl,
   executionStatusUrl,
   pollExecution,
   readFkLabels,
   readRunError,
+  readRunTierMeta,
   runErrorMessage,
+  type ExecutionResultPage,
   type ExecutionStatusBody,
+  type RunTierMeta,
 } from '../../../widgets/run-result'
+import { RunTierStatus, TooHeavyNotice } from '../../../widgets/RunTierStatus'
+import { queryShapeHash } from '../../../lib/query-shape'
 import { readJsonFromLocalStorage, writeJsonToLocalStorage } from '@open-mercato/shared/lib/browser/safeLocalStorage'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -452,6 +462,19 @@ function isPreviewable(def: Definition): boolean {
 
 const PREVIEW_DEBOUNCE_MS = 500
 const FIELD_SIDEBAR_STORAGE_KEY = 'om:reports:builder:fields-sidebar'
+const AUTO_PREVIEW_STORAGE_KEY = 'om:reports:builder:auto-preview'
+const EMPTY_TIER_META: RunTierMeta = {
+  status: 'ok',
+  mode: null,
+  cached: false,
+  materialized: false,
+  stale: false,
+  asOf: null,
+  estimateRows: null,
+  sampleRows: null,
+  nextCursor: null,
+  totalIsFloor: false,
+}
 
 const FIELD_DRAG_PREFIX = 'field:'
 const ZONE_DROP_PREFIX = 'zone:'
@@ -600,10 +623,25 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   const [previewResult, setPreviewResult] = React.useState<ReportRunResponse | null>(null)
   const [isPreviewing, setIsPreviewing] = React.useState(false)
   const [previewError, setPreviewError] = React.useState<PreviewError | null>(null)
+  const [previewTierMeta, setPreviewTierMeta] = React.useState<RunTierMeta | null>(null)
+  const [previewNonce, setPreviewNonce] = React.useState(0)
+  const [autoPreview, setAutoPreviewState] = React.useState(true)
+  React.useEffect(() => {
+    setAutoPreviewState(readJsonFromLocalStorage<boolean>(AUTO_PREVIEW_STORAGE_KEY, true) !== false)
+  }, [])
+  const setAutoPreview = React.useCallback((next: boolean) => {
+    setAutoPreviewState(next)
+    writeJsonToLocalStorage(AUTO_PREVIEW_STORAGE_KEY, next)
+  }, [])
   const [viewMode, setViewMode] = React.useState<'edit' | 'run'>('edit')
   const [runParamValues, setRunParamValues] = React.useState<Record<string, unknown>>({})
   const [runError, setRunError] = React.useState<string | null>(null)
   const [asyncPending, setAsyncPending] = React.useState(false)
+  const [asyncExecutionId, setAsyncExecutionId] = React.useState<string | null>(null)
+  const [runTierMeta, setRunTierMeta] = React.useState<RunTierMeta | null>(null)
+  const [resultCursor, setResultCursor] = React.useState<{ executionId: string | null; cursor: string | null } | null>(null)
+  const [isLoadingMore, setIsLoadingMore] = React.useState(false)
+  const [isCounting, setIsCounting] = React.useState(false)
   const pollCancelled = React.useRef(false)
   React.useEffect(() => () => { pollCancelled.current = true }, [])
   const reportsFeatures = useReportsFeatures()
@@ -874,18 +912,60 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     }
   }, [canEdit, definition, description, name, parameters, report, t])
 
-  const handleRun = React.useCallback(async () => {
-    if (!report) return
-    if (isDirty) {
-      const confirmed = await confirm({
-        title: t('reports.detail.run.unsavedConfirm', 'You have unsaved changes. Run the saved version anyway?'),
-        variant: 'destructive',
+  const awaitExecution = React.useCallback(async (executionId: string) => {
+    setAsyncPending(true)
+    setAsyncExecutionId(executionId)
+    pollCancelled.current = false
+    try {
+      const settled = await pollExecution(executionId, {
+        fetchStatus: async (id) => {
+          const status = await apiCall<ExecutionStatusBody>(executionStatusUrl(id))
+          return { ok: status.ok, body: status.result ?? null }
+        },
+        fetchResult: async (id) => {
+          const page = await apiCall<ExecutionResultPage>(executionResultUrl(id))
+          if (!page.ok || !Array.isArray(page.result?.rows)) return null
+          setRunTierMeta({ ...EMPTY_TIER_META, mode: 'full', asOf: typeof page.result?.meta?.asOf === 'string' ? page.result.meta.asOf : null })
+          setResultCursor({ executionId: id, cursor: page.result?.nextCursor ?? null })
+          return page.result!.rows!
+        },
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        isCancelled: () => pollCancelled.current,
       })
-      if (!confirmed) return
+      if (settled.status === 'aborted') return
+      if (settled.status === 'cancelled') {
+        setRunError(t('reports.tiers.cancelled', 'The background run was cancelled.'))
+        return
+      }
+      if (settled.status !== 'completed') {
+        setRunError(t('reports.detail.run.asyncFailed', 'The background run did not finish. Try again later.'))
+        return
+      }
+      setRunResult({ mode: 'sync', rows: settled.rows, total: settled.rowCount ?? settled.rows.length })
+    } finally {
+      setAsyncPending(false)
+      setAsyncExecutionId(null)
     }
+  }, [t])
+
+  const handleCancelAsync = React.useCallback(async () => {
+    const executionId = asyncExecutionId
+    if (!executionId) return
+    const call = await apiCall(executionCancelUrl(executionId), { method: 'POST' })
+    if (!call.ok) {
+      flash(t('reports.tiers.cancelFailed', 'Could not cancel the background run.'), 'error')
+      return
+    }
+    flash(t('reports.tiers.cancelRequested', 'Cancelling the background run…'), 'info')
+  }, [asyncExecutionId, t])
+
+  const executeRun = React.useCallback(async (mode: 'sync' | 'async') => {
+    if (!report) return
     setViewMode('run')
     setRunResult(null)
     setRunError(null)
+    setRunTierMeta(null)
+    setResultCursor(null)
     const missing = missingRequiredParams(parameters, runParamValues)
     if (missing.length > 0) {
       setRunError(runErrorMessage({ code: 'parameter_required', message: null, parameter: missing.join(', ') }, t))
@@ -898,7 +978,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode: 'sync', params: buildRunParams(parameters, runParamValues) }),
+          body: JSON.stringify({ mode, tier: 'run', params: buildRunParams(parameters, runParamValues) }),
         },
       )
       if (!call.ok) {
@@ -909,34 +989,109 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       }
       const body = call.result ?? null
       if (body?.mode === 'async' && typeof body.executionId === 'string') {
-        setAsyncPending(true)
-        pollCancelled.current = false
-        const settled = await pollExecution(body.executionId, {
-          fetchStatus: async (id) => {
-            const status = await apiCall<ExecutionStatusBody>(executionStatusUrl(id))
-            return { ok: status.ok, body: status.result ?? null }
-          },
-          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-          isCancelled: () => pollCancelled.current,
-        })
-        if (settled.status === 'aborted') return
-        if (settled.status !== 'completed') {
-          setRunError(t('reports.detail.run.asyncFailed', 'The background run did not finish. Try again later.'))
-          return
-        }
-        setRunResult({ mode: 'sync', rows: settled.rows, total: settled.rowCount ?? settled.rows.length })
+        if (mode === 'sync') flash(t('reports.tiers.escalated', 'This report is heavy, so it is running in the background. You will be notified when it is ready.'), 'info')
+        await awaitExecution(body.executionId)
         return
       }
+      const tierMeta = readRunTierMeta(body)
+      setRunTierMeta(tierMeta)
+      if (tierMeta.nextCursor) setResultCursor({ executionId: null, cursor: tierMeta.nextCursor })
       setRunResult(body)
     } catch (err) {
       const message = err instanceof Error ? err.message : t('reports.detail.error.run', 'Failed to run report.')
       setRunError(message)
       flash(message, 'error')
     } finally {
-      setAsyncPending(false)
       setIsRunning(false)
     }
-  }, [confirm, isDirty, parameters, report, runParamValues, t])
+  }, [awaitExecution, parameters, report, runParamValues, t])
+
+  const handleRun = React.useCallback(async () => {
+    if (!report) return
+    if (isDirty) {
+      const confirmed = await confirm({
+        title: t('reports.detail.run.unsavedConfirm', 'You have unsaved changes. Run the saved version anyway?'),
+        variant: 'destructive',
+      })
+      if (!confirmed) return
+    }
+    await executeRun('sync')
+  }, [confirm, executeRun, isDirty, report, t])
+
+  const handleRunInBackground = React.useCallback(async () => {
+    if (!report) return
+    if (isDirty) {
+      const confirmed = await confirm({
+        title: t('reports.detail.run.unsavedConfirm', 'You have unsaved changes. Run the saved version anyway?'),
+        variant: 'destructive',
+      })
+      if (!confirmed) return
+    }
+    await executeRun('async')
+  }, [confirm, executeRun, isDirty, report, t])
+
+  const handleLoadMore = React.useCallback(async () => {
+    if (!report || !resultCursor?.cursor || isLoadingMore) return
+    setIsLoadingMore(true)
+    try {
+      if (resultCursor.executionId) {
+        const page = await apiCall<ExecutionResultPage>(executionResultUrl(resultCursor.executionId, resultCursor.cursor))
+        if (!page.ok) throw new Error(t('reports.detail.error.run', 'Failed to run report.'))
+        const rows = page.result?.rows ?? []
+        setRunResult((prev) => (prev ? { ...prev, rows: [...(prev.rows ?? []), ...rows] } : prev))
+        setResultCursor({ executionId: resultCursor.executionId, cursor: page.result?.nextCursor ?? null })
+        return
+      }
+      const call = await apiCall<ReportRunResponse>(`/api/reports/reports/${encodeURIComponent(report.id)}/run`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'sync', tier: 'run', cursor: resultCursor.cursor, params: buildRunParams(parameters, runParamValues) }),
+      })
+      if (!call.ok || call.result?.mode === 'async') throw new Error(runErrorMessage(readRunError(call.result), t) ?? t('reports.detail.error.run', 'Failed to run report.'))
+      const nextMeta = readRunTierMeta(call.result)
+      const rows = call.result?.rows ?? []
+      setRunResult((prev) => (prev ? { ...prev, rows: [...(prev.rows ?? []), ...rows], total: call.result?.total ?? prev.total, meta: call.result?.meta ?? prev.meta } : prev))
+      setRunTierMeta(nextMeta)
+      setResultCursor(nextMeta.nextCursor ? { executionId: null, cursor: nextMeta.nextCursor } : null)
+    } catch (err) {
+      flash(err instanceof Error ? err.message : t('reports.detail.error.run', 'Failed to run report.'), 'error')
+    } finally {
+      setIsLoadingMore(false)
+    }
+  }, [isLoadingMore, parameters, report, resultCursor, runParamValues, t])
+
+  const handleCountAll = React.useCallback(async () => {
+    if (!report) return
+    setIsCounting(true)
+    try {
+      const call = await apiCall<{ total?: number }>(`/api/reports/reports/${encodeURIComponent(report.id)}/count`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ params: buildRunParams(parameters, runParamValues) }),
+      })
+      if (!call.ok || typeof call.result?.total !== 'number') {
+        flash(runErrorMessage(readRunError(call.result), t) ?? t('reports.tiers.countFailed', 'Could not count all rows.'), 'error')
+        return
+      }
+      const exact = call.result.total
+      setRunResult((prev) => (prev ? { ...prev, total: exact } : prev))
+      setRunTierMeta((prev) => (prev ? { ...prev, totalIsFloor: false } : prev))
+    } finally {
+      setIsCounting(false)
+    }
+  }, [parameters, report, runParamValues, t])
+
+  const executionDeepLinkHandled = React.useRef(false)
+  React.useEffect(() => {
+    if (!report || executionDeepLinkHandled.current) return
+    executionDeepLinkHandled.current = true
+    const executionId = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('execution')
+    if (!executionId) return
+    setViewMode('run')
+    setRunResult(null)
+    setRunError(null)
+    void awaitExecution(executionId)
+  }, [awaitExecution, report])
 
   const handleEditAgain = React.useCallback(() => {
     pollCancelled.current = true
@@ -977,45 +1132,74 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     () => (previewDatasetId ? buildPreviewRequestBody(previewDatasetId, definition, parameters) : null),
     [definition, parameters, previewDatasetId],
   )
+  const previewBodyRef = React.useRef(previewBody)
+  previewBodyRef.current = previewBody
+  // Display-only edits (chart type, colours, labels, column formats, column
+  // order) keep the hash, so they re-render the current rows without a query.
+  const previewShapeKey = React.useMemo(
+    () => (previewDatasetId
+      ? queryShapeHash({ datasetId: previewDatasetId, definition: definition as unknown as Parameters<typeof queryShapeHash>[0]['definition'], parameters: previewParameters(definition.filters, parameters) })
+      : null),
+    [definition, parameters, previewDatasetId],
+  )
   const previewable = React.useMemo(() => isPreviewable(definition), [definition])
   const canPreview = reportsFeatures.canAuthor
+  const previewSessionId = React.useRef<string>('')
+  if (!previewSessionId.current) previewSessionId.current = `builder-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`
+  const lastPreviewKey = React.useRef<string | null>(null)
+  const lastPreviewNonce = React.useRef(0)
   React.useEffect(() => {
     if (viewMode !== 'edit') return
     if (!canPreview) return
-    if (!previewBody) return
+    if (!previewShapeKey || !previewBodyRef.current) return
     // Heuristic validity guard: skip the call when the definition cannot
     // possibly return rows. The preview endpoint would reject these too,
     // but checking client-side keeps spinner noise down.
     if (!previewable) {
       setPreviewResult(null)
       setPreviewError(null)
+      setPreviewTierMeta(null)
       setIsPreviewing(false)
+      lastPreviewKey.current = null
       return
     }
+    const requestKey = `${previewShapeKey}:${previewNonce}`
+    if (lastPreviewKey.current === requestKey) return
+    if (!autoPreview && previewNonce === lastPreviewNonce.current) return
 
     const token = ++previewToken.current
+    const controller = new AbortController()
+    let settled = false
     const handle = setTimeout(async () => {
+      lastPreviewKey.current = requestKey
+      lastPreviewNonce.current = previewNonce
       setIsPreviewing(true)
       try {
         const call = await apiCall<ReportRunResponse>('/api/reports/preview', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: previewBody,
+          headers: { 'content-type': 'application/json', 'x-report-session': previewSessionId.current },
+          body: previewBodyRef.current ?? undefined,
+          signal: controller.signal,
         })
         if (token !== previewToken.current) return
         if (call.ok) {
-          setPreviewResult(call.result ?? null)
+          const tierMeta = readRunTierMeta(call.result)
+          setPreviewTierMeta(tierMeta)
+          setPreviewResult(tierMeta.status === 'too_heavy' ? null : call.result ?? null)
           setPreviewError(null)
         } else {
           setPreviewResult(null)
+          setPreviewTierMeta(null)
           setPreviewError(readPreviewError(
             call.result,
-            tRef.current('reports.detail.preview.failed', 'Preview failed (HTTP {status}).', { status: call.status }),
+            runErrorMessage(readRunError(call.result), tRef.current)
+              ?? tRef.current('reports.detail.preview.failed', 'Preview failed (HTTP {status}).', { status: call.status }),
           ))
         }
       } catch (err) {
-        if (token !== previewToken.current) return
+        if (token !== previewToken.current || controller.signal.aborted) return
         setPreviewResult(null)
+        setPreviewTierMeta(null)
         setPreviewError({
           message: err instanceof Error && err.message
             ? err.message
@@ -1023,11 +1207,16 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           issues: [],
         })
       } finally {
+        settled = !controller.signal.aborted
         if (token === previewToken.current) setIsPreviewing(false)
       }
     }, PREVIEW_DEBOUNCE_MS)
-    return () => clearTimeout(handle)
-  }, [viewMode, canPreview, previewBody, previewable])
+    return () => {
+      clearTimeout(handle)
+      if (!settled && lastPreviewKey.current === requestKey) lastPreviewKey.current = null
+      controller.abort()
+    }
+  }, [viewMode, canPreview, previewShapeKey, previewable, autoPreview, previewNonce])
 
   // Show the spinner while the load is in flight AND for the brief frame
   // after `isLoading` flips false but before `report` is populated — without
@@ -1144,6 +1333,38 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                     viewMode="edit"
                     fieldByKey={fieldByKey}
                     onColumnFormatChange={canEdit ? handleColumnFormatChange : undefined}
+                    tierMeta={previewTierMeta}
+                    toolbar={(
+                      <div className="flex items-center gap-2">
+                        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                          <Switch
+                            checked={autoPreview}
+                            onCheckedChange={setAutoPreview}
+                            aria-label={t('reports.tiers.autoPreview', 'Auto-preview')}
+                            data-testid="reports-auto-preview-toggle"
+                          />
+                          {t('reports.tiers.autoPreview', 'Auto-preview')}
+                        </label>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setPreviewNonce((value) => value + 1)}
+                          disabled={isPreviewing}
+                          data-testid="reports-preview-refresh"
+                        >
+                          <RefreshCw className="size-4" aria-hidden />
+                          <span>{t('reports.tiers.refresh', 'Refresh')}</span>
+                        </Button>
+                      </div>
+                    )}
+                    notice={previewTierMeta?.status === 'too_heavy' ? (
+                      <TooHeavyNotice
+                        estimateRows={previewTierMeta.estimateRows}
+                        busy={isRunning}
+                        onRunInBackground={handleRunInBackground}
+                      />
+                    ) : null}
                     t={t}
                   />
                 </div>
@@ -1173,7 +1394,14 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
               {asyncPending ? (
                 <Alert status="information" size="sm" data-testid="reports-run-async-pending">
                   <AlertDescription>
-                    {t('reports.detail.run.asyncPending', 'This report is large and runs in the background. Results appear here when ready.')}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t('reports.detail.run.asyncPending', 'This report is large and runs in the background. Results appear here when ready.')}</span>
+                      {asyncExecutionId ? (
+                        <Button type="button" size="sm" variant="outline" onClick={handleCancelAsync} data-testid="reports-run-async-cancel">
+                          {t('reports.tiers.cancel', 'Cancel')}
+                        </Button>
+                      ) : null}
+                    </div>
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -1188,6 +1416,21 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                 isRunning={isRunning}
                 viewMode="run"
                 fieldByKey={fieldByKey}
+                tierMeta={runTierMeta}
+                toolbar={runResult && runTierMeta?.totalIsFloor ? (
+                  <Button type="button" size="sm" variant="outline" onClick={handleCountAll} disabled={isCounting} data-testid="reports-count-all">
+                    {isCounting ? <Spinner className="size-4" /> : null}
+                    <span>{t('reports.tiers.countAll', 'Count all')}</span>
+                  </Button>
+                ) : null}
+                footer={runResult && resultCursor?.cursor ? (
+                  <div className="mt-3 flex justify-center">
+                    <Button type="button" size="sm" variant="outline" onClick={handleLoadMore} disabled={isLoadingMore} data-testid="reports-load-more">
+                      {isLoadingMore ? <Spinner className="size-4" /> : null}
+                      <span>{t('reports.tiers.loadMore', 'Load more')}</span>
+                    </Button>
+                  </div>
+                ) : null}
                 t={t}
               />
             </>
@@ -1204,6 +1447,9 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           onNameChange={(value) => { setName(value); markDirty() }}
           onDescriptionChange={(value) => { setDescription(value); markDirty() }}
           onDelete={canEdit ? () => { setSettingsOpen(false); handleDelete() } : undefined}
+          reportId={report.id}
+          reportType={report.type}
+          canMaterialize={reportsFeatures.canMaterialize}
           t={t}
         />
         {ConfirmDialogElement}
@@ -1359,6 +1605,9 @@ type SettingsDialogProps = {
   onNameChange: (value: string) => void
   onDescriptionChange: (value: string) => void
   onDelete?: () => void
+  reportId: string
+  reportType: string
+  canMaterialize: boolean
   t: ReturnType<typeof useT>
 }
 
@@ -1373,6 +1622,9 @@ function SettingsDialog({
   onNameChange,
   onDescriptionChange,
   onDelete,
+  reportId,
+  reportType,
+  canMaterialize,
   t,
 }: SettingsDialogProps) {
   return (
@@ -1406,6 +1658,12 @@ function SettingsDialog({
             <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.fields.dataset', 'Dataset')}</span>
             <p className="font-mono text-sm">{datasetId}</p>
           </div>
+          {open ? (
+            <div className="border-t border-border pt-4">
+              <h3 className="mb-3 text-overline text-muted-foreground">{t('reports.performance.title', 'Performance')}</h3>
+              <PerformanceSettings reportId={reportId} reportType={reportType} canEdit={canEdit} canMaterialize={canMaterialize} />
+            </div>
+          ) : null}
         </div>
         <DialogFooter className="sm:justify-between">
           {onDelete ? (
@@ -3354,6 +3612,10 @@ type PreviewSectionProps = {
   viewMode: 'edit' | 'run'
   fieldByKey: Map<string, DatasetFieldRow>
   onColumnFormatChange?: (key: string, format: FieldFormat | undefined) => void
+  tierMeta?: RunTierMeta | null
+  toolbar?: React.ReactNode
+  notice?: React.ReactNode
+  footer?: React.ReactNode
   t: ReturnType<typeof useT>
 }
 
@@ -3396,12 +3658,19 @@ function PreviewSection({
   viewMode,
   fieldByKey,
   onColumnFormatChange,
+  tierMeta,
+  toolbar,
+  notice,
+  footer,
   t,
 }: PreviewSectionProps) {
   const renderedRows = Array.isArray(runResult?.rows) ? runResult!.rows! : []
-  const renderedColumns = runResult?.meta?.fields && runResult.meta.fields.length
+  const resultColumns = runResult?.meta?.fields && runResult.meta.fields.length
     ? runResult.meta.fields
     : (renderedRows[0] ? Object.keys(renderedRows[0]) : [])
+  const renderedColumns = definition.type === 'flat_list' && sameKeySet(definition.fields, resultColumns)
+    ? definition.fields
+    : resultColumns
   const columns = runResult?.meta?.columns
   const mixedCurrencyColumns = runResult?.meta?.mixedCurrencyColumns
   const fkLabels = React.useMemo(() => readFkLabels(runResult?.meta), [runResult?.meta])
@@ -3427,7 +3696,12 @@ function PreviewSection({
     const mixedSeries = (mixedCurrencyColumns ?? []).filter((key) => definition.chart.yFields.includes(key))
     return (
       <section className={sectionClass}>
-        <h2 className="text-overline text-muted-foreground">{headingLabel}</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-overline text-muted-foreground">{headingLabel}</h2>
+          {toolbar}
+        </div>
+        <RunTierStatus meta={tierMeta ?? null} className="mt-2" />
+        {notice}
         {errorPanel}
         {truncationNotice}
         {mixedSeries.length > 0 ? (
@@ -3462,14 +3736,21 @@ function PreviewSection({
 
   return (
     <section className={sectionClass}>
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-overline text-muted-foreground">{headingLabel}</h2>
-        <span className="text-xs text-muted-foreground">
-          {runResult?.total != null
-            ? t('reports.detail.preview.rowCount', '{count} rows').replace('{count}', String(runResult.total))
-            : previewError ? null : waitingLabel}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            {runResult?.total != null
+              ? tierMeta?.totalIsFloor
+                ? t('reports.tiers.rowCountFloor', '{count}+ rows', { count: runResult.total.toLocaleString() })
+                : t('reports.detail.preview.rowCount', '{count} rows').replace('{count}', String(runResult.total))
+              : previewError ? null : waitingLabel}
+          </span>
+          {toolbar}
+        </div>
       </div>
+      <RunTierStatus meta={tierMeta ?? null} className="mb-2" />
+      {notice}
       {errorPanel}
       {truncationNotice}
       {isRunning ? (
@@ -3496,8 +3777,15 @@ function PreviewSection({
           t={t}
         />
       )}
+      {footer}
     </section>
   )
+}
+
+function sameKeySet(left: readonly string[] | undefined, right: readonly string[]): boolean {
+  if (!left || left.length === 0 || left.length !== right.length) return false
+  const keys = new Set(right)
+  return left.every((key) => keys.has(key))
 }
 
 // ---------- Run parameter bar ----------

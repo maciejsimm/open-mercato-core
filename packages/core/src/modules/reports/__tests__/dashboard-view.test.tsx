@@ -95,7 +95,7 @@ describe('dashboard view mode (F16)', () => {
     await waitFor(() => expect(runMock).toHaveBeenCalledTimes(1))
     const [url, init] = runMock.mock.calls[0] as [string, { body: string }]
     expect(url).toBe('/api/reports/dashboards/d-1/run')
-    expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' } })
+    expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, tier: 'interactive' })
     expect(await screen.findByText('1,234.50')).toBeTruthy()
     expect(screen.getByText('Revenue A')).toBeTruthy()
     expect(screen.getByText('Revenue B')).toBeTruthy()
@@ -123,7 +123,7 @@ describe('dashboard view mode (F16)', () => {
       await act(async () => { await jest.advanceTimersByTimeAsync(500) })
       await waitFor(() => expect(runMock).toHaveBeenCalledTimes(2))
       const [, init] = runMock.mock.calls[1] as [string, { body: string }]
-      expect(JSON.parse(init.body)).toEqual({ params: { region: 'APAC' } })
+      expect(JSON.parse(init.body)).toEqual({ params: { region: 'APAC' }, tier: 'interactive' })
     } finally {
       jest.useRealTimers()
     }

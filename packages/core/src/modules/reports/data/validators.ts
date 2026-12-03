@@ -525,6 +525,10 @@ export type DashboardMoveInput = z.infer<typeof dashboardMoveSchema>
 export const dashboardRunSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   embedId: uuid().optional(),
+  /** `interactive` for first paint / embeds (3 s per tile), `run` (default) for refresh. */
+  tier: z.enum(['interactive', 'run']).optional(),
+  /** Skip the result cache and materialisations (Refresh). */
+  refresh: z.boolean().optional(),
 })
 export type DashboardRunInput = z.infer<typeof dashboardRunSchema>
 

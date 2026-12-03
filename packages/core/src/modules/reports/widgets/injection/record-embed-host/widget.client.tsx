@@ -19,7 +19,19 @@ import {
   type EmbedBindings,
 } from '../../../lib/embed-spots'
 import { ReportResultView, readRunMeta } from './ReportResultView'
-import { executionStatusUrl, pollExecution, readRunError, runErrorMessage, type ExecutionStatusBody } from '../../run-result'
+import {
+  executionResultUrl,
+  executionStatusUrl,
+  formatEstimate,
+  pollExecution,
+  readRunError,
+  readRunTierMeta,
+  runErrorMessage,
+  type ExecutionResultPage,
+  type ExecutionStatusBody,
+} from '../../run-result'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
 
 /**
  * `record-embed-host` widget — Step 3.11 / F17.
@@ -238,6 +250,8 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
   const [artifactName, setArtifactName] = React.useState<string | null>(null)
   const [isRunning, setIsRunning] = React.useState(true)
   const [runError, setRunError] = React.useState<string | null>(null)
+  const [tooHeavy, setTooHeavy] = React.useState<{ estimateRows: number | null } | null>(null)
+  const [backgroundToken, setBackgroundToken] = React.useState(0)
 
   React.useEffect(() => {
     let cancelled = false
@@ -259,6 +273,8 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
 
   React.useEffect(() => {
     let cancelled = false
+    const controller = new AbortController()
+    const runInBackground = backgroundToken > 0
     if (missingKey) {
       setResult(null)
       setRunError(null)
@@ -270,6 +286,7 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
       setIsRunning(true)
       onRunningChangeRef.current?.(true)
       setRunError(null)
+      setTooHeavy(null)
       const url = artifactType === 'dashboard'
         ? `/api/reports/dashboards/${encodeURIComponent(artifactId)}/run`
         : `/api/reports/reports/${encodeURIComponent(artifactId)}/run`
@@ -279,9 +296,11 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             params: JSON.parse(paramsKey) as Record<string, unknown>,
-            mode: 'sync',
+            mode: runInBackground && artifactType === 'report' ? 'async' : 'sync',
+            tier: 'interactive',
             ...(embedId ? { embedId } : {}),
           }),
+          signal: controller.signal,
         })
         if (cancelled) return
         if (!call.ok) {
@@ -293,11 +312,20 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
           return
         }
         const body = call.result as ReportRunResponse | null
+        const tierMeta = readRunTierMeta(body)
+        if (tierMeta.status === 'too_heavy') {
+          setTooHeavy({ estimateRows: tierMeta.estimateRows })
+          return
+        }
         if (body?.mode === 'async' && typeof body.executionId === 'string') {
           const settled = await pollExecution(body.executionId, {
             fetchStatus: async (id) => {
-              const status = await apiCall<ExecutionStatusBody>(executionStatusUrl(id))
+              const status = await apiCall<ExecutionStatusBody>(executionStatusUrl(id), { signal: controller.signal })
               return { ok: status.ok, body: status.result ?? null }
+            },
+            fetchResult: async (id) => {
+              const page = await apiCall<ExecutionResultPage>(executionResultUrl(id), { signal: controller.signal })
+              return page.ok && Array.isArray(page.result?.rows) ? page.result!.rows! : null
             },
             sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
             isCancelled: () => cancelled,
@@ -312,7 +340,7 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
         }
         setResult(call.result ?? null)
       } catch (err) {
-        if (cancelled) return
+        if (cancelled || controller.signal.aborted) return
         setRunError(err instanceof Error ? err.message : tRef.current('reports.embed.error.run', 'Failed to render embed.'))
       } finally {
         if (!cancelled) {
@@ -322,8 +350,11 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
       }
     }
     run()
-    return () => { cancelled = true }
-  }, [artifactId, artifactType, embedId, missingKey, paramsKey, refreshToken])
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [artifactId, artifactType, embedId, missingKey, paramsKey, refreshToken, backgroundToken])
 
   const title = displayTitle || artifactName || t('reports.embed.fallbackTitle', 'Embedded report')
   const openHref = artifactType === 'dashboard'
@@ -350,6 +381,21 @@ export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, di
         <div className="flex items-center justify-center py-6">
           <Spinner className="size-5" />
         </div>
+      ) : tooHeavy ? (
+        <Alert status="warning" size="sm" data-testid="reports-embed-too-heavy">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {tooHeavy.estimateRows
+                ? t('reports.tiers.tooHeavyEstimate', 'This report is too heavy to show here (~{rows} records).', { rows: formatEstimate(tooHeavy.estimateRows) ?? '' })
+                : t('reports.tiers.tooHeavy', 'This report is too heavy to show here.')}
+            </span>
+            {artifactType === 'report' ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => setBackgroundToken((value) => value + 1)}>
+                {t('reports.tiers.runInBackground', 'Run in background')}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
       ) : runError ? (
         <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
           {runError}

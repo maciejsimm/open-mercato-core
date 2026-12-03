@@ -4,7 +4,7 @@ import * as React from 'react'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
-const REPORTS_UI_FEATURES = ['reports.author', 'reports.export', 'reports.schedule', 'reports.admin'] as const
+const REPORTS_UI_FEATURES = ['reports.author', 'reports.export', 'reports.schedule', 'reports.admin', 'reports.materialize'] as const
 
 export type ReportsFeatureFlags = {
   isLoading: boolean
@@ -12,11 +12,12 @@ export type ReportsFeatureFlags = {
   canExport: boolean
   canSchedule: boolean
   isAdmin: boolean
+  canMaterialize: boolean
 }
 
 type FeatureCheckResponse = { granted?: string[] }
 
-const LOADING: ReportsFeatureFlags = { isLoading: true, canAuthor: false, canExport: false, canSchedule: false, isAdmin: false }
+const LOADING: ReportsFeatureFlags = { isLoading: true, canAuthor: false, canExport: false, canSchedule: false, isAdmin: false, canMaterialize: false }
 
 export function readReportsFeatureFlags(granted: readonly string[] | undefined): ReportsFeatureFlags {
   return {
@@ -25,6 +26,7 @@ export function readReportsFeatureFlags(granted: readonly string[] | undefined):
     canExport: hasFeature(granted, 'reports.export'),
     canSchedule: hasFeature(granted, 'reports.schedule'),
     isAdmin: hasFeature(granted, 'reports.admin'),
+    canMaterialize: hasFeature(granted, 'reports.materialize'),
   }
 }
 

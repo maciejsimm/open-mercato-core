@@ -1,0 +1,242 @@
+/**
+ * Module-root AI tool contribution for the reports module (spec 3,
+ * `2026-12-02-reports-execution-tiers-and-preview.md` §AI tools).
+ *
+ * - `reports.run_report` — runs a saved report in the `run` tier; a heavy
+ *   report escalates to a background execution and the tool returns its id.
+ * - `reports.get_execution` — status (and, once completed, the first result
+ *   page) of a background execution.
+ * - `reports.cancel_execution` — cancels a pending/running execution (mutation,
+ *   gated by the pending-action approval contract).
+ *
+ * Every tool calls the module's own HTTP routes in-process through the AI API
+ * operation runner, so folder ACL, field ACL, the tier budgets, concurrency
+ * limits and the mutation guards apply exactly as they do for the UI.
+ */
+import { z } from 'zod'
+import type { AwilixContainer } from 'awilix'
+import {
+  createAiApiOperationRunner,
+  type AiToolExecutionContext,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+
+export interface ReportsToolContext {
+  tenantId: string | null
+  organizationId: string | null
+  userId: string | null
+  container: AwilixContainer
+  userFeatures: string[]
+  isSuperAdmin: boolean
+  apiKeySecret?: string
+  sessionId?: string
+}
+
+export interface ReportsToolLoadBeforeSingleRecord {
+  recordId: string
+  entityType: string
+  recordVersion: string | null
+  before: Record<string, unknown>
+}
+
+export interface ReportsAiToolDefinition<TInput = unknown, TOutput = unknown> {
+  name: string
+  displayName?: string
+  description: string
+  inputSchema: z.ZodType<TInput>
+  requiredFeatures?: string[]
+  tags?: string[]
+  isMutation?: boolean
+  handler: (input: TInput, context: ReportsToolContext) => Promise<TOutput>
+  loadBeforeRecord?: (input: TInput, context: ReportsToolContext) => Promise<ReportsToolLoadBeforeSingleRecord | null>
+}
+
+/** Rows handed back to the model are capped; the full result stays in the app. */
+export const AI_RESULT_ROW_LIMIT = 50
+
+type ApiRunner = { run: ReturnType<typeof createAiApiOperationRunner>['run'] }
+
+function requireTenant(ctx: ReportsToolContext): void {
+  if (!ctx.tenantId) throw new Error('Tenant context is required for reports.* tools')
+}
+
+function defaultRunner(ctx: ReportsToolContext): ApiRunner {
+  return createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
+}
+
+let runnerFactory: (ctx: ReportsToolContext) => ApiRunner = defaultRunner
+
+/** Test seam: swap the in-process API runner. */
+export function setReportsAiRunnerFactory(factory: ((ctx: ReportsToolContext) => ApiRunner) | null): void {
+  runnerFactory = factory ?? defaultRunner
+}
+
+function failure(response: { error?: string; statusCode: number; details?: unknown }, fallback: string): Error {
+  const error = new Error(response.error ?? fallback) as Error & { code?: string; status?: number }
+  const code = (response.details as { error?: { code?: unknown }; code?: unknown } | undefined)
+  const resolved = typeof code?.code === 'string' ? code.code : typeof code?.error?.code === 'string' ? code.error.code : undefined
+  if (resolved) error.code = resolved
+  error.status = response.statusCode
+  return error
+}
+
+function capRows(rows: unknown): { rows: Record<string, unknown>[]; truncatedForModel: boolean } {
+  const list = Array.isArray(rows) ? (rows as Record<string, unknown>[]) : []
+  return { rows: list.slice(0, AI_RESULT_ROW_LIMIT), truncatedForModel: list.length > AI_RESULT_ROW_LIMIT }
+}
+
+const runReportInput = z.object({
+  reportId: z.string().uuid().describe('Id of the saved report to run.'),
+  params: z.record(z.string(), z.unknown()).optional().describe('Values for the report parameters, keyed by parameter key.'),
+  background: z.boolean().optional().describe('Run as a background execution straight away (for reports known to be heavy).'),
+})
+type RunReportInput = z.infer<typeof runReportInput>
+
+const executionInput = z.object({
+  executionId: z.string().uuid().describe('Id of the background execution.'),
+})
+type ExecutionInput = z.infer<typeof executionInput>
+
+type RunBody = {
+  mode?: string
+  status?: string
+  executionId?: string
+  progressJobId?: string | null
+  reason?: string
+  rows?: unknown
+  total?: number
+  meta?: Record<string, unknown>
+}
+
+const runReportTool: ReportsAiToolDefinition<RunReportInput> = {
+  name: 'reports.run_report',
+  displayName: 'Run report',
+  description:
+    'Runs a saved report and returns its rows (at most 50 for the conversation). Heavy reports run in the background: the result is `{ status: "running", executionId }` — poll it with `reports.get_execution`. Respects the caller report access and field permissions.',
+  inputSchema: runReportInput as z.ZodType<RunReportInput>,
+  requiredFeatures: ['reports.view'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = runReportInput.parse(rawInput)
+    const response = await runnerFactory(ctx).run<RunBody>({
+      method: 'POST',
+      path: `/reports/reports/${encodeURIComponent(input.reportId)}/run`,
+      body: { mode: input.background ? 'async' : 'sync', tier: 'run', params: input.params ?? {} },
+    })
+    if (!response.success) throw failure(response, `Failed to run report "${input.reportId}"`)
+    const body = response.data ?? {}
+    if (body.mode === 'async' && typeof body.executionId === 'string') {
+      return {
+        status: 'running',
+        executionId: body.executionId,
+        progressJobId: body.progressJobId ?? null,
+        reason: body.reason ?? null,
+      }
+    }
+    const { rows, truncatedForModel } = capRows(body.rows)
+    return {
+      status: 'completed',
+      rows,
+      total: typeof body.total === 'number' ? body.total : rows.length,
+      truncatedForModel,
+      asOf: typeof body.meta?.asOf === 'string' ? body.meta.asOf : null,
+      totalIsFloor: body.meta?.totalIsFloor === true,
+    }
+  },
+}
+
+type ExecutionStatus = {
+  id?: string
+  reportId?: string
+  status?: string
+  rowCount?: number | null
+  error?: string | null
+  asOf?: string | null
+  cancelRequested?: boolean
+}
+
+const getExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
+  name: 'reports.get_execution',
+  displayName: 'Get report execution',
+  description:
+    'Returns the status of a background report execution (pending, running, completed, failed, cancelled). Once completed it also returns the first result rows (at most 50).',
+  inputSchema: executionInput as z.ZodType<ExecutionInput>,
+  requiredFeatures: ['reports.view'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = executionInput.parse(rawInput)
+    const runner = runnerFactory(ctx)
+    const statusResponse = await runner.run<ExecutionStatus>({
+      method: 'GET',
+      path: `/reports/executions/${encodeURIComponent(input.executionId)}`,
+    })
+    if (!statusResponse.success) throw failure(statusResponse, `Execution "${input.executionId}" is not accessible`)
+    const status = statusResponse.data ?? {}
+    const summary = {
+      executionId: input.executionId,
+      reportId: status.reportId ?? null,
+      status: status.status ?? 'unknown',
+      rowCount: status.rowCount ?? null,
+      error: status.error ?? null,
+      asOf: status.asOf ?? null,
+      cancelRequested: status.cancelRequested === true,
+    }
+    if (status.status !== 'completed') return summary
+    const page = await runner.run<{ rows?: unknown; total?: number }>({
+      method: 'GET',
+      path: `/reports/executions/${encodeURIComponent(input.executionId)}/result`,
+      query: { pageSize: AI_RESULT_ROW_LIMIT },
+    })
+    if (!page.success) return summary
+    const { rows } = capRows(page.data?.rows)
+    const total = typeof page.data?.total === 'number' ? page.data.total : rows.length
+    return { ...summary, rows, total, truncatedForModel: total > rows.length }
+  },
+}
+
+const cancelExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
+  name: 'reports.cancel_execution',
+  displayName: 'Cancel report execution',
+  description:
+    'Cancels a pending or running background report execution started by the caller (reports admins may cancel any). Cancelling a finished execution is a no-op.',
+  inputSchema: executionInput as z.ZodType<ExecutionInput>,
+  requiredFeatures: ['reports.view'],
+  tags: ['write', 'reports'],
+  isMutation: true,
+  loadBeforeRecord: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = executionInput.parse(rawInput)
+    const response = await runnerFactory(ctx).run<ExecutionStatus>({
+      method: 'GET',
+      path: `/reports/executions/${encodeURIComponent(input.executionId)}`,
+    })
+    if (!response.success) return null
+    return {
+      recordId: input.executionId,
+      entityType: 'reports.execution',
+      recordVersion: null,
+      before: { status: response.data?.status ?? null, reportId: response.data?.reportId ?? null },
+    }
+  },
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = executionInput.parse(rawInput)
+    const response = await runnerFactory(ctx).run<{ status?: string }>({
+      method: 'POST',
+      path: `/reports/executions/${encodeURIComponent(input.executionId)}/cancel`,
+    })
+    if (!response.success) throw failure(response, `Failed to cancel execution "${input.executionId}"`)
+    return { executionId: input.executionId, status: response.data?.status ?? 'cancelled' }
+  },
+}
+
+export const aiTools: ReportsAiToolDefinition[] = [
+  runReportTool as ReportsAiToolDefinition,
+  getExecutionTool as ReportsAiToolDefinition,
+  cancelExecutionTool as ReportsAiToolDefinition,
+]
+
+export default aiTools

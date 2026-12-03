@@ -90,7 +90,7 @@ describe('reports home-dashboard widget', () => {
     await waitFor(() => {
       expect(apiCallMock).toHaveBeenCalledWith(
         `/api/reports/reports/${REPORT_ID}/run`,
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ params: { region: 'EMEA' }, mode: 'sync' }) }),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ params: { region: 'EMEA' }, mode: 'sync', tier: 'interactive' }) }),
       )
     })
     expect(screen.getByText('EMEA revenue')).toBeTruthy()
