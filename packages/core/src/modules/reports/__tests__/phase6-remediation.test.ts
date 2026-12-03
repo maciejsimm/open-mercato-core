@@ -4,6 +4,13 @@ import { estimateReportRows, executeReport } from '../lib/execute'
 import { reportDefinitionSchema } from '../data/validators'
 import { serializeReportResult } from '../lib/export'
 import { buildXlsx } from '../lib/xlsx'
+import { memoryAggregateCalls, memoryDeps } from './support/memory-aggregate'
+
+jest.mock('../lib/sql/aggregate', () => {
+  const actual = jest.requireActual('../lib/sql/aggregate')
+  const memory = jest.requireActual('./support/memory-aggregate')
+  return { ...actual, runAggregate: memory.memoryRunAggregate }
+})
 
 const dataset: Dataset = defineDataset({
   id: 'sales.orders',
@@ -33,7 +40,7 @@ function pagingEngine(all: Record<string, unknown>[]) {
       return { items: all.slice(start, start + pageSize), page, pageSize, total: all.length } as QueryResult
     },
   }
-  return { engine, calls }
+  return { engine, calls, deps: memoryDeps(all) }
 }
 
 function orders(count: number, currency: (i: number) => string = () => 'EUR') {
@@ -56,8 +63,8 @@ const baseInput = {
 }
 
 describe('F1 — aggregation covers the full result set', () => {
-  test('250 rows with cap 25 000 → sum/count cover all 250', async () => {
-    const { engine, calls } = pagingEngine(orders(250))
+  test('250 rows → sum/count cover all 250 in one SQL aggregate, no paging', async () => {
+    const { engine, calls, deps } = pagingEngine(orders(250))
     const def: ReportDefinition = {
       type: 'grouped',
       fields: [],
@@ -66,40 +73,45 @@ describe('F1 — aggregation covers the full result set', () => {
       filters: [],
       sort: [],
     }
-    const out = await executeReport(engine, { ...baseInput, definition: def, inMemoryCap: 25_000 })
+    const out = await executeReport(engine, { ...baseInput, definition: def, aggregateDeps: deps })
     const sum = out.rows.reduce((acc, row) => acc + Number(row.sum_total), 0)
     const count = out.rows.reduce((acc, row) => acc + Number(row.count_id), 0)
     expect(sum).toBe(2500)
     expect(count).toBe(250)
     expect(out.meta.truncated).toBe(false)
-    expect(out.meta.scannedRows).toBe(250)
-    expect(calls.length).toBe(3)
-    expect(calls.every((c) => (c.page?.pageSize ?? 0) <= 100)).toBe(true)
+    expect(calls).toHaveLength(0)
   })
 
-  test('over-cap total is flagged truncated', async () => {
-    const { engine } = pagingEngine(orders(250))
+  test('the flat-list read cap no longer bounds aggregates', async () => {
+    const { engine, deps } = pagingEngine(orders(250))
     const def: ReportDefinition = { type: 'summary', measures: [{ field: 'id', aggregation: 'count' }], filters: [] }
-    const out = await executeReport(engine, { ...baseInput, definition: def, inMemoryCap: 150 })
-    expect(out.rows[0].count_id).toBe(150)
-    expect(out.meta.truncated).toBe(true)
+    const out = await executeReport(engine, { ...baseInput, definition: def, inMemoryCap: 150, aggregateDeps: deps })
+    expect(out.rows[0].count_id).toBe(250)
+    expect(out.meta.truncated).toBe(false)
   })
 })
 
 describe('F6 — row-count probe', () => {
-  test('estimateReportRows issues a pageSize 1 query and returns total', async () => {
+  test('estimateReportRows issues a pageSize 1 query for flat lists', async () => {
     const { engine, calls } = pagingEngine(orders(4321))
-    const def: ReportDefinition = { type: 'summary', measures: [{ field: 'id', aggregation: 'count' }], filters: [] }
+    const def: ReportDefinition = { type: 'flat_list', fields: ['id'], filters: [], sort: [] }
     const estimate = await estimateReportRows(engine, { ...baseInput, definition: def })
     expect(estimate).toBe(4321)
     expect(calls).toHaveLength(1)
     expect(calls[0].page?.pageSize).toBe(1)
   })
+
+  test('aggregates do not probe rows (SQL aggregation; cost guard is spec 3)', async () => {
+    const { engine, calls } = pagingEngine(orders(4321))
+    const def: ReportDefinition = { type: 'summary', measures: [{ field: 'id', aggregation: 'count' }], filters: [] }
+    expect(await estimateReportRows(engine, { ...baseInput, definition: def })).toBe(0)
+    expect(calls).toHaveLength(0)
+  })
 })
 
 describe('F7 — row-level RBAC pass-through', () => {
   test('flat_list and aggregated reads forward userId + userFeatures as query extensions', async () => {
-    const { engine, calls } = pagingEngine(orders(3))
+    const { engine, calls, deps } = pagingEngine(orders(3))
     await executeReport(engine, {
       ...baseInput,
       definition: { type: 'flat_list', fields: ['id'], filters: [], sort: [] },
@@ -107,11 +119,15 @@ describe('F7 — row-level RBAC pass-through', () => {
     await executeReport(engine, {
       ...baseInput,
       definition: { type: 'summary', measures: [{ field: 'id', aggregation: 'count' }], filters: [] },
+      aggregateDeps: deps,
     })
     for (const call of calls) {
       expect(call.extensions?.userId).toBe('u_1')
       expect(call.extensions?.userFeatures).toEqual(['sales.view'])
     }
+    const request = memoryAggregateCalls[memoryAggregateCalls.length - 1]
+    expect(request.userId).toBe('u_1')
+    expect(request.userFeatures).toEqual(['sales.view'])
   })
 
   test('readAllPages returns every flat-list row up to the cap', async () => {
@@ -141,9 +157,10 @@ describe('F13 — chart alias parity + implicit X group key', () => {
   })
 
   test('chart without groupBy groups by xField', async () => {
-    const { engine } = pagingEngine(orders(10))
+    const { engine, deps } = pagingEngine(orders(10))
     const out = await executeReport(engine, {
       ...baseInput,
+      aggregateDeps: deps,
       definition: {
         type: 'chart',
         chart: { type: 'bar', xField: 'status', yFields: ['sum_qty'] },
@@ -159,9 +176,10 @@ describe('F13 — chart alias parity + implicit X group key', () => {
 
 describe('F19 — column descriptors + currency handling', () => {
   test('measures inherit kind; single currency is resolved', async () => {
-    const { engine } = pagingEngine(orders(6))
+    const { engine, deps } = pagingEngine(orders(6))
     const out = await executeReport(engine, {
       ...baseInput,
+      aggregateDeps: deps,
       definition: {
         type: 'grouped',
         fields: [],
@@ -185,9 +203,10 @@ describe('F19 — column descriptors + currency handling', () => {
   })
 
   test('money summed across currencies is flagged, never presented as one currency', async () => {
-    const { engine } = pagingEngine(orders(6, (i) => (i % 2 ? 'USD' : 'EUR')))
+    const { engine, deps } = pagingEngine(orders(6, (i) => (i % 2 ? 'USD' : 'EUR')))
     const out = await executeReport(engine, {
       ...baseInput,
+      aggregateDeps: deps,
       definition: { type: 'summary', measures: [{ field: 'total', aggregation: 'sum' }], filters: [] },
     })
     expect(out.meta.mixedCurrencyColumns).toEqual(['sum_total'])
@@ -196,9 +215,10 @@ describe('F19 — column descriptors + currency handling', () => {
   })
 
   test('grouping by the currency column keeps per-row currency', async () => {
-    const { engine } = pagingEngine(orders(6, (i) => (i % 2 ? 'USD' : 'EUR')))
+    const { engine, deps } = pagingEngine(orders(6, (i) => (i % 2 ? 'USD' : 'EUR')))
     const out = await executeReport(engine, {
       ...baseInput,
+      aggregateDeps: deps,
       definition: {
         type: 'grouped',
         fields: [],
@@ -304,9 +324,10 @@ describe('Enum natural order', () => {
     { id: 'b', status: 'open', qty: 2 },
   ]
   test('chart X axis follows declared enum option order', async () => {
-    const { engine } = pagingEngine(paidFirst)
+    const { engine, deps } = pagingEngine(paidFirst)
     const out = await executeReport(engine, {
       ...baseInput,
+      aggregateDeps: deps,
       definition: {
         type: 'chart',
         chart: { type: 'bar', xField: 'status', yFields: ['sum_qty'] },
@@ -318,9 +339,10 @@ describe('Enum natural order', () => {
   })
 
   test('pivot rows follow declared enum option order', async () => {
-    const { engine } = pagingEngine(paidFirst.map((r) => ({ ...r, currency: 'EUR' })))
+    const { engine, deps } = pagingEngine(paidFirst.map((r) => ({ ...r, currency: 'EUR' })))
     const out = await executeReport(engine, {
       ...baseInput,
+      aggregateDeps: deps,
       definition: { type: 'pivot', rows: ['status'], cols: ['currency'], value: { field: 'qty', aggregation: 'sum' }, filters: [] },
     })
     expect(out.rows.map((r) => r.status)).toEqual(['open', 'paid'])

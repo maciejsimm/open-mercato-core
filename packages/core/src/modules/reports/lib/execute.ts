@@ -617,11 +617,13 @@ export function buildAggregateShape(definition: AggregatedDefinition): Pick<
 function applyCurrencyInfo(
   columns: ReportColumnDescriptor[],
   currencies: AggregateResponse['currencies'],
+  groupKeys: readonly string[],
   pivotValueAlias?: string,
 ): string[] {
   const mixed: string[] = []
   for (const column of columns) {
     if (column.kind !== 'money' || !column.aggregation || !column.currencyField) continue
+    if (groupKeys.includes(column.currencyField)) continue
     const alias = pivotValueAlias ?? column.key
     const info = currencies?.[alias]
     if (!info) {
@@ -735,7 +737,7 @@ async function executeReportRows(
       }
       if (pivotHasOther && column.key === PIVOT_OTHER_COLUMN) column.labelKey = 'reports.pivot.otherColumn'
     }
-    const mixedCurrencyColumns = applyCurrencyInfo(columns, aggregate.currencies, pivotValueAlias)
+    const mixedCurrencyColumns = applyCurrencyInfo(columns, aggregate.currencies, definitionGroupKeys(definition), pivotValueAlias)
     const warnings = indexWarnings(definition, input.dataset)
     const duration_ms = Date.now() - started
     const cap = readMaxGroups()

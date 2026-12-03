@@ -13,7 +13,10 @@ jest.mock('../lib/report-access', () => ({
   loadScopedReport: (...a: unknown[]) => loadScopedReportMock(...a),
 }))
 jest.mock('../lib/datasets-registry', () => ({ loadDataset: (...a: unknown[]) => loadDatasetMock(...a) }))
-jest.mock('../lib/execute', () => ({ executeReport: (...a: unknown[]) => executeReportMock(...a) }))
+jest.mock('../lib/execute', () => ({
+  executeReport: (...a: unknown[]) => executeReportMock(...a),
+  readBackgroundAggregateTimeoutMs: () => 300_000,
+}))
 jest.mock('@open-mercato/shared/lib/email/send', () => ({ sendEmail: (...a: unknown[]) => sendEmailMock(...a) }))
 jest.mock('../lib/notify', () => ({ notifyReportsUser: (...a: unknown[]) => notifyMock(...a) }))
 jest.mock('../lib/recipients', () => ({ resolveScheduleRecipients: (...a: unknown[]) => resolveScheduleRecipientsMock(...a) }))

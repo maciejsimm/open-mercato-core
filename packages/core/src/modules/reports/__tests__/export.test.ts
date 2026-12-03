@@ -2,6 +2,13 @@ import { formatReportCsvCell, pickExportColumns, runReportExport, serializeRepor
 import { defineDataset, type Dataset, type ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine, QueryOptions, QueryResult } from '@open-mercato/shared/lib/query/types'
 import type { ExecutionResult } from '../lib/execute'
+import { memoryDeps } from './support/memory-aggregate'
+
+jest.mock('../lib/sql/aggregate', () => {
+  const actual = jest.requireActual('../lib/sql/aggregate')
+  const memory = jest.requireActual('./support/memory-aggregate')
+  return { ...actual, runAggregate: memory.memoryRunAggregate }
+})
 
 const customersDataset: Dataset = defineDataset({
   id: 'customers.people',
@@ -138,11 +145,12 @@ describe('runReportExport (csv)', () => {
       filters: [],
       sort: [{ field: 'total', dir: 'desc' }],
     }
-    const engine = mockEngine([
+    const rows = [
       { region: 'EU', amount: 100 },
       { region: 'EU', amount: 200 },
       { region: 'US', amount: 500 },
-    ])
+    ]
+    const engine = mockEngine(rows)
     const artifact = await runReportExport(
       engine,
       {
@@ -151,6 +159,7 @@ describe('runReportExport (csv)', () => {
         userFeatures: new Set(['*']),
         tenantId: 't1',
         organizationId: 'o1',
+        aggregateDeps: memoryDeps(rows),
       },
       'csv',
     )
