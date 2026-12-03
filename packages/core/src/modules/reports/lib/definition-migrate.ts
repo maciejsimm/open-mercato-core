@@ -4,6 +4,7 @@ import {
   type ChartKind,
   type ChartSpec,
   type ColumnFormats,
+  type DateGranularity,
   type DateRangeToken,
   type FilterOp,
   type MeasureExpr,
@@ -25,7 +26,12 @@ export type BuilderFilter = BuilderLiteralFilter | BuilderParameterFilter | Buil
 
 export type BuilderChartSpec = Pick<ChartSpec, 'type' | 'xField' | 'yFields' | 'stacked' | 'showLegend'>
 
-type BuilderCommon = { filters: BuilderFilter[]; columnFormats?: ColumnFormats }
+type BuilderCommon = {
+  filters: BuilderFilter[]
+  columnFormats?: ColumnFormats
+  /** Date bucket per group key (grouped / pivot / chart). */
+  granularity?: Record<string, DateGranularity>
+}
 
 export type FlatListDefinition = BuilderCommon & { type: 'flat_list'; fields: string[]; sort: Sort[]; limit?: number }
 export type GroupedDefinition = BuilderCommon & {
@@ -169,6 +175,76 @@ function chartYFieldsFor(chartType: ChartKind, measures: readonly MeasureExpr[])
  */
 export function migrateDefinition(prev: BuilderDefinition, nextType: ReportType): MigrationResult {
   if (prev.type === nextType) return { definition: prev, dropped: [] }
+  const result = migrateSlots(prev, nextType)
+  const granularity = carryGranularity(prev.granularity, result.definition)
+  const { granularity: _ignored, ...rest } = result.definition
+  return {
+    definition: (granularity ? { ...rest, granularity } : rest) as BuilderDefinition,
+    dropped: result.dropped,
+  }
+}
+
+function groupKeysOf(def: BuilderDefinition): string[] {
+  switch (def.type) {
+    case 'grouped':
+      return def.groupBy
+    case 'chart':
+      return effectiveChartGroupBy(def)
+    case 'pivot':
+      return [...def.rows, ...def.cols]
+    default:
+      return []
+  }
+}
+
+function carryGranularity(
+  granularity: Record<string, DateGranularity> | undefined,
+  next: BuilderDefinition,
+): Record<string, DateGranularity> | undefined {
+  if (!granularity) return undefined
+  const keys = new Set(groupKeysOf(next))
+  const out: Record<string, DateGranularity> = {}
+  for (const [key, unit] of Object.entries(granularity)) if (keys.has(key)) out[key] = unit
+  return Object.keys(out).length ? out : undefined
+}
+
+/**
+ * Stored-definition upgrade: `groupBy` / pivot `rows` / `cols` entries may be
+ * `{ field, granularity }` objects in addition to plain field keys. They are
+ * normalised to the canonical shape — string keys plus a `granularity` map —
+ * so every consumer keeps reading `string[]`. Unknown input passes through
+ * for the validator to reject.
+ */
+export function normalizeGroupByEntries(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const def = raw as Record<string, unknown>
+  const granularity: Record<string, unknown> =
+    def.granularity && typeof def.granularity === 'object' && !Array.isArray(def.granularity)
+      ? { ...(def.granularity as Record<string, unknown>) }
+      : {}
+  let changed = false
+  const normalizeList = (value: unknown): unknown => {
+    if (!Array.isArray(value)) return value
+    return value.map((entry) => {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry) && typeof (entry as { field?: unknown }).field === 'string') {
+        changed = true
+        const { field, granularity: unit } = entry as { field: string; granularity?: unknown }
+        if (unit !== undefined && unit !== null) granularity[field] = unit
+        return field
+      }
+      return entry
+    })
+  }
+  const next: Record<string, unknown> = { ...def }
+  for (const key of ['groupBy', 'rows', 'cols']) {
+    if (key in def) next[key] = normalizeList(def[key])
+  }
+  if (!changed) return raw
+  if (Object.keys(granularity).length) next.granularity = granularity
+  return next
+}
+
+function migrateSlots(prev: BuilderDefinition, nextType: ReportType): MigrationResult {
   const slots = extractSlots(prev)
   const common: BuilderCommon = {
     filters: prev.filters.map((filter) => ({ ...filter })),

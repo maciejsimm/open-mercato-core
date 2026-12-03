@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/shared/lib/crud/exporters'
 import { buildXlsx, XLSX_CONTENT_TYPE, type XlsxCellKind } from './xlsx'
 import { executeReport, type ExecutionResult } from './execute'
+import type { AggregateDeps } from './sql/aggregate'
 import { measureAlias } from './aggregator'
 
 export type ReportExportInput = {
@@ -26,8 +27,12 @@ export type ReportExportInput = {
   parameterDefs?: ParameterDef[]
   /** Pin the clock when resolving relative date-range tokens. */
   now?: Date
-  /** Optional override for the in-memory row cap. */
+  /** Optional override for the flat-list multi-page read cap. */
   inMemoryCap?: number
+  /** Request `em` + DI container; required for aggregated definitions. */
+  aggregateDeps?: AggregateDeps
+  /** Aggregate statement timeout (ms). */
+  timeoutMs?: number
   /** Running user id (row-level RBAC pass-through). */
   userId?: string
 }
@@ -238,6 +243,8 @@ export async function runReportExport(
     now: input.now,
     inMemoryCap: input.inMemoryCap,
     readAllPages: true,
+    aggregateDeps: input.aggregateDeps,
+    timeoutMs: input.timeoutMs,
   })
   const serialized = serializeReportResult(input.definition, result, format)
   return {

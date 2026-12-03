@@ -146,6 +146,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         organizationId,
         params,
         parameterDefs,
+        aggregateDeps: { em, container },
       },
       format,
     )

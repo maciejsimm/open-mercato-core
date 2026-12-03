@@ -7,6 +7,7 @@ import { Report, ReportDashboard, ReportFolder, ReportFolderShare } from '../../
 import { dashboardLayoutSchema, dashboardRunSchema, type DashboardLayoutInput, type DashboardTileInput } from '../../../../data/validators'
 import { loadDataset } from '../../../../lib/datasets-registry'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
+import type { AggregateDeps } from '../../../../lib/sql/aggregate'
 import { executeReportCached, type ReportsCacheService } from '../../../../lib/result-cache'
 import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
 import { canRunReport, loadScopedEmbed, markArtifactExecuted } from '../../../../lib/report-access'
@@ -149,6 +150,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
       cacheService,
       now,
       dashboardParams,
+      container,
     }),
   )
   const results = await Promise.all(tilePromises)
@@ -173,6 +175,7 @@ type RunTileContext = {
   cacheService: ReportsCacheService | null
   now: Date
   dashboardParams: Record<string, unknown>
+  container: AggregateDeps['container']
 }
 
 async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<TileResult> {
@@ -210,6 +213,7 @@ async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<T
         params,
         parameterDefs,
         now: ctx.now,
+        aggregateDeps: { em: ctx.em, container: ctx.container },
       },
       {
         cache: ctx.cacheService,

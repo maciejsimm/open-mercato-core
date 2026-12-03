@@ -1,9 +1,30 @@
 import { NextResponse } from 'next/server'
 import { ParameterError } from './parameters'
 import { UnsupportedFilterError } from './query-translator'
+import {
+  AggregateBlockedError,
+  DatasetNotAggregatableError,
+  FieldNotAggregatableError,
+  ReportCancelledError,
+  ReportTimeoutError,
+} from './sql/errors'
 
 export type RunErrorBody = {
-  error: { code: string; message: string; parameter?: string; parameters?: string[] }
+  error: { code: string; message: string; parameter?: string; parameters?: string[]; fields?: string[] }
+}
+
+/** HTTP status for a classified run error (400 unless the error carries its own). */
+export function runErrorStatus(err: unknown): number {
+  if (
+    err instanceof DatasetNotAggregatableError ||
+    err instanceof FieldNotAggregatableError ||
+    err instanceof AggregateBlockedError ||
+    err instanceof ReportCancelledError ||
+    err instanceof ReportTimeoutError
+  ) {
+    return err.status
+  }
+  return 400
 }
 
 /**
@@ -24,13 +45,24 @@ export function classifyRunError(err: unknown): RunErrorBody | null {
   if (err instanceof UnsupportedFilterError) {
     return { error: { code: 'unsupported_filter', message: err.message } }
   }
+  if (err instanceof FieldNotAggregatableError) {
+    return { error: { code: err.code, message: err.message, fields: err.fields } }
+  }
+  if (
+    err instanceof DatasetNotAggregatableError ||
+    err instanceof AggregateBlockedError ||
+    err instanceof ReportCancelledError ||
+    err instanceof ReportTimeoutError
+  ) {
+    return { error: { code: err.code, message: err.message } }
+  }
   return null
 }
 
-/** `400` response for a user error, or null when the error is not one. */
+/** Response for a user error (400, or the aggregation error's own status), or null when the error is not one. */
 export function runErrorResponse(err: unknown): Response | null {
   const body = classifyRunError(err)
-  return body ? NextResponse.json(body, { status: 400 }) : null
+  return body ? NextResponse.json(body, { status: runErrorStatus(err) }) : null
 }
 
 export function embedBindingMissingResponse(parameters: string[]): Response {

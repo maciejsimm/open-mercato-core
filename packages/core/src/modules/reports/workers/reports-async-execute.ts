@@ -5,8 +5,9 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ReportExecution } from '../data/entities'
 import { resolveAccessForUser } from '../lib/access'
 import { loadDataset } from '../lib/datasets-registry'
-import { executeReport, readAsyncCap } from '../lib/execute'
+import { executeReport, readAsyncCap, readBackgroundAggregateTimeoutMs } from '../lib/execute'
 import { FieldAclDeniedError } from '../lib/field-redact'
+import { isAggregateUserError } from '../lib/sql/errors'
 import { executionDownloadHref, notifyReportsUser } from '../lib/notify'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { REPORTS_ASYNC_EXECUTE_QUEUE, type AsyncExecuteJob } from '../lib/queues'
@@ -74,6 +75,8 @@ export default async function handle(
       parameterDefs: (report.parametersJson as ParameterDef[] | undefined) ?? undefined,
       inMemoryCap: readAsyncCap(),
       readAllPages: true,
+      aggregateDeps: { em, container: ctx },
+      timeoutMs: readBackgroundAggregateTimeoutMs(),
     })
     execution.status = 'completed'
     execution.completedAt = new Date()
@@ -97,6 +100,7 @@ export default async function handle(
     )
   } catch (err) {
     if (err instanceof FieldAclDeniedError) return fail('field_acl_denied')
+    if (isAggregateUserError(err)) return fail(err.code)
     await fail(err instanceof Error ? err.message.slice(0, 500) : 'execution_failed')
     throw err
   }

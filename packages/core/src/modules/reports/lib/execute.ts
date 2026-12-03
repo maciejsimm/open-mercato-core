@@ -1,6 +1,9 @@
 import {
   effectiveChartGroupBy,
+  measureAlias,
   type Dataset,
+  type DateGranularity,
+  type MeasureExpr,
   type FilterExpr,
   type ParameterDef,
   type ReportColumnDescriptor,
@@ -11,19 +14,21 @@ import type { QueryEngine, QueryOptions } from '@open-mercato/shared/lib/query/t
 import { buildColumnDescriptors, definitionMeasures, describeField } from './columns'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { bindFiltersToParameters, resolveParameters } from './parameters'
-import { validateDefinitionAgainstAcl } from './field-redact'
 import { translateFlatList } from './query-translator'
 import { resolveFkLabels } from './fk-labels'
+import { readFieldValue, type Row } from './aggregator'
+import { loadDataset } from './datasets-registry'
+import { collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
+import { PIVOT_OTHER_COLUMN, pivotGroupRows, readPivotMaxCols } from './pivot'
 import {
-  aggregateGroupBy,
-  aggregatePivot,
-  aggregateSummary,
-  measureAlias,
-  pivotToWideRows,
-  readFieldValue,
-  type MeasureExpr,
-  type Row,
-} from './aggregator'
+  readMaxGroups,
+  runAggregate,
+  type AggregateDeps,
+  type AggregateFunction,
+  type AggregateMeasure,
+  type AggregateRequest,
+  type AggregateResponse,
+} from './sql/aggregate'
 
 function createReportsProfiler(definition: ReportDefinition, dataset: Dataset): Profiler {
   const target = `${definition.type}:${dataset.id}`
@@ -48,7 +53,11 @@ export type ExecutionInput = {
   params?: Record<string, unknown>
   /** Parameter declarations from the report (preferred) or dataset.parameters fallback. */
   parameterDefs?: ParameterDef[]
-  /** Optional sync row cap. Defaults to OM_REPORTS_INMEMORY_CAP env (25 000). */
+  /**
+   * Flat-list multi-page read cap (exports / schedules / async). Defaults to
+   * `OM_REPORTS_INMEMORY_CAP` (25 000). Aggregated reports ignore it: they
+   * aggregate in SQL and are bounded by `OM_REPORTS_MAX_GROUPS` instead.
+   */
   inMemoryCap?: number
   /** Pin the clock when resolving relative date-range tokens. */
   now?: Date
@@ -68,6 +77,16 @@ export type ExecutionInput = {
   readAllPages?: boolean
   /** Resolve `meta.fkLabels` after execution (default true). */
   resolveFkLabels?: boolean
+  /** Required for aggregated types: request `em` + DI container for the SQL aggregation builder. */
+  aggregateDeps?: AggregateDeps
+  /** IANA timezone for date buckets (default `UTC`). */
+  timezone?: string
+  /** Statement timeout for the aggregate (default `OM_REPORTS_AGGREGATE_TIMEOUT_MS`, 30 s). */
+  timeoutMs?: number
+  /** Aborting cancels the running statement (`pg_cancel_backend`). */
+  signal?: AbortSignal
+  /** Aggregate over the first N filtered rows only (preview sample mode). */
+  sampleRows?: number
 }
 
 export type ExecutionResult = {
@@ -84,8 +103,14 @@ export type ExecutionResult = {
     columns?: ReportColumnDescriptor[]
     /** Money measure columns aggregated over rows with more than one currency. */
     mixedCurrencyColumns?: string[]
-    /** Raw rows read before aggregation (aggregated reports only). */
+    /** Raw rows read before aggregation (legacy in-memory path; no longer set). */
     scannedRows?: number
+    /** Groups returned by the SQL aggregate (aggregated reports only). */
+    groupCount?: number
+    /** The aggregate ran over a row sample (`sampleRows`). */
+    sample?: boolean
+    /** Builder warnings, e.g. grouping a non-indexed field on a `large` dataset. */
+    warnings?: ReportWarning[]
     /** Display labels for fk values in `rows` (`id → label`), resolved with the running user's ACL. */
     fkLabels?: Record<string, string>
   }
@@ -105,6 +130,7 @@ export function readAsyncCap(): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 100_000
 }
 
+/** Flat-list multi-page read cap (`OM_REPORTS_INMEMORY_CAP`, default 25 000). Not used for aggregates. */
 export function readEnvCap(): number {
   const raw = process.env.OM_REPORTS_INMEMORY_CAP
   if (!raw) return 25_000
@@ -243,21 +269,21 @@ export function shouldDispatchAsync(
  */
 export async function estimateReportRows(queryEngine: QueryEngine, input: ExecutionInput): Promise<number> {
   validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
+  // Aggregates run in SQL and return at most OM_REPORTS_MAX_GROUPS rows, so
+  // the source row count no longer decides sync vs async (the EXPLAIN-based
+  // cost guard of spec 3 does).
+  if (input.definition.type !== 'flat_list') return 0
   const now = input.now ?? new Date()
   const resolved = resolveParameters(input.params, input.parameterDefs, now)
   const boundFilters = bindFiltersToParameters(input.definition.filters, resolved, now)
-  const ctx = {
+  const opts = translateFlatList(input.definition, input.dataset, {
     tenantId: input.tenantId,
     organizationId: input.organizationId,
     filters: boundFilters,
     pageSize: 1,
     page: 1,
     rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
-  }
-  const opts =
-    input.definition.type === 'flat_list'
-      ? translateFlatList(input.definition, input.dataset, ctx)
-      : buildAggregationQueryOptions(input.definition, input.dataset, { ...ctx, cap: 1 })
+  })
   const probe = await queryEngine.query(input.dataset.entityType, { ...opts, page: { page: 1, pageSize: 1 } })
   if (typeof probe.total === 'number') return probe.total
   return probe.items.length
@@ -316,149 +342,114 @@ export async function readPagesUntilCap(
 }
 
 // ============================================================================
-// Aggregated execution paths (grouped / pivot / chart / summary)
+// Aggregated execution paths (grouped / pivot / chart / summary) — SQL
 // ============================================================================
 
-/**
- * Collect the **dataset** field paths referenced by the definition — the
- * projection list the QueryEngine should fetch before aggregation.
- *
- * Measure aliases, sort keys that point at aggregated aliases, and chart
- * `yFields` (which are measure aliases) are deliberately excluded; only
- * raw dataset fields end up in the projection.
- */
-function collectReferencedFields(definition: ReportDefinition): string[] {
-  const set = new Set<string>()
-  const add = (key: string | undefined | null) => {
-    if (typeof key === 'string' && key.length > 0) set.add(key)
-  }
-  const walkFilters = (filters: FilterExpr[] | undefined) => {
-    if (!filters?.length) return
-    for (const f of filters) {
-      if (f.kind === 'group') walkFilters(f.children)
-      else add(f.field)
-    }
-  }
-  switch (definition.type) {
-    case 'flat_list':
-      for (const f of definition.fields ?? []) add(f)
-      walkFilters(definition.filters)
-      for (const s of definition.sort ?? []) add(s.field)
-      break
-    case 'grouped':
-      for (const g of definition.groupBy ?? []) add(g)
-      for (const m of definition.measures ?? []) add(m.field)
-      walkFilters(definition.filters)
-      // sort can reference either a groupBy key (already added) or a
-      // measure alias (post-aggregation, not a dataset field) — skip sort.
-      break
-    case 'pivot':
-      for (const r of definition.rows ?? []) add(r)
-      for (const c of definition.cols ?? []) add(c)
-      if (definition.value) add(definition.value.field)
-      walkFilters(definition.filters)
-      break
-    case 'chart':
-      add(definition.chart?.xField)
-      // yFields are measure aliases, not dataset fields — exclude.
-      for (const g of effectiveChartGroupBy(definition)) add(g)
-      for (const m of definition.measures ?? []) add(m.field)
-      walkFilters(definition.filters)
-      break
-    case 'summary':
-      for (const m of definition.measures ?? []) add(m.field)
-      walkFilters(definition.filters)
-      break
-  }
-  return Array.from(set)
+const DEFAULT_AGGREGATE_TIMEOUT_MS = 30_000
+
+/** Statement timeout for interactive aggregate runs (`OM_REPORTS_AGGREGATE_TIMEOUT_MS`, default 30 s). */
+export function readAggregateTimeoutMs(): number {
+  const raw = process.env.OM_REPORTS_AGGREGATE_TIMEOUT_MS
+  const n = raw ? Number(raw) : NaN
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_AGGREGATE_TIMEOUT_MS
 }
 
-function moneyCurrencyFields(definition: ReportDefinition, dataset: Dataset): string[] {
+const DEFAULT_BACKGROUND_AGGREGATE_TIMEOUT_MS = 300_000
+
+/** Statement timeout for worker-run aggregates (`OM_REPORTS_BACKGROUND_TIMEOUT_MS`, default 5 min). */
+export function readBackgroundAggregateTimeoutMs(): number {
+  const raw = process.env.OM_REPORTS_BACKGROUND_TIMEOUT_MS
+  const n = raw ? Number(raw) : NaN
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_BACKGROUND_AGGREGATE_TIMEOUT_MS
+}
+
+type AggregatedDefinition = Exclude<ReportDefinition, { type: 'flat_list' }>
+
+/** Group keys of an aggregated definition (pivot: rows then cols). */
+export function definitionGroupKeys(definition: AggregatedDefinition): string[] {
+  switch (definition.type) {
+    case 'grouped':
+      return definition.groupBy
+    case 'chart':
+      return effectiveChartGroupBy(definition)
+    case 'pivot':
+      return [...definition.rows, ...definition.cols]
+    case 'summary':
+      return []
+  }
+}
+
+function definitionGranularity(definition: AggregatedDefinition): Record<string, DateGranularity> {
+  if (definition.type === 'summary') return {}
+  return definition.granularity ?? {}
+}
+
+/** Field refs (`<joinId>.<field>`) that address a declared many-to-one join. */
+function referencedJoinIds(definition: ReportDefinition, dataset: Dataset): string[] {
+  const joinIds = new Set((dataset.joins ?? []).map((join) => join.id))
   const out = new Set<string>()
-  for (const measure of definitionMeasures(definition)) {
-    const field = dataset.fields.find((f) => f.key === measure.field)
-    if (field?.kind === 'money' && field.currencyField) out.add(field.currencyField)
+  const datasetKeys = new Set(dataset.fields.map((field) => field.key))
+  for (const path of collectReferencedFieldPaths(definition)) {
+    if (datasetKeys.has(path)) continue
+    const dot = path.indexOf('.')
+    if (dot > 0 && joinIds.has(path.slice(0, dot))) out.add(path.slice(0, dot))
   }
   return Array.from(out)
 }
 
 /**
- * Money measures must never silently sum across currencies. When a money
- * measure's rows carry more than one currency and the currency column is
- * not one of the group keys, the column is reported in
- * `meta.mixedCurrencyColumns` and its descriptor drops the currency so it
- * renders as a plain number. When the rows share one currency the
- * descriptor carries that code.
+ * Load the joined datasets a definition references, with the running user's
+ * visibility and the joined dataset's own field ACL.
  */
-function applyCurrencyResolution(
-  columns: ReportColumnDescriptor[],
-  rawRows: readonly Row[],
-  groupKeys: readonly string[],
-): string[] {
-  const mixed: string[] = []
-  for (const column of columns) {
-    if (column.kind !== 'money' || !column.aggregation || !column.currencyField) continue
-    if (groupKeys.includes(column.currencyField)) continue
-    const codes = new Set<string>()
-    for (const row of rawRows) {
-      const value = readFieldValue(row, column.currencyField)
-      if (typeof value === 'string' && value.length > 0) codes.add(value.toUpperCase())
-      if (codes.size > 1) break
+async function resolveJoinedDatasets(
+  definition: ReportDefinition,
+  dataset: Dataset,
+  userFeatures: ReadonlySet<string>,
+): Promise<Record<string, Dataset>> {
+  const out: Record<string, Dataset> = {}
+  const denied: string[] = []
+  for (const joinId of referencedJoinIds(definition, dataset)) {
+    const join = dataset.joins?.find((entry) => entry.id === joinId)
+    if (!join) continue
+    const target = out[join.dataset] ?? (await loadDataset(join.dataset, userFeatures))
+    if (!target) {
+      denied.push(joinId)
+      continue
     }
-    if (codes.size === 1) {
-      column.currency = Array.from(codes)[0]
-      delete column.currencyField
-    } else if (codes.size > 1) {
-      mixed.push(column.key)
-      delete column.currencyField
-      delete column.currency
-    } else {
-      delete column.currencyField
+    out[join.dataset] = target
+    for (const path of collectReferencedFieldPaths(definition)) {
+      if (!path.startsWith(`${joinId}.`)) continue
+      const field = path.slice(joinId.length + 1)
+      if (!isFieldVisible(field, target.fieldAcl, userFeatures).allowed) denied.push(path)
     }
   }
-  return mixed
+  if (denied.length) throw new FieldAclDeniedError(denied)
+  return out
 }
 
-function buildAggregationQueryOptions(
-  definition: Exclude<ReportDefinition, { type: 'flat_list' }>,
-  dataset: Dataset,
-  ctx: {
-    tenantId: string
-    organizationId: string
-    filters: FilterExpr[]
-    cap: number
-    rbac?: { userId?: string; userFeatures?: readonly string[] }
-  },
-): QueryOptions {
-  const projection = collectReferencedFields(definition)
-  const datasetKeys = new Set(dataset.fields.map((f) => f.key))
-  for (const key of projection) {
-    if (!datasetKeys.has(key)) {
-      throw new Error(`executeReport: field '${key}' is not declared in dataset '${dataset.id}'`)
+/**
+ * Builder warnings for `large` datasets: grouping or range-filtering a field
+ * that is not in `indexedFields` likely scans the table.
+ */
+export function indexWarnings(definition: AggregatedDefinition, dataset: Dataset): ReportWarning[] {
+  if (!dataset.large) return []
+  const indexed = new Set(dataset.indexedFields ?? [])
+  const fields = new Set<string>()
+  for (const key of definitionGroupKeys(definition)) fields.add(key)
+  const walk = (filters: FilterExpr[] | undefined) => {
+    for (const filter of filters ?? []) {
+      if (filter.kind === 'group') walk(filter.children)
+      else if (filter.kind === 'date_range') fields.add(filter.field)
+      else if (filter.op === 'gt' || filter.op === 'gte' || filter.op === 'lt' || filter.op === 'lte' || filter.op === 'between') fields.add(filter.field)
     }
   }
-  for (const currencyField of moneyCurrencyFields(definition, dataset)) {
-    if (datasetKeys.has(currencyField) && !projection.includes(currencyField)) projection.push(currencyField)
-  }
-  // Build a flat_list-shaped slice so we can reuse translateFlatList's filter
-  // translator, which is the same code path the flat_list execution uses.
-  const flatLikeDefinition: ReportDefinition = {
-    type: 'flat_list',
-    fields: projection.length > 0 ? projection : dataset.fields.map((f) => f.key),
-    filters: [],
-    sort: [],
-    limit: ctx.cap,
-  }
-  const opts = translateFlatList(flatLikeDefinition, dataset, {
-    tenantId: ctx.tenantId,
-    organizationId: ctx.organizationId,
-    filters: ctx.filters,
-    pageSize: Math.min(ctx.cap, 100),
-    page: 1,
-    rbac: ctx.rbac,
-  })
-  return opts
+  walk(definition.filters)
+  return Array.from(fields)
+    .filter((field) => !indexed.has(field))
+    .map((field) => ({ code: 'non_indexed_field' as const, field }))
 }
+
+export type ReportWarning = { code: 'non_indexed_field'; field: string }
 
 /**
  * Build an enum-aware comparator map for the supplied dataset. Each entry
@@ -543,9 +534,9 @@ function compareValues(a: unknown, b: unknown): number {
 
 /**
  * Generic dispatcher — pick the right execution path for the definition
- * type. flat_list still delegates to `executeFlatList`. Aggregated types
- * run a projection query through the QueryEngine and then aggregate the
- * rows in-memory via the Phase 3 aggregator.
+ * type. flat_list delegates to `executeFlatList`. Aggregated types run one
+ * SQL aggregate (`lib/sql/aggregate.ts`) in Postgres; there is no in-memory
+ * fallback (decision D3).
  *
  * Returned shape is always `{ mode: 'sync', rows, total, meta }`. For
  * pivot, `rows` is wide-format (one row per row-key combination with
@@ -570,6 +561,84 @@ export async function executeReport(
   return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
 }
 
+function toAggregateFunction(aggregation: MeasureExpr['aggregation']): AggregateFunction {
+  return aggregation
+}
+
+function buildAggregateMeasures(measures: readonly MeasureExpr[]): AggregateMeasure[] {
+  const seen = new Set<string>()
+  const out: AggregateMeasure[] = []
+  for (const measure of measures) {
+    const alias = measureAlias(measure)
+    if (seen.has(alias)) continue
+    seen.add(alias)
+    out.push({ fn: toAggregateFunction(measure.aggregation), field: measure.field, alias })
+  }
+  return out
+}
+
+/** Map the definition to an aggregate request (without scope / runtime knobs). */
+export function buildAggregateShape(definition: AggregatedDefinition): Pick<
+  AggregateRequest,
+  'dimensions' | 'measures' | 'rollup' | 'having' | 'sort' | 'limit' | 'otherBucket'
+> {
+  const granularity = definitionGranularity(definition)
+  const dimensions = definitionGroupKeys(definition).map((field) => ({
+    field,
+    alias: field,
+    ...(granularity[field] ? { granularity: granularity[field] } : {}),
+  }))
+  switch (definition.type) {
+    case 'grouped':
+      return {
+        dimensions,
+        measures: buildAggregateMeasures(definition.measures),
+        rollup: definition.rollup === true,
+        having: definition.having,
+        sort: (definition.sort ?? []).map((entry) => ({ alias: entry.field, dir: entry.dir })),
+        limit: definition.limit,
+        otherBucket: definition.otherBucket === true && typeof definition.limit === 'number',
+      }
+    case 'chart':
+      return {
+        dimensions,
+        measures: buildAggregateMeasures(definition.measures ?? []),
+        having: definition.having,
+        limit: definition.limit,
+        otherBucket: definition.otherBucket === true && typeof definition.limit === 'number',
+      }
+    case 'pivot':
+      return { dimensions, measures: definition.value ? buildAggregateMeasures([definition.value]) : [] }
+    case 'summary':
+      return { dimensions: [], measures: buildAggregateMeasures(definition.measures) }
+  }
+}
+
+function applyCurrencyInfo(
+  columns: ReportColumnDescriptor[],
+  currencies: AggregateResponse['currencies'],
+  pivotValueAlias?: string,
+): string[] {
+  const mixed: string[] = []
+  for (const column of columns) {
+    if (column.kind !== 'money' || !column.aggregation || !column.currencyField) continue
+    const alias = pivotValueAlias ?? column.key
+    const info = currencies?.[alias]
+    if (!info) {
+      delete column.currencyField
+      continue
+    }
+    delete column.currencyField
+    if (info.mixed) {
+      mixed.push(column.key)
+      delete column.currency
+    } else if (info.codes.length === 1) {
+      column.currency = info.codes[0]
+    }
+  }
+  return mixed
+}
+
 async function executeReportRows(
   queryEngine: QueryEngine,
   input: ExecutionInput,
@@ -580,146 +649,111 @@ async function executeReportRows(
   }
 
   const profiler = createReportsProfiler(input.definition, input.dataset)
-  const aggregatedDefinition = input.definition
+  const definition = input.definition
   try {
-    // Steps 1 + 2 shared with flat_list: field-ACL + parameter resolution.
     await profiler.measure('field-acl', () => {
-      validateDefinitionAgainstAcl(aggregatedDefinition, input.dataset, input.userFeatures)
+      validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
     })
+    const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
     const now = input.now ?? new Date()
     const boundFilters = await profiler.measure('parameters', () => {
       const resolved = resolveParameters(input.params, input.parameterDefs, now)
-      return bindFiltersToParameters(aggregatedDefinition.filters, resolved, now)
+      return bindFiltersToParameters(definition.filters, resolved, now)
     })
+    if (!input.aggregateDeps) {
+      throw new Error('[internal] executeReport: aggregated reports require aggregateDeps ({ em, container })')
+    }
 
-    const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
-    const queryOpts = await profiler.measure('translate', () =>
-      buildAggregationQueryOptions(aggregatedDefinition, input.dataset, {
+    const shape = buildAggregateShape(definition)
+    const started = Date.now()
+    const aggregate = await profiler.measure('sql.aggregate', () =>
+      runAggregate(input.aggregateDeps as AggregateDeps, {
+        dataset: input.dataset,
+        joinedDatasets,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
+        userId: input.userId,
+        userFeatures: [...input.userFeatures],
         filters: boundFilters,
-        cap,
-        rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
+        ...shape,
+        timezone: input.timezone ?? 'UTC',
+        timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+        signal: input.signal,
+        sampleRows: input.sampleRows,
       }),
     )
 
-    const started = Date.now()
-    const read = await profiler.measure('query.execute', () =>
-      readPagesUntilCap(queryEngine, input.dataset.entityType, queryOpts, cap),
-    )
-    const rawRows = read.rows
-    const truncated = read.hitCap
-
-    let rows: Row[] = []
-    let outFields: string[] = []
-    let limit: number | undefined
-
     const enumOrder = buildEnumOrderMap(input.dataset)
-    if (input.definition.type === 'grouped') {
-      const def = input.definition
-      await profiler.measure('aggregate.grouped', () => {
-        rows = aggregateGroupBy({
-          rows: rawRows,
-          groupBy: def.groupBy,
-          measures: def.measures,
-        })
-        // Default to enum-order sort when the report doesn't specify one
-        // and the first groupBy key is an enum with declared options. This
-        // is what users typically expect (status: open → won → lost), not
-        // alphabetical (lost → open → won).
-        const effectiveSort = def.sort?.length ? def.sort : naturalEnumSort(def.groupBy, enumOrder)
-        rows = sortRows(rows, effectiveSort, enumOrder)
-        limit = def.limit
-        outFields = [
-          ...def.groupBy,
-          ...def.measures.map((m) => measureAlias(m)),
-        ]
-      })
-    } else if (input.definition.type === 'summary') {
-      const def = input.definition
-      await profiler.measure('aggregate.summary', () => {
-        const summaryRow = aggregateSummary({
-          rows: rawRows,
-          measures: def.measures,
-        })
-        rows = [summaryRow]
-        outFields = def.measures.map((m) => measureAlias(m))
-      })
-    } else if (input.definition.type === 'pivot') {
-      const def = input.definition
-      await profiler.measure('aggregate.pivot', () => {
-        if (!def.value) {
-          // Validators should reject this, but be defensive at runtime.
-          rows = []
-          outFields = [...def.rows]
-          return
-        }
-        const valueMeasure: MeasureExpr = def.value
-        const rawPivot = aggregatePivot({
-          rows: rawRows,
-          rowKeys: def.rows,
-          colKeys: def.cols,
-          value: valueMeasure,
-        })
-        // Natural order for enum axes: declared option order, not first-seen.
-        const pivot = {
-          ...rawPivot,
-          rowHeaders: sortRows([...rawPivot.rowHeaders], naturalEnumSort(def.rows, enumOrder), enumOrder),
-          colHeaders: sortRows([...rawPivot.colHeaders], naturalEnumSort(def.cols, enumOrder), enumOrder),
-        }
-        rows = pivotToWideRows(pivot)
-        const colHeaderLabels = pivot.colHeaders.map((h) =>
-          Object.values(h).map((v) => (v === null || v === undefined ? '∅' : String(v))).join('|'),
-        )
-        outFields = [...def.rows, ...colHeaderLabels]
-      })
+    let rows: Row[] = aggregate.rows
+    let outFields: string[] = []
+    let pivotValueAlias: string | undefined
+    let pivotHasOther = false
+
+    if (definition.type === 'grouped') {
+      if (!definition.sort?.length && !definition.rollup) {
+        rows = sortRows(rows, naturalEnumSort(definition.groupBy, enumOrder), enumOrder)
+      }
+      if (aggregate.otherRow) rows = [...rows, aggregate.otherRow]
+      outFields = [...definition.groupBy, ...shape.measures.map((m) => m.alias)]
+    } else if (definition.type === 'chart') {
+      const keys = effectiveChartGroupBy(definition)
+      rows = sortRows(rows, naturalEnumSort(keys, enumOrder), enumOrder)
+      if (aggregate.otherRow) rows = [...rows, aggregate.otherRow]
+      outFields = [...keys, ...shape.measures.map((m) => m.alias)]
+    } else if (definition.type === 'summary') {
+      outFields = shape.measures.map((m) => m.alias)
     } else {
-      const def = input.definition
-      await profiler.measure('aggregate.chart', () => {
-        const chartGroupBy = effectiveChartGroupBy(def)
-        rows = aggregateGroupBy({
-          rows: rawRows,
-          groupBy: chartGroupBy,
-          measures: def.measures ?? [],
+      const value = definition.value
+      pivotValueAlias = value ? measureAlias(value) : undefined
+      if (!value || !pivotValueAlias) {
+        rows = []
+        outFields = [...definition.rows]
+      } else {
+        const pivot = pivotGroupRows({
+          groups: rows,
+          rowKeys: definition.rows,
+          colKeys: definition.cols,
+          valueAlias: pivotValueAlias,
+          aggregation: value.aggregation,
+          maxCols: readPivotMaxCols(),
+          sortRowHeaders: (headers) => sortRows(headers, naturalEnumSort(definition.rows, enumOrder), enumOrder),
+          sortColHeaders: (headers) => sortRows(headers, naturalEnumSort(definition.cols, enumOrder), enumOrder),
         })
-        rows = sortRows(rows, naturalEnumSort(chartGroupBy, enumOrder), enumOrder)
-        limit = def.limit
-        outFields = [
-          ...chartGroupBy,
-          ...(def.measures ?? []).map((m) => measureAlias(m)),
-        ]
-      })
+        rows = pivot.rows
+        pivotHasOther = pivot.hasOtherColumn
+        outFields = [...definition.rows, ...pivot.columns]
+      }
     }
 
-    if (typeof limit === 'number' && limit > 0 && rows.length > limit) {
-      rows = rows.slice(0, limit)
+    const columns = buildColumnDescriptors(definition, input.dataset, outFields)
+    const granularity = definitionGranularity(definition)
+    for (const column of columns) {
+      const unit = granularity[column.key]
+      if (unit && definitionGroupKeys(definition).includes(column.key)) {
+        column.kind = 'date'
+        column.granularity = unit
+      }
+      if (pivotHasOther && column.key === PIVOT_OTHER_COLUMN) column.labelKey = 'reports.pivot.otherColumn'
     }
-
-    const columns = buildColumnDescriptors(input.definition, input.dataset, outFields)
-    const groupKeys =
-      input.definition.type === 'grouped'
-        ? input.definition.groupBy
-        : input.definition.type === 'chart'
-          ? effectiveChartGroupBy(input.definition)
-          : input.definition.type === 'pivot'
-            ? [...input.definition.rows, ...input.definition.cols]
-            : []
-    const mixedCurrencyColumns = applyCurrencyResolution(columns, rawRows, groupKeys)
-
+    const mixedCurrencyColumns = applyCurrencyInfo(columns, aggregate.currencies, pivotValueAlias)
+    const warnings = indexWarnings(definition, input.dataset)
     const duration_ms = Date.now() - started
-    profiler.end({ rows: rows.length, rawRows: rawRows.length, truncated, cap })
+    const cap = readMaxGroups()
+    profiler.end({ rows: rows.length, groups: aggregate.groupCount, truncated: aggregate.truncatedGroups })
     return {
       mode: 'sync',
       rows,
       total: rows.length,
       meta: {
         duration_ms,
-        truncated,
+        truncated: aggregate.truncatedGroups,
         cap,
         fields: outFields,
         columns,
-        scannedRows: rawRows.length,
+        groupCount: aggregate.groupCount,
+        ...(aggregate.mode === 'sample' ? { sample: true } : {}),
         ...(mixedCurrencyColumns.length > 0 ? { mixedCurrencyColumns } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       },
     }
   } catch (err) {

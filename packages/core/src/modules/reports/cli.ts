@@ -168,11 +168,12 @@ const runReportCommand: ModuleCli = {
       organizationId: report.organizationId,
       params,
       parameterDefs,
+      aggregateDeps: { em, container },
     })
     console.log(`Report ${report.name} (${report.id})`)
     console.log(`  type: ${report.type}    dataset: ${report.datasetId}`)
     console.log(`  rows: ${out.rows.length}    total: ${out.total}    duration: ${out.meta.duration_ms}ms`)
-    if (out.meta.truncated) console.log(`  truncated at cap ${out.meta.cap}`)
+    if (out.meta.truncated) console.log(`  truncated at ${out.meta.cap} groups/rows`)
     if (flags.json === true) {
       console.log(JSON.stringify({ rows: out.rows, meta: out.meta }, null, 2))
     } else {

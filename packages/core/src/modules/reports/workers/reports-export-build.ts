@@ -6,7 +6,7 @@ import { ReportExecution, ReportSchedule } from '../data/entities'
 import { resolveAccessForUser } from '../lib/access'
 import { hashParams } from '../lib/async-run'
 import { loadDataset } from '../lib/datasets-registry'
-import { executeReport } from '../lib/execute'
+import { executeReport, readBackgroundAggregateTimeoutMs } from '../lib/execute'
 import { isReportExportFormat } from '../lib/export'
 import { FieldAclDeniedError } from '../lib/field-redact'
 import { notifyReportsUser } from '../lib/notify'
@@ -73,6 +73,8 @@ export default async function handle(
       params: params ?? {},
       parameterDefs: (report.parametersJson as ParameterDef[] | undefined) ?? undefined,
       readAllPages: true,
+      aggregateDeps: { em, container: ctx },
+      timeoutMs: readBackgroundAggregateTimeoutMs(),
     })
     const execution = em.create(ReportExecution, {
       organizationId,

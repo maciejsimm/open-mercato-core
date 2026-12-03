@@ -1,6 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely } from 'kysely'
-import type { Dataset, DatasetField, FilterExpr } from '@open-mercato/shared/modules/reports/dsl'
+import {
+  fieldGranularities,
+  isFieldAggregatable,
+  isFieldGroupable,
+  type Dataset,
+  type DatasetField,
+  type FilterExpr,
+} from '@open-mercato/shared/modules/reports/dsl'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { Filter as EngineFilter, QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { normalizeFilters } from '@open-mercato/shared/lib/query/join-utils'
@@ -315,7 +322,7 @@ function tryResolve<T>(container: AggregateDeps['container'], name: string): T |
   }
 }
 
-async function encryptedFieldSet(deps: AggregateDeps, entityType: string, tenantId: string): Promise<ReadonlySet<string>> {
+async function encryptedFieldSet(deps: Pick<AggregateDeps, 'container'>, entityType: string, tenantId: string): Promise<ReadonlySet<string>> {
   if (!isTenantDataEncryptionEnabled()) return new Set()
   const service = tryResolve<EncryptionServiceLike>(deps.container, 'tenantEncryptionService')
   const read = service?.getEncryptedFieldNames?.bind(service)
@@ -374,6 +381,42 @@ async function assertNoEncryptedUse(deps: AggregateDeps, db: Kysely<any>, ctx: F
     }
   }
   if (denied.size) throw new FieldNotAggregatableError(Array.from(denied), 'encrypted fields cannot be grouped, aggregated or range-filtered')
+}
+
+export type DatasetAggregationInfo = {
+  aggregatable: boolean
+  /** Row-safety blockers (subscriber / enricher ids) when not aggregatable. */
+  blockers: string[]
+  fields: Record<string, { groupable: boolean; aggregatable: boolean; granularities: DateGranularity[] }>
+}
+
+/**
+ * Static + tenant-specific aggregation capabilities of a dataset, used by
+ * `GET /api/reports/datasets/:id` so the builder disables aggregated report
+ * types and non-groupable fields up front.
+ */
+export async function describeDatasetAggregation(
+  deps: Pick<AggregateDeps, 'container'>,
+  dataset: Dataset,
+  tenantId: string,
+): Promise<DatasetAggregationInfo> {
+  const blockers = collectRowSafetyBlockers(dataset.entityType)
+  let encrypted: ReadonlySet<string> = new Set()
+  try {
+    encrypted = await encryptedFieldSet(deps, dataset.entityType, tenantId)
+  } catch {
+    encrypted = new Set(dataset.fields.map((field) => field.key))
+  }
+  const fields: DatasetAggregationInfo['fields'] = {}
+  for (const field of dataset.fields) {
+    const isEncrypted = field.encrypted === true || isEncryptedLikeField(encrypted, field.key)
+    fields[field.key] = {
+      groupable: !isEncrypted && isFieldGroupable(field),
+      aggregatable: !isEncrypted && isFieldAggregatable(field),
+      granularities: isEncrypted ? [] : fieldGranularities(field),
+    }
+  }
+  return { aggregatable: blockers.length === 0, blockers, fields }
 }
 
 // ---------------------------------------------------------------------------

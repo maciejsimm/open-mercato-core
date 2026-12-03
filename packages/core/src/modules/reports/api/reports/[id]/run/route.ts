@@ -139,10 +139,11 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     params,
     parameterDefs,
     page: parsedBody.data.page,
+    aggregateDeps: { em, container },
   }
 
-  // Size probe (pageSize: 1 → total) decides sync vs async, so over-cap
-  // reports never aggregate a silently truncated row set in the request.
+  // Size probe (pageSize: 1 → total) decides sync vs async for flat lists.
+  // Aggregates run in SQL and return 0 here (cost guard: spec 3).
   let estimatedRows = 0
   try {
     estimatedRows = requestedMode === 'async' ? 0 : await estimateReportRows(queryEngine, executionInput)

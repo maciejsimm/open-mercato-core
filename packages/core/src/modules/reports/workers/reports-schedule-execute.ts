@@ -13,9 +13,10 @@ import { resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { hashParams } from '../lib/async-run'
 import { loadDataset } from '../lib/datasets-registry'
 import { buildEmailAttachments } from '../lib/email-attachments'
-import { executeReport, type ExecutionResult } from '../lib/execute'
+import { executeReport, readBackgroundAggregateTimeoutMs, type ExecutionResult } from '../lib/execute'
 import { isReportExportFormat, serializeReportResult, type ReportExportFormat } from '../lib/export'
 import { FieldAclDeniedError } from '../lib/field-redact'
+import { isAggregateUserError } from '../lib/sql/errors'
 import { isReportsAdmin } from '../lib/folder-acl'
 import { findColumn, formatReportValue } from '../lib/format'
 import { notifyReportsUser } from '../lib/notify'
@@ -195,6 +196,8 @@ export default async function handle(
         parameterDefs: (report.parametersJson as ParameterDef[] | undefined) ?? undefined,
         now,
         readAllPages: true,
+        aggregateDeps: { em, container: ctx },
+        timeoutMs: readBackgroundAggregateTimeoutMs(),
       })
 
     const dict = await loadDictionary(defaultLocale)
@@ -323,7 +326,13 @@ export default async function handle(
     )
   } catch (err) {
     const code =
-      err instanceof ScheduleRunError ? err.code : err instanceof FieldAclDeniedError ? 'field_acl_denied' : 'execution_failed'
+      err instanceof ScheduleRunError
+        ? err.code
+        : err instanceof FieldAclDeniedError
+          ? 'field_acl_denied'
+          : isAggregateUserError(err)
+            ? err.code
+            : 'execution_failed'
     execution.status = 'failed'
     execution.completedAt = new Date()
     execution.durationMs = Date.now() - started

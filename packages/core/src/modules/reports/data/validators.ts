@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { normalizeGroupByEntries } from '../lib/definition-migrate'
 import { measureAlias } from '@open-mercato/shared/modules/reports/dsl'
 import { isKnownEmbedSpot } from '../lib/embed-spots'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
@@ -206,6 +207,25 @@ export const chartSpecSchema = z
 export type ChartSpecInput = z.infer<typeof chartSpecSchema>
 
 const fieldsListSchema = z.array(z.string().min(1)).min(1).max(100)
+const granularitySchema = z.record(z.string().min(1), z.enum(['day', 'week', 'month', 'quarter', 'year']))
+const havingSchema = z.array(literalFilterSchema).max(20)
+
+function granularityKeysIssue(
+  granularity: Record<string, string> | undefined,
+  keys: readonly string[],
+  ctx: z.RefinementCtx,
+): void {
+  if (!granularity) return
+  for (const key of Object.keys(granularity)) {
+    if (!keys.includes(key)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['granularity', key],
+        message: `granularity key '${key}' is not a group key`,
+      })
+    }
+  }
+}
 const groupByListSchema = z.array(z.string().min(1)).min(1).max(10)
 const measuresListSchema = z.array(measureExprSchema).min(1).max(20)
 
@@ -219,8 +239,13 @@ const groupedDefinitionSchema = z
     columnFormats: columnFormatsSchema.optional(),
     sort: z.array(sortSchema).default([]),
     limit: z.number().int().min(1).max(100_000).optional(),
+    granularity: granularitySchema.optional(),
+    rollup: z.boolean().optional(),
+    having: havingSchema.optional(),
+    otherBucket: z.boolean().optional(),
   })
   .superRefine((def, ctx) => {
+    granularityKeysIssue(def.granularity, def.groupBy, ctx)
     const aliases = new Set<string>()
     def.measures.forEach((m, idx) => {
       if (!m.alias) return
@@ -243,8 +268,10 @@ const pivotDefinitionSchema = z
     value: measureExprSchema,
     filters: z.array(filterSchema).default([]),
     columnFormats: columnFormatsSchema.optional(),
+    granularity: granularitySchema.optional(),
   })
   .superRefine((def, ctx) => {
+    granularityKeysIssue(def.granularity, [...def.rows, ...def.cols], ctx)
     const rows = new Set(def.rows)
     for (const col of def.cols) {
       if (rows.has(col)) {
@@ -266,8 +293,12 @@ const chartDefinitionSchema = z
     groupBy: z.array(z.string().min(1)).max(10).optional(),
     measures: z.array(measureExprSchema).max(20).optional(),
     limit: z.number().int().min(1).max(100_000).optional(),
+    granularity: granularitySchema.optional(),
+    having: havingSchema.optional(),
+    otherBucket: z.boolean().optional(),
   })
   .superRefine((def, ctx) => {
+    granularityKeysIssue(def.granularity, def.groupBy && def.groupBy.length ? def.groupBy : [def.chart.xField], ctx)
     const xField = def.chart.xField
     const yFields = def.chart.yFields
     if (def.groupBy && def.groupBy.length > 0 && !def.groupBy.includes(xField)) {
@@ -298,13 +329,16 @@ const summaryDefinitionSchema = z.object({
   columnFormats: columnFormatsSchema.optional(),
 })
 
-export const reportDefinitionSchema = z.discriminatedUnion('type', [
-  flatListDefinitionSchema,
-  groupedDefinitionSchema,
-  pivotDefinitionSchema,
-  chartDefinitionSchema,
-  summaryDefinitionSchema,
-])
+export const reportDefinitionSchema = z.preprocess(
+  normalizeGroupByEntries,
+  z.discriminatedUnion('type', [
+    flatListDefinitionSchema,
+    groupedDefinitionSchema,
+    pivotDefinitionSchema,
+    chartDefinitionSchema,
+    summaryDefinitionSchema,
+  ]),
+)
 export type ReportDefinitionInput = z.infer<typeof reportDefinitionSchema>
 
 const parameterDefSchema = z.object({
