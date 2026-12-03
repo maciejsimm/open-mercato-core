@@ -431,12 +431,13 @@ function EmbedBody({ result, definition }: { result: ReportRunResponse | Dashboa
   return (
     <div className="space-y-3">
       {tiles.map((tile) => {
-        if (tile.status && tile.status !== 'ok') {
+        const status = tile.status ?? (tile.error ? (tile.error.code === 'forbidden' ? 'forbidden' : 'error') : 'ok')
+        if (status !== 'ok') {
           return (
             <div key={tile.tileId} className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
-              {tile.status === 'forbidden'
+              {status === 'forbidden'
                 ? t('reports.run.errors.forbidden', 'You do not have access to this report.')
-                : tile.status === 'too_heavy'
+                : status === 'too_heavy'
                   ? t('reports.tiers.tooHeavy', 'This report is too heavy to show here.')
                   : tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
             </div>

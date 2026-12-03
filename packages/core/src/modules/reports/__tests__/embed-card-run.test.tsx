@@ -114,4 +114,24 @@ describe('EmbedCard run', () => {
     )
     await screen.findByText('You do not have access to this report.')
   })
+
+  it('renders per-tile statuses from the v2 dashboard run payload', async () => {
+    runResult = {
+      ok: true,
+      status: 200,
+      result: {
+        mode: 'sync',
+        tiles: [
+          { tileId: 't1', kind: 'report', status: 'forbidden', rows: [], error: { code: 'forbidden', message: 'x' } },
+          { tileId: 't2', kind: 'report', status: 'too_heavy', rows: [], error: { code: 'too_heavy', message: 'x' } },
+          { tileId: 't3', kind: 'text', status: 'ok', rows: [] },
+        ],
+      },
+    }
+    renderWithProviders(
+      <EmbedCard artifactType="dashboard" artifactId={REPORT_ID} paramBindings={{}} displayTitle={null} hostData={{}} />,
+    )
+    await screen.findByText('You do not have access to this report.')
+    expect(screen.getByText('This report is too heavy to show here.')).toBeTruthy()
+  })
 })

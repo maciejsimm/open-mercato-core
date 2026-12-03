@@ -12,7 +12,7 @@ const runMutationMock = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
   apiCallOrThrow: jest.fn(),
-  readApiResultOrThrow: (...args: unknown[]) => runMock(...args),
+  readApiResultOrThrow: jest.fn(),
 }))
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
@@ -57,8 +57,18 @@ function dashboardFixture(permission: 'view' | 'edit') {
   }
 }
 
+const TILE_RESULTS: Record<string, Record<string, unknown>> = {
+  tile_1: { tileId: 'tile_1', kind: 'report', status: 'ok', rows: [{ amount: 1234.5 }], total: 1, asOf: '2026-12-01T10:00:00.000Z', meta: { columns: [{ key: 'amount', kind: 'float' }] }, filters: { applied: [], ignored: [] } },
+  tile_2: { tileId: 'tile_2', kind: 'report', status: 'ok', rows: [{ amount: 10 }], total: 1, asOf: '2026-12-01T09:00:00.000Z', meta: { columns: [{ key: 'amount', kind: 'float' }] }, filters: { applied: [], ignored: [] } },
+}
+
 function setup(permission: 'view' | 'edit') {
-  apiCallMock.mockImplementation(async (url: string) => {
+  apiCallMock.mockImplementation(async (url: string, init?: { body?: string }) => {
+    const tileRun = /^\/api\/reports\/dashboards\/d-1\/tiles\/([^/]+)\/run$/.exec(url)
+    if (tileRun) {
+      runMock(url, init)
+      return { ok: true, status: 200, result: TILE_RESULTS[tileRun[1]] }
+    }
     if (url.startsWith('/api/reports/dashboards')) return { ok: true, status: 200, result: { items: [dashboardFixture(permission)] } }
     return {
       ok: true,
@@ -75,12 +85,6 @@ function setup(permission: 'view' | 'edit') {
       },
     }
   })
-  runMock.mockResolvedValue({
-    tiles: [
-      { tileId: 'tile_1', reportId: REPORT_ID, mode: 'inline', rows: [{ amount: 1234.5 }], total: 1, meta: { columns: [{ key: 'amount', kind: 'float' }] } },
-      { tileId: 'tile_2', reportId: REPORT_ID, mode: 'inline', rows: [{ amount: 10 }], total: 1, meta: { columns: [{ key: 'amount', kind: 'float' }] } },
-    ],
-  })
   return renderWithProviders(<DashboardPage params={{ id: 'd-1' }} />)
 }
 
@@ -90,16 +94,18 @@ describe('dashboard view mode (F16)', () => {
     runMock.mockReset()
   })
 
-  it('renders tiles in view mode without a Run click, with the dashboard params and formatted values', async () => {
+  it('loads each tile through its own request in view mode, with the dashboard params and formatted values', async () => {
     setup('view')
-    await waitFor(() => expect(runMock).toHaveBeenCalledTimes(1))
-    const [url, init] = runMock.mock.calls[0] as [string, { body: string }]
-    expect(url).toBe('/api/reports/dashboards/d-1/run')
-    expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, tier: 'interactive' })
+    await waitFor(() => expect(runMock).toHaveBeenCalledTimes(2))
+    const urls = runMock.mock.calls.map((call) => call[0]).sort()
+    expect(urls).toEqual(['/api/reports/dashboards/d-1/tiles/tile_1/run', '/api/reports/dashboards/d-1/tiles/tile_2/run'])
+    const [, init] = runMock.mock.calls[0] as [string, { body: string }]
+    expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, filters: {}, tier: 'interactive' })
     expect(await screen.findByText('1,234.50')).toBeTruthy()
     expect(screen.getByText('Revenue A')).toBeTruthy()
     expect(screen.getByText('Revenue B')).toBeTruthy()
     expect(screen.getAllByText('Open report')).toHaveLength(2)
+    expect(screen.getByTestId('dashboard-as-of')).toBeTruthy()
     expect(screen.queryByText('Edit')).toBeNull()
     expect(screen.queryByText('Add tile')).toBeNull()
   })
@@ -117,13 +123,30 @@ describe('dashboard view mode (F16)', () => {
     try {
       setup('view')
       await act(async () => { await jest.advanceTimersByTimeAsync(10) })
-      await waitFor(() => expect(runMock).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(runMock).toHaveBeenCalledTimes(2))
       const input = await screen.findByLabelText('region')
       fireEvent.change(input, { target: { value: 'APAC' } })
       await act(async () => { await jest.advanceTimersByTimeAsync(500) })
+      await waitFor(() => expect(runMock).toHaveBeenCalledTimes(4))
+      const [, init] = runMock.mock.calls[3] as [string, { body: string }]
+      expect(JSON.parse(init.body)).toEqual({ params: { region: 'APAC' }, filters: {}, tier: 'interactive' })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('refreshes every tile on the run tier, bypassing caches', async () => {
+    jest.useFakeTimers()
+    try {
+      setup('view')
+      await act(async () => { await jest.advanceTimersByTimeAsync(10) })
       await waitFor(() => expect(runMock).toHaveBeenCalledTimes(2))
-      const [, init] = runMock.mock.calls[1] as [string, { body: string }]
-      expect(JSON.parse(init.body)).toEqual({ params: { region: 'APAC' }, tier: 'interactive' })
+      await screen.findByText('1,234.50')
+      fireEvent.click(screen.getByText('Refresh'))
+      await act(async () => { await jest.advanceTimersByTimeAsync(10) })
+      await waitFor(() => expect(runMock).toHaveBeenCalledTimes(4))
+      const [, init] = runMock.mock.calls[3] as [string, { body: string }]
+      expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, filters: {}, tier: 'run', refresh: true })
     } finally {
       jest.useRealTimers()
     }

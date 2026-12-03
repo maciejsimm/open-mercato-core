@@ -34,8 +34,15 @@ function stubRunner(responses: Array<{ success: boolean; statusCode: number; dat
 afterEach(() => setReportsAiRunnerFactory(null))
 
 describe('reports AI tools', () => {
-  it('declares run/get/export/cancel with read features; only cancel is a mutation', () => {
-    expect(aiTools.map((entry) => entry.name)).toEqual(['reports.run_report', 'reports.get_execution', 'reports.export_report', 'reports.cancel_execution'])
+  it('declares run/get/export/cancel and the dashboard tools with read features; only cancel is a mutation', () => {
+    expect(aiTools.map((entry) => entry.name)).toEqual([
+      'reports.run_report',
+      'reports.get_execution',
+      'reports.export_report',
+      'reports.cancel_execution',
+      'reports.list_dashboards',
+      'reports.run_dashboard_tile',
+    ])
     expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
     expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution'])
@@ -112,5 +119,49 @@ describe('reports AI tools', () => {
   it('requires a tenant and validates ids', async () => {
     await expect(tool('reports.run_report').handler({ reportId: REPORT_ID }, { ...ctx, tenantId: null })).rejects.toThrow('Tenant context')
     await expect(tool('reports.get_execution').handler({ executionId: 'nope' }, ctx)).rejects.toThrow()
+  })
+
+  it('list_dashboards summarises tiles, filters and the run-as mode', async () => {
+    const run = stubRunner([{
+      success: true,
+      statusCode: 200,
+      data: {
+        total: 1,
+        items: [{
+          id: 'd1',
+          name: 'Pipeline',
+          permission: 'view',
+          runAsMode: 'specified_user',
+          layout: { tiles: [{ id: 'tile_1', kind: 'metric', title: 'Revenue', reportId: REPORT_ID }, { id: 'tile_2' }] },
+          filters: { filters: [{ id: 'f1', label: 'Region', mode: 'multi' }] },
+        }],
+      },
+    }])
+    const result = (await tool('reports.list_dashboards').handler({ q: 'pipe' }, ctx)) as { dashboards: Array<Record<string, unknown>> }
+    expect(run).toHaveBeenCalledWith({ method: 'GET', path: '/reports/dashboards', query: { pageSize: '50', q: 'pipe' } })
+    expect(result.dashboards[0]).toMatchObject({
+      id: 'd1',
+      runAsMode: 'specified_user',
+      tiles: [{ id: 'tile_1', kind: 'metric', title: 'Revenue', reportId: REPORT_ID }, { id: 'tile_2', kind: 'report', title: null, reportId: null }],
+      filters: [{ id: 'f1', label: 'Region', mode: 'multi' }],
+    })
+  })
+
+  it('run_dashboard_tile runs one tile in the run tier and caps rows for the model', async () => {
+    const rows = Array.from({ length: AI_RESULT_ROW_LIMIT + 3 }, (_, index) => ({ n: index }))
+    const run = stubRunner([{ success: true, statusCode: 200, data: { status: 'ok', kind: 'report', rows, total: 80, filters: { applied: ['f1'], ignored: [] } } }])
+    const result = (await tool('reports.run_dashboard_tile').handler({ dashboardId: REPORT_ID, tileId: 'tile_1', filters: { f1: ['EU'] } }, ctx)) as Record<string, unknown>
+    expect(run).toHaveBeenCalledWith({
+      method: 'POST',
+      path: `/reports/dashboards/${REPORT_ID}/tiles/tile_1/run`,
+      body: { tier: 'run', params: {}, filters: { f1: ['EU'] } },
+    })
+    expect(result).toMatchObject({ status: 'ok', kind: 'report', total: 80, truncatedForModel: true, filters: { applied: ['f1'], ignored: [] } })
+    expect((result.rows as unknown[]).length).toBe(AI_RESULT_ROW_LIMIT)
+  })
+
+  it('run_dashboard_tile surfaces API failures', async () => {
+    stubRunner([{ success: false, statusCode: 404, error: 'Tile not found' }])
+    await expect(tool('reports.run_dashboard_tile').handler({ dashboardId: REPORT_ID, tileId: 'nope' }, ctx)).rejects.toThrow()
   })
 })
