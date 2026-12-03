@@ -71,6 +71,8 @@ export type ReportChartProps = {
   dataLabels?: DataLabelsMode
   /** Plot height in px for bar / line / area / combo charts. */
   height?: number
+  /** Flat `id → label` map from `meta.fkLabels`; FK x-axis / series values render as names. */
+  fkLabels?: Readonly<Record<string, string>>
 }
 
 function sameFormatting(a: ReportColumnDescriptor, b: ReportColumnDescriptor): boolean {
@@ -192,6 +194,7 @@ export function ReportChart({
   seriesLabels,
   dataLabels = 'auto',
   height = 320,
+  fkLabels,
 }: ReportChartProps) {
   const locale = useOptionalLocale() ?? 'en'
   const translate = useOptionalT()
@@ -206,8 +209,9 @@ export function ReportChart({
         translate: translateFn,
         row,
         override: columnFormats?.[key],
+        fkLabels,
       }),
-    [columnFormats, columns, locale, translateFn],
+    [columnFormats, columns, fkLabels, locale, translateFn],
   )
   const rawPlan = React.useMemo(() => buildChartRenderPlan(spec, rows), [rows, spec])
   const plan = React.useMemo(() => {

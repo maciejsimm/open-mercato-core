@@ -15,30 +15,71 @@ import {
 } from '../data/validators'
 import { parseCadence, computeNextRunAt } from '../lib/schedule-cadence'
 import { isReportsAdmin } from '../lib/folder-acl'
+import { hasReportFeature } from '../lib/feature-access'
+import { resolveScheduleRecipients } from '../lib/recipients'
 import { canRunReport } from '../lib/report-access'
 import type { ReportsAccess } from '../lib/access'
 import { loadCommandAccess, requireTenant } from './shared'
 
 type RecipientLike = { type: string }
 
+export type ScheduleRunAsValue = 'recipient' | 'owner'
+
+export type SchedulePolicyIssue =
+  | 'export_feature_required'
+  | 'run_as_owner_requires_admin'
+  | 'external_recipients_require_run_as_owner'
+
 /**
- * Schedules run as their owner (live ACL). The owner must be able to run
- * the report, and delivering to external email addresses requires
- * `reports.admin` — otherwise any `reports.schedule` holder could mail
- * tenant data outside the organization.
+ * Policy for who may deliver what (spec F-A3, F-A5 / decision D8):
+ * - scheduling delivers files, so it requires `reports.export`;
+ * - `runAs: 'owner'` mails the owner's view to every recipient, so only
+ *   `reports.admin` may choose it;
+ * - external email addresses (no user of the organization) have no ACL of
+ *   their own, so they are allowed only on an admin's `runAs: 'owner'`
+ *   schedule. Callers pass only the truly external recipients here.
  */
+export function evaluateSchedulePolicy(
+  userFeatures: ReadonlySet<string>,
+  runAs: ScheduleRunAsValue,
+  recipients: readonly RecipientLike[] | undefined,
+): SchedulePolicyIssue | null {
+  if (!hasReportFeature(userFeatures, 'reports.export')) return 'export_feature_required'
+  const admin = isReportsAdmin(userFeatures)
+  if (runAs === 'owner' && !admin) return 'run_as_owner_requires_admin'
+  if (recipients?.some((r) => r.type === 'email') && (runAs !== 'owner' || !admin)) {
+    return 'external_recipients_require_run_as_owner'
+  }
+  return null
+}
+
 async function assertScheduleAllowed(
   em: EntityManager,
   access: ReportsAccess,
   report: Report,
   recipients: readonly RecipientLike[] | undefined,
+  runAs: ScheduleRunAsValue,
 ): Promise<void> {
   if (!(await canRunReport(em, report, access))) {
     throw new CrudHttpError(403, { error: 'You cannot schedule a report you cannot run', code: 'REPORT_FOLDER_FORBIDDEN' })
   }
-  if (recipients?.some((r) => r.type === 'email') && !isReportsAdmin(access.userFeatures)) {
+  const resolved = recipients?.some((r) => r.type === 'email')
+    ? await resolveScheduleRecipients(em, recipients, { tenantId: access.tenantId, organizationId: access.organizationId })
+    : null
+  const externalOnly: RecipientLike[] = (resolved?.externalEmails ?? []).map(() => ({ type: 'email' }))
+  const issue = evaluateSchedulePolicy(access.userFeatures, runAs, externalOnly)
+  if (issue === 'export_feature_required') {
+    throw new CrudHttpError(403, { error: 'Scheduling requires the reports.export feature', code: 'REPORT_EXPORT_FORBIDDEN' })
+  }
+  if (issue === 'run_as_owner_requires_admin') {
     throw new CrudHttpError(403, {
-      error: 'Only reports administrators can deliver schedules to external email addresses',
+      error: 'Only reports administrators can send a schedule as its owner',
+      code: 'REPORT_SCHEDULE_RUN_AS_OWNER_FORBIDDEN',
+    })
+  }
+  if (issue === 'external_recipients_require_run_as_owner') {
+    throw new CrudHttpError(403, {
+      error: 'External email recipients require a reports administrator and "send as owner"',
       code: 'REPORT_SCHEDULE_EXTERNAL_RECIPIENT_FORBIDDEN',
     })
   }
@@ -84,7 +125,8 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: s
     } as Record<string, unknown>)
     if (!report) throw new CrudHttpError(404, { error: 'Report not found' })
     const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
-    await assertScheduleAllowed(em, access, report, input.recipients)
+    const runAs: ScheduleRunAsValue = input.runAs ?? 'recipient'
+    await assertScheduleAllowed(em, access, report, input.recipients, runAs)
 
     const schedule = em.create(ReportSchedule, {
       organizationId,
@@ -97,6 +139,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: s
       recipientsJson: input.recipients as unknown,
       paramsJson: (input.params ?? {}) as unknown,
       formatsJson: (input.formats ?? ['csv']) as unknown,
+      runAs,
       enabled: input.enabled ?? true,
       failureCount: 0,
       nextRunAt: nextRunFor(input.cadence, input.timezone, new Date()) ?? undefined,
@@ -145,8 +188,15 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: s
     } as Record<string, unknown>)
     const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
     if (!canManageSchedule(schedule, report, access)) throw new CrudHttpError(403, { error: 'Forbidden' })
-    if (report && (input.recipients !== undefined || input.enabled === true)) {
-      await assertScheduleAllowed(em, access, report, input.recipients ?? (schedule.recipientsJson as RecipientLike[]))
+    const nextRunAs: ScheduleRunAsValue = input.runAs ?? schedule.runAs ?? 'recipient'
+    if (report && (input.recipients !== undefined || input.enabled === true || input.runAs !== undefined)) {
+      await assertScheduleAllowed(
+        em,
+        access,
+        report,
+        input.recipients ?? (schedule.recipientsJson as RecipientLike[]),
+        nextRunAs,
+      )
     }
 
     let cadenceChanged = false
@@ -162,6 +212,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: s
     if (input.recipients !== undefined) schedule.recipientsJson = input.recipients
     if (input.params !== undefined) schedule.paramsJson = input.params
     if (input.formats !== undefined) schedule.formatsJson = input.formats
+    if (input.runAs !== undefined) schedule.runAs = input.runAs
     if (input.enabled !== undefined) {
       schedule.enabled = input.enabled
       if (input.enabled && schedule.nextRunAt == null) cadenceChanged = true

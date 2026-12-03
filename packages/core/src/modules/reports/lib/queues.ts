@@ -53,6 +53,23 @@ export type ExportBuildJob = {
   requestedByUserId?: string
 }
 
+/**
+ * Tenant a scheduler-dispatched job is scoped to (root `tenantId` or the
+ * trusted `scope.tenantId` the scheduler injects). Null for manual runs.
+ */
+export function readJobTenantId(job: unknown): string | null {
+  if (!job || typeof job !== 'object') return null
+  const record = job as { payload?: unknown; data?: unknown }
+  for (const candidate of [record.payload, record.data, record]) {
+    if (!candidate || typeof candidate !== 'object') continue
+    const direct = (candidate as { tenantId?: unknown }).tenantId
+    if (typeof direct === 'string' && direct.length > 0) return direct
+    const scope = (candidate as { scope?: { tenantId?: unknown } }).scope
+    if (scope && typeof scope.tenantId === 'string' && scope.tenantId.length > 0) return scope.tenantId
+  }
+  return null
+}
+
 const queues = new Map<string, Queue<Record<string, unknown>>>()
 
 function getQueue(name: string, defaultConcurrency: number): Queue<Record<string, unknown>> {

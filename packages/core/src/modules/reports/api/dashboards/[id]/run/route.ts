@@ -9,6 +9,10 @@ import { loadDataset } from '../../../../lib/datasets-registry'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
 import { executeReportCached, type ReportsCacheService } from '../../../../lib/result-cache'
 import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
+import { canRunReport, loadScopedEmbed, markArtifactExecuted } from '../../../../lib/report-access'
+import { classifyRunError, embedBindingMissingResponse } from '../../../../lib/run-errors'
+import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
+import type { ReportsAccess } from '../../../../lib/access'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -114,6 +118,14 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   }
   const layout: DashboardLayoutInput = parsedLayout.data
   const dashboardParams = parsedBody.data.params ?? {}
+  if (parsedBody.data.embedId) {
+    const embed = await loadScopedEmbed(em, parsedBody.data.embedId, { type: 'dashboard', id: dashboard.id }, access)
+    if (!embed) {
+      return NextResponse.json({ error: { code: 'REPORT_EMBED_NOT_FOUND', message: 'Embed not found' } }, { status: 404 })
+    }
+    const missing = findMissingBoundParams(embed.paramBindingsJson as EmbedBindings, dashboardParams)
+    if (missing.length) return embedBindingMissingResponse(missing)
+  }
 
   const queryEngine = container.resolve('queryEngine') as QueryEngine
   let cacheService: ReportsCacheService | null = null
@@ -132,6 +144,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
       organizationId,
       userFeatures,
       userId: access.userId,
+      access,
       queryEngine,
       cacheService,
       now,
@@ -140,8 +153,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   )
   const results = await Promise.all(tilePromises)
 
-  dashboard.lastExecutedAt = new Date()
-  await em.flush()
+  await markArtifactExecuted(em, 'dashboard', dashboard.id, access)
 
   return NextResponse.json({
     mode: 'sync',
@@ -156,6 +168,7 @@ type RunTileContext = {
   organizationId: string
   userFeatures: ReadonlySet<string>
   userId: string
+  access: ReportsAccess
   queryEngine: QueryEngine
   cacheService: ReportsCacheService | null
   now: Date
@@ -172,6 +185,9 @@ async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<T
     } as Record<string, unknown>)
     if (!report) {
       return tileError(tile, 'REPORT_NOT_FOUND', 'The report referenced by this tile no longer exists.')
+    }
+    if (!(await canRunReport(ctx.em, report, ctx.access))) {
+      return tileError(tile, 'forbidden', 'You do not have access to the report behind this tile.')
     }
     const dataset = await loadDataset(report.datasetId, ctx.userFeatures)
     if (!dataset) {
@@ -218,6 +234,8 @@ async function runTile(tile: DashboardTileInput, ctx: RunTileContext): Promise<T
         error: { code: err.code, message: 'Insufficient access', fields: err.fields },
       }
     }
+    const userError = classifyRunError(err)
+    if (userError) return tileError(tile, userError.error.code, userError.error.message)
     const message = err instanceof Error ? err.message : 'Unknown error'
     return tileError(tile, 'TILE_FAILED', message)
   }
@@ -259,7 +277,7 @@ export const openApi = {
     POST: {
       summary: 'Execute every tile of a dashboard in parallel',
       description:
-        'Resolves dashboard-level params, fans out to every tile through `executeReport`, and returns one entry per tile. A tile that fails (missing report, field-ACL denial, etc.) returns `{ error: { code, message } }` instead of `rows`; one bad tile does not fail the whole dashboard.',
+        'Resolves dashboard-level params, fans out to every tile through `executeReport`, and returns one entry per tile. Each tile re-checks the viewer folder ACL for the tile report (code `forbidden` when denied). A tile that fails (missing report, field-ACL denial, etc.) returns `{ error: { code, message } }` instead of `rows`; one bad tile does not fail the whole dashboard.',
       tags: [reportsTag],
       responses: [{ status: 200, description: 'Per-tile execution payload' }],
       errors: [

@@ -14,6 +14,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Plus } from 'lucide-react'
 import { describeRawCadence, formatLabel, isScheduleFormat } from './components/cadence-text'
+import { useReportsFeatures } from '../../../widgets/useReportsFeatures'
 
 type ScheduleRow = {
   id: string
@@ -52,6 +53,7 @@ function summarizeRecipients(recipients: ScheduleRow['recipients'], t: ReturnTyp
 
 export default function SchedulesListPage() {
   const t = useT()
+  const { canExport } = useReportsFeatures()
   const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -194,14 +196,14 @@ export default function SchedulesListPage() {
     ]
   }, [locale, t])
 
-  const newScheduleButton = (
+  const newScheduleButton = canExport ? (
     <Button asChild>
       <Link href="/backend/reports/schedules/new">
         <Plus className="size-4" aria-hidden />
         <span>{t('reports.schedules.list.actions.new', 'New schedule')}</span>
       </Link>
     </Button>
-  )
+  ) : null
 
   const emptyState = (
     <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/40 bg-muted/30 px-6 py-12 text-center">
@@ -214,14 +216,16 @@ export default function SchedulesListPage() {
           'Schedule a report to email it on a cadence (weekly, monthly, or custom cron).',
         )}
       </p>
-      <div className="mt-4">
-        <Button asChild size="sm" variant="outline">
-          <Link href="/backend/reports/schedules/new">
-            <Plus className="size-4" aria-hidden />
-            <span>{t('reports.schedules.list.actions.new', 'New schedule')}</span>
-          </Link>
-        </Button>
-      </div>
+      {canExport ? (
+        <div className="mt-4">
+          <Button asChild size="sm" variant="outline">
+            <Link href="/backend/reports/schedules/new">
+              <Plus className="size-4" aria-hidden />
+              <span>{t('reports.schedules.list.actions.new', 'New schedule')}</span>
+            </Link>
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 

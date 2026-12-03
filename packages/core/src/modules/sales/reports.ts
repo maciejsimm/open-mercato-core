@@ -12,9 +12,9 @@ import { defineDataset } from '@open-mercato/shared/modules/reports/dsl'
  *     line table already denormalises `name`, `currency_code`, prices, and
  *     status from the line itself).
  *
- * The `customer_entity_id` field is exposed as a `fk` so it can be filtered
- * by id — joining back to `customers.entities` for human-friendly labels
- * will land once the joins runtime ships.
+ * Fk fields declare a `joinTo` join with a `labelField`; the reports
+ * runtime resolves display labels for returned ids in one batched lookup
+ * per target dataset (with the viewer's ACL).
  */
 export const datasets = [
   defineDataset({
@@ -23,6 +23,10 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.orders.label',
     descriptionKey: 'sales.reports.datasets.orders.description',
     entityType: 'sales:sales_order',
+    joins: [
+      { id: 'customer_entity', dataset: 'customers.entities', on: { local: 'customer_entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'customer_contact', dataset: 'customers.entities', on: { local: 'customer_contact_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+    ],
     requiredFeatures: ['sales.orders.view'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.order.id', kind: 'id' },
@@ -34,8 +38,8 @@ export const datasets = [
       },
       { key: 'external_reference', labelKey: 'sales.reports.fields.order.external_reference', kind: 'text' },
       { key: 'customer_reference', labelKey: 'sales.reports.fields.order.customer_reference', kind: 'text' },
-      { key: 'customer_entity_id', labelKey: 'sales.reports.fields.order.customer_entity_id', kind: 'fk' },
-      { key: 'customer_contact_id', labelKey: 'sales.reports.fields.order.customer_contact_id', kind: 'fk' },
+      { key: 'customer_entity_id', labelKey: 'sales.reports.fields.order.customer_entity_id', kind: 'fk', joinTo: 'customer_entity' },
+      { key: 'customer_contact_id', labelKey: 'sales.reports.fields.order.customer_contact_id', kind: 'fk', joinTo: 'customer_contact' },
       { key: 'currency_code', labelKey: 'sales.reports.fields.order.currency_code', kind: 'enum' },
       { key: 'status', labelKey: 'sales.reports.fields.order.status', kind: 'enum' },
       { key: 'fulfillment_status', labelKey: 'sales.reports.fields.order.fulfillment_status', kind: 'enum' },
@@ -97,10 +101,15 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.order_lines.label',
     descriptionKey: 'sales.reports.datasets.order_lines.description',
     entityType: 'sales:sales_order_line',
+    joins: [
+      { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+      { id: 'product', dataset: 'catalog.products', on: { local: 'product_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+      { id: 'product_variant', dataset: 'catalog.variants', on: { local: 'product_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
+    ],
     requiredFeatures: ['sales.orders.view'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.order_line.id', kind: 'id' },
-      { key: 'order_id', labelKey: 'sales.reports.fields.order_line.order_id', kind: 'fk' },
+      { key: 'order_id', labelKey: 'sales.reports.fields.order_line.order_id', kind: 'fk', joinTo: 'order' },
       {
         key: 'line_number',
         labelKey: 'sales.reports.fields.order_line.line_number',
@@ -114,8 +123,8 @@ export const datasets = [
         options: ['product', 'shipping', 'service', 'discount', 'manual'],
       },
       { key: 'status', labelKey: 'sales.reports.fields.order_line.status', kind: 'enum' },
-      { key: 'product_id', labelKey: 'sales.reports.fields.order_line.product_id', kind: 'fk' },
-      { key: 'product_variant_id', labelKey: 'sales.reports.fields.order_line.product_variant_id', kind: 'fk' },
+      { key: 'product_id', labelKey: 'sales.reports.fields.order_line.product_id', kind: 'fk', joinTo: 'product' },
+      { key: 'product_variant_id', labelKey: 'sales.reports.fields.order_line.product_variant_id', kind: 'fk', joinTo: 'product_variant' },
       { key: 'name', labelKey: 'sales.reports.fields.order_line.name', kind: 'text', aggregations: ['count', 'count_distinct'] },
       {
         key: 'quantity',
@@ -199,6 +208,11 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.quotes.label',
     descriptionKey: 'sales.reports.datasets.quotes.description',
     entityType: 'sales:sales_quote',
+    joins: [
+      { id: 'customer_entity', dataset: 'customers.entities', on: { local: 'customer_entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'customer_contact', dataset: 'customers.entities', on: { local: 'customer_contact_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'converted_order', dataset: 'sales.orders', on: { local: 'converted_order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+    ],
     requiredFeatures: ['sales.quotes.view'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.quote.id', kind: 'id' },
@@ -210,8 +224,8 @@ export const datasets = [
       },
       { key: 'external_reference', labelKey: 'sales.reports.fields.quote.external_reference', kind: 'text' },
       { key: 'customer_reference', labelKey: 'sales.reports.fields.quote.customer_reference', kind: 'text' },
-      { key: 'customer_entity_id', labelKey: 'sales.reports.fields.quote.customer_entity_id', kind: 'fk' },
-      { key: 'customer_contact_id', labelKey: 'sales.reports.fields.quote.customer_contact_id', kind: 'fk' },
+      { key: 'customer_entity_id', labelKey: 'sales.reports.fields.quote.customer_entity_id', kind: 'fk', joinTo: 'customer_entity' },
+      { key: 'customer_contact_id', labelKey: 'sales.reports.fields.quote.customer_contact_id', kind: 'fk', joinTo: 'customer_contact' },
       { key: 'currency_code', labelKey: 'sales.reports.fields.quote.currency_code', kind: 'enum' },
       { key: 'status', labelKey: 'sales.reports.fields.quote.status', kind: 'enum' },
       {
@@ -242,7 +256,7 @@ export const datasets = [
         currencyField: 'currency_code',
         aggregations: ['sum', 'avg', 'min', 'max'],
       },
-      { key: 'converted_order_id', labelKey: 'sales.reports.fields.quote.converted_order_id', kind: 'fk' },
+      { key: 'converted_order_id', labelKey: 'sales.reports.fields.quote.converted_order_id', kind: 'fk', joinTo: 'converted_order' },
       {
         key: 'valid_from',
         labelKey: 'sales.reports.fields.quote.valid_from',
@@ -284,10 +298,15 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.quote_lines.label',
     descriptionKey: 'sales.reports.datasets.quote_lines.description',
     entityType: 'sales:sales_quote_line',
+    joins: [
+      { id: 'quote', dataset: 'sales.quotes', on: { local: 'quote_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'quote_number' },
+      { id: 'product', dataset: 'catalog.products', on: { local: 'product_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+      { id: 'product_variant', dataset: 'catalog.variants', on: { local: 'product_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
+    ],
     requiredFeatures: ['sales.quotes.view'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.quote_line.id', kind: 'id' },
-      { key: 'quote_id', labelKey: 'sales.reports.fields.quote_line.quote_id', kind: 'fk' },
+      { key: 'quote_id', labelKey: 'sales.reports.fields.quote_line.quote_id', kind: 'fk', joinTo: 'quote' },
       {
         key: 'line_number',
         labelKey: 'sales.reports.fields.quote_line.line_number',
@@ -301,8 +320,8 @@ export const datasets = [
         options: ['product', 'shipping', 'service', 'discount', 'manual'],
       },
       { key: 'status', labelKey: 'sales.reports.fields.quote_line.status', kind: 'enum' },
-      { key: 'product_id', labelKey: 'sales.reports.fields.quote_line.product_id', kind: 'fk' },
-      { key: 'product_variant_id', labelKey: 'sales.reports.fields.quote_line.product_variant_id', kind: 'fk' },
+      { key: 'product_id', labelKey: 'sales.reports.fields.quote_line.product_id', kind: 'fk', joinTo: 'product' },
+      { key: 'product_variant_id', labelKey: 'sales.reports.fields.quote_line.product_variant_id', kind: 'fk', joinTo: 'product_variant' },
       { key: 'name', labelKey: 'sales.reports.fields.quote_line.name', kind: 'text', aggregations: ['count', 'count_distinct'] },
       {
         key: 'quantity',
@@ -368,10 +387,13 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.invoices.label',
     descriptionKey: 'sales.reports.datasets.invoices.description',
     entityType: 'sales:sales_invoice',
+    joins: [
+      { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+    ],
     requiredFeatures: ['sales.invoices.manage'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.invoice.id', kind: 'id' },
-      { key: 'order_id', labelKey: 'sales.reports.fields.invoice.order_id', kind: 'fk' },
+      { key: 'order_id', labelKey: 'sales.reports.fields.invoice.order_id', kind: 'fk', joinTo: 'order' },
       {
         key: 'invoice_number',
         labelKey: 'sales.reports.fields.invoice.invoice_number',
@@ -458,10 +480,13 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.payments.label',
     descriptionKey: 'sales.reports.datasets.payments.description',
     entityType: 'sales:sales_payment',
+    joins: [
+      { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+    ],
     requiredFeatures: ['sales.orders.view'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.payment.id', kind: 'id' },
-      { key: 'order_id', labelKey: 'sales.reports.fields.payment.order_id', kind: 'fk' },
+      { key: 'order_id', labelKey: 'sales.reports.fields.payment.order_id', kind: 'fk', joinTo: 'order' },
       { key: 'payment_method_id', labelKey: 'sales.reports.fields.payment.payment_method_id', kind: 'fk' },
       {
         key: 'payment_reference',
@@ -521,10 +546,13 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.shipments.label',
     descriptionKey: 'sales.reports.datasets.shipments.description',
     entityType: 'sales:sales_shipment',
+    joins: [
+      { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+    ],
     requiredFeatures: ['sales.orders.view'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.shipment.id', kind: 'id' },
-      { key: 'order_id', labelKey: 'sales.reports.fields.shipment.order_id', kind: 'fk' },
+      { key: 'order_id', labelKey: 'sales.reports.fields.shipment.order_id', kind: 'fk', joinTo: 'order' },
       {
         key: 'shipment_number',
         labelKey: 'sales.reports.fields.shipment.shipment_number',

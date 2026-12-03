@@ -6,6 +6,7 @@ import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { FolderAclContext, ReportFolderRecord, ReportFolderShareRecord } from '../lib/folder-acl'
 import { buildFolderAclContext, resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { loadDataset } from '../lib/datasets-registry'
+import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-redact'
 
 export function requireTenant(ctx: CommandRuntimeContext): { tenantId: string; organizationId: string; userId: string } {
@@ -82,6 +83,41 @@ export async function loadCommandAccess(
   const userId = ctx.auth?.sub
   if (!userId) throw new CrudHttpError(401, { error: 'User scope required' })
   return resolveAccessForUser(ctx.container, em, userId, { tenantId, organizationId })
+}
+
+export function readTileReportIds(layout: unknown): string[] {
+  const tiles = (layout as { tiles?: Array<{ reportId?: unknown }> } | null | undefined)?.tiles ?? []
+  return Array.from(
+    new Set(tiles.map((tile) => tile.reportId).filter((id): id is string => typeof id === 'string' && id.length > 0)),
+  )
+}
+
+/**
+ * Dashboard save guard: every tile must reference a report the author can
+ * view right now (folder ACL), so a dashboard can never surface a report
+ * its author could not open. Unknown ids are rejected the same way. On
+ * update only tiles added by this save are checked, so a co-editor is not
+ * blocked by tiles someone else placed (those stay ACL-checked at run time).
+ */
+export async function assertTileReportsViewable(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  layout: unknown,
+  scope: { tenantId: string; organizationId: string },
+  previousLayout?: unknown,
+): Promise<void> {
+  const existing = new Set(readTileReportIds(previousLayout))
+  const reportIds = readTileReportIds(layout).filter((id) => !existing.has(id))
+  if (!reportIds.length) return
+  const access = await loadCommandAccess(ctx, em, scope.tenantId, scope.organizationId)
+  const denied: string[] = []
+  for (const reportId of reportIds) {
+    const report = await loadScopedReport(em, reportId, scope)
+    if (!report || !(await canRunReport(em, report, access))) denied.push(reportId)
+  }
+  if (denied.length) {
+    throw new CrudHttpError(403, { error: 'Forbidden — tile report not viewable', code: 'tile_report_forbidden', reportIds: denied })
+  }
 }
 
 /**

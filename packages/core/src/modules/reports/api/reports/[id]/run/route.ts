@@ -11,6 +11,9 @@ import { dispatchAsyncRun } from '../../../../lib/async-run'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
 import { executeReportCached, type ReportsCacheService } from '../../../../lib/result-cache'
 import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
+import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
+import { loadScopedEmbed, markArtifactExecuted } from '../../../../lib/report-access'
+import { embedBindingMissingResponse, runErrorResponse } from '../../../../lib/run-errors'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -114,6 +117,14 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const definition = report.definitionJson as ReportDefinition
 
   const params = parsedBody.data.params ?? {}
+  if (parsedBody.data.embedId) {
+    const embed = await loadScopedEmbed(em, parsedBody.data.embedId, { type: 'report', id: report.id }, access)
+    if (!embed) {
+      return NextResponse.json({ error: { code: 'REPORT_EMBED_NOT_FOUND', message: 'Embed not found' } }, { status: 404 })
+    }
+    const missing = findMissingBoundParams(embed.paramBindingsJson as EmbedBindings, params)
+    if (missing.length) return embedBindingMissingResponse(missing)
+  }
   const requestedMode = parsedBody.data.mode
   const parameterDefs = (report.parametersJson as ParameterDef[] | undefined) ?? undefined
 
@@ -136,6 +147,8 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   try {
     estimatedRows = requestedMode === 'async' ? 0 : await estimateReportRows(queryEngine, executionInput)
   } catch (err) {
+    const userError = runErrorResponse(err)
+    if (userError) return userError
     if (!(err instanceof FieldAclDeniedError)) throw err
   }
   const asyncDecision =
@@ -172,8 +185,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
         dataset,
       },
     )
-    report.lastExecutedAt = new Date()
-    await em.flush()
+    await markArtifactExecuted(em, 'report', report.id, access)
     return NextResponse.json({
       mode: 'sync',
       executionId: report.id,
@@ -194,6 +206,8 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
         { status: 403 },
       )
     }
+    const userError = runErrorResponse(err)
+    if (userError) return userError
     throw err
   }
 }
@@ -212,7 +226,7 @@ export const openApi = {
         { status: 202, description: 'Dispatched to the async worker (over the in-memory cap, or mode=async); poll GET /api/reports/executions/:executionId' },
       ],
       errors: [
-        { status: 400, description: 'Invalid run body', schema: reportsErrorSchema },
+        { status: 400, description: 'Invalid run body, `parameter_required` / `parameter_invalid`, `unsupported_filter`, or `embed_binding_missing` (embedId given and a record-field-bound parameter is empty)', schema: reportsErrorSchema },
         { status: 401, description: 'Auth required', schema: reportsErrorSchema },
         { status: 403, description: 'Field-ACL or folder ACL denied', schema: reportsErrorSchema },
         { status: 404, description: 'Report or dataset not found', schema: reportsErrorSchema },

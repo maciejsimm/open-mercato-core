@@ -16,7 +16,7 @@ import {
   type DashboardUpdateInput,
 } from '../data/validators'
 import { canEditFolder, resolveArtifactPermission } from '../lib/folder-acl'
-import { loadAclContext, requireTenant } from './shared'
+import { assertTileReportsViewable, loadAclContext, requireTenant } from './shared'
 
 const dashboardIndexer: CrudIndexerConfig<ReportDashboard> = {
   entityType: 'reports:dashboard',
@@ -42,6 +42,7 @@ const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId
     if (!canEditFolder(folder, acl)) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
+    await assertTileReportsViewable(ctx, em, input.layout, { tenantId, organizationId })
     const dashboard = em.create(ReportDashboard, {
       organizationId,
       tenantId,
@@ -101,6 +102,9 @@ const updateDashboardCommand: CommandHandler<DashboardUpdateInput, { dashboardId
       ctx: acl,
     })
     if (perm !== 'edit') throw new CrudHttpError(403, { error: 'Forbidden' })
+    if (input.layout !== undefined) {
+      await assertTileReportsViewable(ctx, em, input.layout, { tenantId, organizationId }, dashboard.layoutJson)
+    }
 
     if (input.name !== undefined) dashboard.name = input.name
     if (input.description !== undefined) dashboard.description = input.description ?? null

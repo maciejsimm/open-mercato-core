@@ -1,6 +1,6 @@
 # Reports: PR #1 Fix-Forward
 
-> **Status:** Draft (2026-12-02). Spec 1 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`.
+> **Status:** Implemented 2026-12-03 except F-A14 (live-app verification and Playwright coverage), see [Implementation Status](#implementation-status-2026-12-03). Spec 1 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`.
 > **Applies to:** PR maciejsimm/open-mercato-core#1 (`feat/reports-analytics-functional-reqs`). Must land before that PR merges.
 
 ## TLDR
@@ -86,6 +86,9 @@ Every item below was verified in the code on 2026-12-02. Paths are relative to `
 | `POST/PUT /api/reports/schedules` | require `reports.export`; `runAs` field; external emails need `reports.admin` + `runAs: 'owner'` |
 | `GET /api/reports/schedules` | owner-scoped unless `reports.admin` |
 | run / preview / export | `400 parameter_required`, `400 embed_binding_missing`, `400 unsupported_filter` instead of 500 |
+| `POST /api/reports/reports/:id/run`, `POST /api/reports/dashboards/:id/run` | optional `embedId` in the body (as built) |
+| `GET /api/reports/executions/:id?include=rows` | additive `rows` when completed (as built, F-A9) |
+| run / preview / tile results | additive `meta.fkLabels` (`id → label`) (as built, F-A11) |
 
 ## Migration & Compatibility
 
@@ -103,6 +106,40 @@ Every item below was verified in the code on 2026-12-02. Paths are relative to `
 6. F-A8, F-A9, F-A10, F-A12 UX and error mapping.
 7. F-A11 FK labels.
 8. F-A13 hygiene, F-A14 live verification.
+
+## Implementation Status (2026-12-03)
+
+| Item | Status | Where |
+|---|---|---|
+| F-A1 | Done | `setup.ts` `seedDefaults` registers `reports-schedule-runner` (interval `OM_REPORTS_SCHEDULE_TICK_S`, default 60 s, min 30 s) and `reports-executions-prune` (daily cron `17 3 * * *`) per tenant via `schedulerService.register` with hashed stable uuids; `advanceStaleSchedules` moves overdue enabled schedules to their next future occurrence; runner and prune scope to the job's tenant (`lib/queues.ts` `readJobTenantId`) |
+| F-A2 | Done | `api/dashboards/[id]/run` re-checks `canRunReport` per tile (`error.code: 'forbidden'`); `commands/shared.ts` `assertTileReportsViewable` on dashboard create/update |
+| F-A3 | Done | `reports.export` required on report export, execution download, schedule POST/PUT (route metadata) and in the schedule commands; UI hides Export / New schedule without it |
+| F-A4 | Done | `lib/embed-spots.ts` `findMissingEmbedBindings` (client empty state, no run) and `findMissingBoundParams` (server); run bodies accept `embedId` → `400 embed_binding_missing` |
+| F-A5 | Done | `reports_schedules.run_as`; `lib/recipients.ts` `resolveScheduleRecipients`; `lib/schedule-delivery.ts` `planRecipientDelivery`; worker runs per recipient identity, skipped recipients in the delivery notification; `runAs: 'owner'` admin-only; "Send as owner" toggle (admins) in the schedule form |
+| F-A6 | Done | `GET /api/reports/schedules` owner-scoped + report-viewable filter; `reports.admin` sees all |
+| F-A7 | Done | `lib/execute.ts` `readPagesUntilCap` ignores a count-capped `total`, pages to a short page or the cap, `hitCap` probe sets `meta.truncated`; `widgets/TruncationNotice.tsx` banner in builder, dashboard tiles, embeds, home widget |
+| F-A8 | Done | OR groups rejected by `reportDefinitionSchema`; `lib/run-errors.ts` maps `ParameterError` → `400 parameter_required` / `parameter_invalid` and `UnsupportedFilterError` → `400 unsupported_filter` in run, preview, export and per dashboard tile; parameter bar on Run |
+| F-A9 | Done | `widgets/run-result.ts` polling (2/4/6/8/10 s) of `GET /api/reports/executions/:id?include=rows` in builder, embeds and home widget |
+| F-A10 | Done | Report page opens in run mode without folder edit + `reports.author`; preview only with `reports.author` (`widgets/useReportsFeatures.ts`) |
+| F-A11 | Done | `DatasetJoin.labelField` + fk `joinTo` declared on sales, catalog, customers, staff and wms datasets; `lib/fk-labels.ts` batched, scoped, ACL-checked lookup → `meta.fkLabels` from `executeReport`; UI formats with it; parent spec status corrected |
+| F-A12 | Done | flat_list `pageSize = min(100, cap, limit)`; pages past `limit` return no rows |
+| F-A13 | Done | `Migration20261203120000` (`run_as` + four `(tenant_id, organization_id)` indexes, snapshot updated); frozen encryption map in `Migration20261123120000`; `last_executed_at` via native update (`markArtifactExecuted`); `canManageShare` + principal validation + duplicate check in folder shares; base64 size counted in attachments; reports CSV with BOM and unprefixed numeric strings |
+| F-A14 | **Not done** | No database/app available in the implementing environment; TC-REPORTS-001..003 not re-run and no new Playwright specs. Unit coverage for F-A2..F-A5 logic is in `__tests__/fix-forward.test.ts`, `schedule-execute.test.ts`, `fk-labels.test.ts`, `execute.test.ts`, `run-result.test.ts`, `embed-card-run.test.tsx` |
+
+### As-built notes (deviations and choices)
+
+- **F-A1 scope:** registrations are per tenant (`scopeType: 'tenant'`), like `push_notifications`, so the runner/prune filter by the scheduler-injected tenant. "First registration" catch-up prevention runs on every `seedDefaults` (idempotent: only overdue schedules move).
+- **F-A2 update:** on dashboard update only tiles added by that save are checked, so a co-editor is not blocked by tiles someone else placed; existing tiles stay ACL-checked at run time.
+- **F-A5 runAs owner:** `runAs: 'owner'` itself (not only with external emails) requires `reports.admin`, otherwise it would reintroduce the owner-view leak for internal recipients.
+- **F-A5 email recipients:** an `email` recipient that belongs to a user of the organization (matched by `email_hash`) is treated as that user and delivered with their own ACL; only addresses without a user count as external. Without this, the existing email-only schedule form would block every non-admin.
+- **F-A5 legacy schedules:** a recipient-mode schedule of a non-admin owner that still lists external addresses is disabled on its next run (not at deploy) with a `schedule_failed` notification, reason `external_recipients_not_allowed` (translated). For admin owners in recipient mode, external addresses are skipped and listed. The owner must still be able to run the report, otherwise the run fails closed as before.
+- **F-A5 grouping:** new optional `Dataset.rowScope` (`'organization' | 'user'`, default `'user'`). No dataset declares `'organization'` yet, so every recipient runs alone until datasets opt in (conservative: row-level RBAC subscribers may differ per user).
+- **F-A6:** non-admin listing scans up to 500 owned schedules and pages in memory (owner-scoped sets are small).
+- **F-A8:** invalid (not missing) parameters return `400 parameter_invalid`.
+- **F-A9:** results come from `GET /api/reports/executions/:id?include=rows` (additive field `rows`); stored results carry no `meta`, so headers come from the definition / row keys. `ProgressJob` migration stays in spec 3.
+- **F-A11:** labels are a flat `id → label` map (UUIDs are unique). Lookups go through `QueryEngine.query` on the target dataset entity with the viewer's features and user id; targets the viewer cannot see, or a field-ACL-protected label field, keep the raw id. Lookups cover the returned values only (max 1 000 per target). **Exports keep raw ids** (machine-readable); labels in exports are left to spec 4. Spec example `customers.people` maps to the existing `customers.entities` dataset.
+- **F-A13 CSV:** implemented as a reports-local serializer (`serializeReportCsv`) so platform CRUD exports keep their behaviour.
+- **F-A13 shares:** edit-share holders may remove only shares not granted by the folder owner; adding a share for a principal that already has one returns `409 share_exists`.
 
 ## Risks & Impact Review
 
@@ -122,3 +159,6 @@ Every item below was verified in the code on 2026-12-02. Paths are relative to `
 
 ### 2026-12-02
 - Draft created from the PR #1 review.
+
+### 2026-12-03
+- Implemented F-A1..F-A13 on PR #1 (see Implementation Status and As-built notes). F-A14 (live run of TC-REPORTS-001..003, Playwright for F-A2..F-A5) remains open.

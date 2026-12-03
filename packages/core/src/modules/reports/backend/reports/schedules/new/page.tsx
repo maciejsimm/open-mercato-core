@@ -14,6 +14,7 @@ import { SCHEDULE_FORMATS } from '../../../../data/validators'
 import { CadencePicker, DEFAULT_CADENCE } from '../components/CadencePicker'
 import { FormatsMultiSelect } from '../components/FormatsMultiSelect'
 import { isScheduleFormat, listTimeZones } from '../components/cadence-text'
+import { useReportsFeatures } from '../../../../widgets/useReportsFeatures'
 
 const scheduleNewSchema = z.object({
   reportId: z.string().uuid({ message: 'reports.schedules.new.validation.report' }),
@@ -23,6 +24,7 @@ const scheduleNewSchema = z.object({
   recipientsEmails: z.string().trim().max(2000),
   formats: z.array(z.enum(SCHEDULE_FORMATS)).min(1, { message: 'reports.schedules.new.error.noFormats' }),
   enabled: z.boolean().optional(),
+  runAsOwner: z.boolean().optional(),
 })
 type ScheduleNewValues = z.infer<typeof scheduleNewSchema>
 
@@ -66,6 +68,7 @@ export default function SchedulesNewPage() {
     return items.map((r) => ({ value: r.id, label: r.name }))
   }, [])
 
+  const { isAdmin } = useReportsFeatures()
   const defaultTimezone = React.useMemo(() => detectDefaultTimezone(), [])
   const timeZones = React.useMemo(() => listTimeZones(defaultTimezone), [defaultTimezone])
 
@@ -136,7 +139,18 @@ export default function SchedulesNewPage() {
         />
       ),
     },
-  ], [loadReportOptions, t, timeZones])
+    ...(isAdmin
+      ? [{
+          id: 'runAsOwner',
+          label: t('reports.schedules.new.fields.runAsOwner', 'Send as owner'),
+          type: 'checkbox',
+          description: t(
+            'reports.schedules.new.fields.runAsOwnerHint',
+            'Run once with your access and send the same result to every recipient. Required for external email addresses. Otherwise each recipient gets the report with their own access.',
+          ),
+        } satisfies CrudField]
+      : []),
+  ], [isAdmin, loadReportOptions, t, timeZones])
 
   const handleSubmit = React.useCallback(async (values: ScheduleNewValues) => {
     try {
@@ -156,6 +170,7 @@ export default function SchedulesNewPage() {
         recipients,
         formats,
         enabled: values.enabled ?? true,
+        runAs: isAdmin && values.runAsOwner ? 'owner' : 'recipient',
       }
       const response = await readApiResultOrThrow<{ id: string }>(
         '/api/reports/schedules',
@@ -174,7 +189,7 @@ export default function SchedulesNewPage() {
       if (err && typeof err === 'object' && 'message' in err) throw err
       throw createCrudFormError(t('reports.schedules.new.error.create', 'Failed to create schedule.'))
     }
-  }, [router, t])
+  }, [isAdmin, router, t])
 
   return (
     <Page>
@@ -189,6 +204,7 @@ export default function SchedulesNewPage() {
             timezone: defaultTimezone,
             formats: ['csv'],
             enabled: true,
+            runAsOwner: false,
           } as Partial<ScheduleNewValues>}
           submitLabel={t('reports.schedules.new.actions.create', 'Create schedule')}
           cancelHref="/backend/reports/schedules"

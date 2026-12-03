@@ -13,6 +13,11 @@ export const datasets = [
     labelKey: 'staff.reports.datasets.time_entries.label',
     descriptionKey: 'staff.reports.datasets.time_entries.description',
     entityType: 'staff:staff_time_entry',
+    joins: [
+      { id: 'customer', dataset: 'customers.entities', on: { local: 'customer_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+      { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+    ],
     requiredFeatures: ['staff.timesheets.view'],
     fields: [
       { key: 'id', labelKey: 'staff.reports.fields.time_entry.id', kind: 'id' },
@@ -39,9 +44,9 @@ export const datasets = [
       { key: 'source', labelKey: 'staff.reports.fields.time_entry.source', kind: 'enum' },
       { key: 'time_project_id', labelKey: 'staff.reports.fields.time_entry.time_project_id', kind: 'fk' },
       { key: 'task_id', labelKey: 'staff.reports.fields.time_entry.task_id', kind: 'fk' },
-      { key: 'customer_id', labelKey: 'staff.reports.fields.time_entry.customer_id', kind: 'fk' },
-      { key: 'deal_id', labelKey: 'staff.reports.fields.time_entry.deal_id', kind: 'fk' },
-      { key: 'order_id', labelKey: 'staff.reports.fields.time_entry.order_id', kind: 'fk' },
+      { key: 'customer_id', labelKey: 'staff.reports.fields.time_entry.customer_id', kind: 'fk', joinTo: 'customer' },
+      { key: 'deal_id', labelKey: 'staff.reports.fields.time_entry.deal_id', kind: 'fk', joinTo: 'deal' },
+      { key: 'order_id', labelKey: 'staff.reports.fields.time_entry.order_id', kind: 'fk', joinTo: 'order' },
       {
         key: 'rate_override_amount',
         labelKey: 'staff.reports.fields.time_entry.rate_override_amount',

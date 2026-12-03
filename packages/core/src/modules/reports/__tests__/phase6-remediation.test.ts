@@ -273,7 +273,7 @@ describe('Q10 / 3.6b — XLSX export', () => {
       },
     }
     const csv = serializeReportResult(definition, result, 'csv')
-    expect(String(csv.body).split('\n')[0]).toBe('Id,Total,Total Currency')
+    expect(String(csv.body).replace(/^\uFEFF/, '').split('\n')[0]).toBe('Id,Total,Total Currency')
     expect(String(csv.body)).toContain('o_1,10,EUR')
     const xlsx = serializeReportResult(definition, result, 'xlsx')
     expect(xlsx.fileExtension).toBe('xlsx')

@@ -246,6 +246,42 @@ export function resolveEmbedParams(bindings: EmbedBindings | undefined, data: un
   return out
 }
 
+function isEmptyBindingValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  if (typeof value === 'string') return value.trim().length === 0
+  if (Array.isArray(value)) return value.length === 0
+  return false
+}
+
+/**
+ * Parameter keys whose `record-field` binding resolves to an empty value on
+ * the host record. An embed with any missing binding must not run: the
+ * dropped parameter would otherwise widen the query to the whole tenant.
+ */
+export function findMissingEmbedBindings(bindings: EmbedBindings | undefined, data: unknown): string[] {
+  if (!bindings) return []
+  const missing: string[] = []
+  for (const [paramKey, binding] of Object.entries(bindings)) {
+    if (binding.source !== 'record-field') continue
+    if (isEmptyBindingValue(readHostRecordField(data, binding.recordField))) missing.push(paramKey)
+  }
+  return missing
+}
+
+/** Server-side counterpart: record-field-bound keys absent or empty in the run params. */
+export function findMissingBoundParams(
+  bindings: EmbedBindings | undefined,
+  params: Record<string, unknown> | undefined,
+): string[] {
+  if (!bindings) return []
+  const missing: string[] = []
+  for (const [paramKey, binding] of Object.entries(bindings)) {
+    if (binding.source !== 'record-field') continue
+    if (isEmptyBindingValue(params?.[paramKey])) missing.push(paramKey)
+  }
+  return missing
+}
+
 export type EmbedConfigIssueCode =
   | 'unknown_spot'
   | 'entity_mismatch'

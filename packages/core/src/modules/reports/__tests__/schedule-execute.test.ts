@@ -5,7 +5,7 @@ const loadDatasetMock = jest.fn()
 const executeReportMock = jest.fn()
 const sendEmailMock = jest.fn()
 const notifyMock = jest.fn()
-const resolveRecipientEmailsMock = jest.fn()
+const resolveScheduleRecipientsMock = jest.fn()
 
 jest.mock('../lib/access', () => ({ resolveAccessForUser: (...a: unknown[]) => resolveAccessForUserMock(...a) }))
 jest.mock('../lib/report-access', () => ({
@@ -16,7 +16,7 @@ jest.mock('../lib/datasets-registry', () => ({ loadDataset: (...a: unknown[]) =>
 jest.mock('../lib/execute', () => ({ executeReport: (...a: unknown[]) => executeReportMock(...a) }))
 jest.mock('@open-mercato/shared/lib/email/send', () => ({ sendEmail: (...a: unknown[]) => sendEmailMock(...a) }))
 jest.mock('../lib/notify', () => ({ notifyReportsUser: (...a: unknown[]) => notifyMock(...a) }))
-jest.mock('../lib/recipients', () => ({ resolveRecipientEmails: (...a: unknown[]) => resolveRecipientEmailsMock(...a) }))
+jest.mock('../lib/recipients', () => ({ resolveScheduleRecipients: (...a: unknown[]) => resolveScheduleRecipientsMock(...a) }))
 jest.mock('../events', () => ({ emitReportsEvent: jest.fn().mockResolvedValue(undefined) }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ loadDictionary: jest.fn().mockResolvedValue({}) }))
 jest.mock('../emails/ScheduledReportEmail', () => ({ ScheduledReportEmail: () => null }))
@@ -70,37 +70,91 @@ function schedule(overrides: Partial<ScheduleRow> = {}): ScheduleRow {
 
 const job = { payload: { scheduleId: 'sch_1', tenantId: 't1', organizationId: 'o1' } }
 
-describe('F3 — schedules run as the owner with live ACL', () => {
+type AccessRow = { userId: string; tenantId: string; organizationId: string; userFeatures: Set<string>; roleIds: Set<string> }
+
+function accessFor(userId: string, features: string[]): AccessRow {
+  return { userId, tenantId: 't1', organizationId: 'o1', userFeatures: new Set(features), roleIds: new Set() }
+}
+
+const RESULT = { mode: 'sync', rows: [{ id: 'o1' }], total: 1, meta: { duration_ms: 1, truncated: false, cap: 100, fields: ['id'], columns: [{ key: 'id', kind: 'id' }] } }
+
+describe('F-A5 — schedules run per recipient with live ACL', () => {
+  let accessByUser: Record<string, AccessRow>
   beforeEach(() => {
     jest.clearAllMocks()
     loadScopedReportMock.mockResolvedValue({ id: 'rep_1', name: 'Revenue', ownerUserId: 'author', datasetId: 'sales.orders', definitionJson: { type: 'flat_list', fields: ['id'], filters: [], sort: [] } })
-    resolveAccessForUserMock.mockResolvedValue({ userId: 'owner_1', tenantId: 't1', organizationId: 'o1', userFeatures: new Set(['reports.view', 'sales.view']), roleIds: new Set() })
+    accessByUser = {
+      owner_1: accessFor('owner_1', ['reports.view', 'sales.view']),
+      author: accessFor('author', ['reports.view', 'sales.view']),
+      u2: accessFor('u2', ['reports.view', 'sales.view']),
+      u3: accessFor('u3', ['sales.view']),
+    }
+    resolveAccessForUserMock.mockImplementation(async (_ctx: unknown, _em: unknown, userId: string) => accessByUser[userId])
     loadDatasetMock.mockResolvedValue({ id: 'sales.orders' })
-    executeReportMock.mockResolvedValue({ mode: 'sync', rows: [{ id: 'o1' }], total: 1, meta: { duration_ms: 1, truncated: false, cap: 100, fields: ['id'], columns: [{ key: 'id', kind: 'id' }] } })
-    resolveRecipientEmailsMock.mockResolvedValue({ emails: ['a@example.com'], droppedExternal: 0 })
+    executeReportMock.mockResolvedValue(RESULT)
+    resolveScheduleRecipientsMock.mockResolvedValue({ users: [{ userId: 'u2', email: 'u2@example.com' }], externalEmails: [] })
     sendEmailMock.mockResolvedValue(undefined)
     canRunReportMock.mockResolvedValue(true)
   })
 
-  test('executes with the owner features (never a wildcard) and emails base64 attachments', async () => {
+  test('executes with the recipient features (never the owner) and emails base64 attachments', async () => {
     const row = schedule()
     const { ctx, created } = makeContext(row)
     await handle(job, ctx)
-    expect(resolveAccessForUserMock).toHaveBeenCalledWith(ctx, expect.anything(), 'owner_1', { tenantId: 't1', organizationId: 'o1' })
     const execInput = executeReportMock.mock.calls[0][1]
+    expect(execInput.userId).toBe('u2')
     expect(Array.from(execInput.userFeatures)).toEqual(['reports.view', 'sales.view'])
-    expect(execInput.userId).toBe('owner_1')
     expect(execInput.readAllPages).toBe(true)
     expect(sendEmailMock).toHaveBeenCalledTimes(1)
+    expect(sendEmailMock.mock.calls[0][0].to).toBe('u2@example.com')
     const attachments = sendEmailMock.mock.calls[0][0].attachments as Array<{ filename: string; content: string }>
     expect(attachments.map((a) => a.filename)).toEqual(['Revenue.csv', 'Revenue.xlsx'])
     expect(Buffer.from(attachments[0].content, 'base64').toString('utf8')).toContain('o1')
-    expect(resolveRecipientEmailsMock.mock.calls[0][3]).toEqual({ allowExternal: false })
     expect(created[0]).toMatchObject({ status: 'completed', requestedByUserId: 'owner_1' })
     expect(row.failureCount).toBe(0)
   })
 
-  test('legacy schedules without an owner run as the report owner', async () => {
+  test('each recipient runs separately on a per-user dataset', async () => {
+    resolveScheduleRecipientsMock.mockResolvedValue({
+      users: [{ userId: 'u2', email: 'u2@example.com' }, { userId: 'author', email: 'a@example.com' }],
+      externalEmails: [],
+    })
+    const { ctx } = makeContext(schedule())
+    await handle(job, ctx)
+    expect(executeReportMock.mock.calls.map((call) => call[1].userId)).toEqual(['u2', 'author'])
+    expect(sendEmailMock.mock.calls.map((call) => call[0].to)).toEqual(['u2@example.com', 'a@example.com'])
+  })
+
+  test('organization-scoped datasets share one run per feature set', async () => {
+    loadDatasetMock.mockResolvedValue({ id: 'sales.orders', rowScope: 'organization' })
+    resolveScheduleRecipientsMock.mockResolvedValue({
+      users: [{ userId: 'u2', email: 'u2@example.com' }, { userId: 'author', email: 'a@example.com' }],
+      externalEmails: [],
+    })
+    const { ctx } = makeContext(schedule())
+    await handle(job, ctx)
+    expect(executeReportMock).toHaveBeenCalledTimes(1)
+    expect(sendEmailMock).toHaveBeenCalledTimes(2)
+  })
+
+  test('recipients without access are skipped and listed in the owner notification', async () => {
+    resolveScheduleRecipientsMock.mockResolvedValue({
+      users: [{ userId: 'u2', email: 'u2@example.com' }, { userId: 'u3', email: 'u3@example.com' }],
+      externalEmails: [],
+    })
+    const { ctx } = makeContext(schedule())
+    await handle(job, ctx)
+    expect(executeReportMock).toHaveBeenCalledTimes(1)
+    expect(sendEmailMock.mock.calls.map((call) => call[0].to)).toEqual(['u2@example.com'])
+    expect(notifyMock).toHaveBeenCalledWith(
+      ctx,
+      'reports.schedule_delivered',
+      expect.objectContaining({ bodyVariables: expect.objectContaining({ skipped: '1', skippedRecipients: 'u3@example.com' }) }),
+      { tenantId: 't1', organizationId: 'o1' },
+    )
+  })
+
+  test('legacy schedules without an owner check the report owner', async () => {
     const { ctx } = makeContext(schedule({ ownerUserId: null }))
     await handle(job, ctx)
     expect(resolveAccessForUserMock.mock.calls[0][2]).toBe('author')
@@ -128,12 +182,38 @@ describe('F3 — schedules run as the owner with live ACL', () => {
     expect(notifyMock).toHaveBeenCalledWith(ctx, 'reports.schedule_failed', expect.objectContaining({ recipientUserId: 'owner_1' }), { tenantId: 't1', organizationId: 'o1' })
   })
 
-  test('external recipients are allowed only for reports.admin owners', async () => {
-    canRunReportMock.mockResolvedValue(true)
-    resolveAccessForUserMock.mockResolvedValue({ userId: 'owner_1', tenantId: 't1', organizationId: 'o1', userFeatures: new Set(['reports.*']), roleIds: new Set() })
-    const { ctx } = makeContext(schedule())
+  test('external recipients on a non-admin recipient-mode schedule disable it at once', async () => {
+    resolveScheduleRecipientsMock.mockResolvedValue({ users: [], externalEmails: ['x@ext.com'] })
+    const row = schedule()
+    const { ctx, created } = makeContext(row)
     await handle(job, ctx)
-    expect(resolveRecipientEmailsMock.mock.calls[0][3]).toEqual({ allowExternal: true })
+    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(row.enabled).toBe(false)
+    expect(created[0]).toMatchObject({ status: 'failed', errorText: 'external_recipients_not_allowed' })
+    expect(notifyMock).toHaveBeenCalledWith(
+      ctx,
+      'reports.schedule_failed',
+      expect.objectContaining({ bodyVariables: expect.objectContaining({ reason: 'external_recipients_not_allowed' }) }),
+      { tenantId: 't1', organizationId: 'o1' },
+    )
+  })
+
+  test('run as owner (admin) runs once as the owner and includes external addresses', async () => {
+    accessByUser.owner_1 = accessFor('owner_1', ['reports.*'])
+    resolveScheduleRecipientsMock.mockResolvedValue({ users: [{ userId: 'u3', email: 'u3@example.com' }], externalEmails: ['x@ext.com'] })
+    const { ctx } = makeContext(schedule({ runAs: 'owner' }))
+    await handle(job, ctx)
+    expect(executeReportMock).toHaveBeenCalledTimes(1)
+    expect(executeReportMock.mock.calls[0][1].userId).toBe('owner_1')
+    expect(sendEmailMock.mock.calls.map((call) => call[0].to)).toEqual(['u3@example.com', 'x@ext.com'])
+  })
+
+  test('run as owner without reports.admin fails closed', async () => {
+    const row = schedule({ runAs: 'owner' })
+    const { ctx, created } = makeContext(row)
+    await handle(job, ctx)
+    expect(executeReportMock).not.toHaveBeenCalled()
+    expect(created[0]).toMatchObject({ status: 'failed', errorText: 'run_as_owner_requires_admin' })
   })
 
   test('a run whose claim is lost (concurrent worker) does nothing', async () => {

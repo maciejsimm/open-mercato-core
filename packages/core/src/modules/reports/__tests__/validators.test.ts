@@ -73,7 +73,7 @@ describe('reportDefinitionSchema (flat_list)', () => {
             { kind: 'literal', field: 'status', op: 'eq', value: 'paid' },
             {
               kind: 'group',
-              op: 'or',
+              op: 'and',
               children: [
                 { kind: 'parameter', field: 'priority', op: 'eq', parameter: 'pri' },
                 { kind: 'date_range', field: 'created_at', token: 'last_30_days' },
@@ -84,6 +84,31 @@ describe('reportDefinitionSchema (flat_list)', () => {
       ],
     })
     expect(parsed.success).toBe(true)
+  })
+
+  test('rejects OR filter groups until OR logic ships (F-A8)', () => {
+    const parsed = reportDefinitionSchema.safeParse({
+      type: 'flat_list',
+      fields: ['id'],
+      filters: [
+        {
+          kind: 'group',
+          op: 'and',
+          children: [
+            { kind: 'literal', field: 'status', op: 'eq', value: 'paid' },
+            {
+              kind: 'group',
+              op: 'or',
+              children: [
+                { kind: 'parameter', field: 'priority', op: 'eq', parameter: 'pri' },
+                { kind: 'date_range', field: 'created_at', token: 'last_30_days' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    expect(parsed.success).toBe(false)
   })
 
   test('rejects unknown filter op', () => {

@@ -3,6 +3,7 @@ import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { ReportColumnDescriptor } from '@open-mercato/shared/modules/reports/dsl'
 import {
   defaultExportFilename,
+  formatCsvCell,
   normalizeExportFormat,
   serializeExport,
   type CrudExportColumn,
@@ -191,7 +192,30 @@ export function serializeReportResult(
     })
     return { body, contentType: XLSX_CONTENT_TYPE, fileExtension: 'xlsx' }
   }
+  if (format === 'csv') return serializeReportCsv(columns, rows)
   return serializeExport({ columns, rows }, format)
+}
+
+const NUMERIC_STRING = /^[-+]?(\d+([.,]\d+)?|[.,]\d+)([eE][-+]?\d+)?$/
+const CSV_BOM = '\uFEFF'
+
+/**
+ * One CSV cell. Numeric strings such as `-12.50` (decimals arrive as
+ * strings) stay unprefixed so spreadsheets read them as numbers; every
+ * other string keeps the platform formula-injection guard.
+ */
+export function formatReportCsvCell(value: unknown): string {
+  if (typeof value === 'string' && NUMERIC_STRING.test(value.trim())) {
+    return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+  }
+  return formatCsvCell(value)
+}
+
+/** Reports CSV: UTF-8 BOM (Excel opens non-ASCII correctly) + numeric-aware cells. */
+export function serializeReportCsv(columns: CrudExportColumn[], rows: Record<string, unknown>[]): ReportSerializedExport {
+  const lines = [columns.map((column) => formatCsvCell(column.header)).join(',')]
+  for (const row of rows) lines.push(columns.map((column) => formatReportCsvCell(row[column.field])).join(','))
+  return { body: CSV_BOM + lines.join('\n'), contentType: 'text/csv; charset=utf-8', fileExtension: 'csv' }
 }
 
 /**

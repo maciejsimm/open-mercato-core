@@ -13,6 +13,7 @@ import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-merca
 import { bindFiltersToParameters, resolveParameters } from './parameters'
 import { validateDefinitionAgainstAcl } from './field-redact'
 import { translateFlatList } from './query-translator'
+import { resolveFkLabels } from './fk-labels'
 import {
   aggregateGroupBy,
   aggregatePivot,
@@ -65,6 +66,8 @@ export type ExecutionInput = {
    * result set, not the first screen.
    */
   readAllPages?: boolean
+  /** Resolve `meta.fkLabels` after execution (default true). */
+  resolveFkLabels?: boolean
 }
 
 export type ExecutionResult = {
@@ -83,6 +86,8 @@ export type ExecutionResult = {
     mixedCurrencyColumns?: string[]
     /** Raw rows read before aggregation (aggregated reports only). */
     scannedRows?: number
+    /** Display labels for fk values in `rows` (`id → label`), resolved with the running user's ACL. */
+    fkLabels?: Record<string, string>
   }
 }
 
@@ -140,14 +145,16 @@ export async function executeFlatList(
       return bindFiltersToParameters(input.definition.filters, resolved, now)
     })
 
-    // Step 3: query translation.
+    // Step 3: query translation. `definition.limit` bounds both the page
+    // size and the number of rows a paged run can reach.
     const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
+    const limit = typeof flatDefinition.limit === 'number' && flatDefinition.limit > 0 ? flatDefinition.limit : undefined
     const opts = await profiler.measure('translate', () =>
       translateFlatList(input.definition, input.dataset, {
         tenantId: input.tenantId,
         organizationId: input.organizationId,
         filters: boundFilters,
-        pageSize: Math.min(cap, 100),
+        pageSize: Math.min(cap, 100, limit ?? 100),
         page: Math.max(1, input.page ?? 1),
         rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
       }),
@@ -157,28 +164,37 @@ export async function executeFlatList(
     const started = Date.now()
     let rows: Record<string, unknown>[]
     let total: number
+    let readAllTruncated = false
     if (input.readAllPages) {
       const read = await profiler.measure('query.execute', () =>
         readPagesUntilCap(
           queryEngine,
           input.dataset.entityType,
           opts,
-          typeof flatDefinition.limit === 'number' ? Math.min(cap, flatDefinition.limit) : cap,
+          limit !== undefined ? Math.min(cap, limit) : cap,
         ),
       )
       rows = read.rows
       total = read.total ?? rows.length
+      readAllTruncated = read.hitCap && rows.length < (limit ?? Number.POSITIVE_INFINITY)
     } else {
-      const result = await profiler.measure('query.execute', () =>
-        queryEngine.query(input.dataset.entityType, opts),
-      )
-      rows = result.items as Record<string, unknown>[]
-      total = typeof result.total === 'number' ? result.total : rows.length
+      const page = Math.max(1, input.page ?? 1)
+      const offset = (page - 1) * (opts.page?.pageSize ?? 100)
+      if (limit !== undefined && offset >= limit) {
+        rows = []
+        total = limit
+      } else {
+        const result = await profiler.measure('query.execute', () =>
+          queryEngine.query(input.dataset.entityType, opts),
+        )
+        rows = result.items as Record<string, unknown>[]
+        if (limit !== undefined && offset + rows.length > limit) rows = rows.slice(0, Math.max(0, limit - offset))
+        const reported = typeof result.total === 'number' ? result.total : rows.length
+        total = limit !== undefined ? Math.min(reported, limit) : reported
+      }
     }
     const duration_ms = Date.now() - started
-    const truncated = input.readAllPages
-      ? total > rows.length && (typeof flatDefinition.limit !== 'number' || rows.length < flatDefinition.limit)
-      : total > cap
+    const truncated = input.readAllPages ? readAllTruncated : total > cap
 
     profiler.end({ rows: rows.length, total, truncated, cap })
     return {
@@ -249,30 +265,54 @@ export async function estimateReportRows(queryEngine: QueryEngine, input: Execut
 
 /**
  * Read every page (`pageSize ≤ 100`, the platform cap) until `cap` rows are
- * collected or the result set is exhausted. Returns the rows plus the
- * engine-reported total so the caller can flag truncation.
+ * collected or a short page proves the result set is exhausted.
+ *
+ * `total` is trusted only when the engine reports it exactly: under
+ * `meta.listCountCapWarning` (`OM_LIST_COUNT_CAP`) it is a floor, so paging
+ * ignores it and `total` is returned as `null`. `hitCap` is true when more
+ * rows exist beyond `cap` (verified with a one-row probe when the total is
+ * unknown), so callers can flag the result as truncated.
  */
-async function readPagesUntilCap(
+export async function readPagesUntilCap(
   queryEngine: QueryEngine,
   entityType: Dataset['entityType'],
   baseOpts: QueryOptions,
   cap: number,
-): Promise<{ rows: Row[]; total: number | null }> {
+): Promise<{ rows: Row[]; total: number | null; hitCap: boolean }> {
   const pageSize = Math.min(100, Math.max(1, cap))
   const rows: Row[] = []
   let total: number | null = null
+  let totalIsFloor = false
+  let exhausted = false
   for (let page = 1; rows.length < cap; page += 1) {
     const result = await queryEngine.query(entityType, { ...baseOpts, page: { page, pageSize } })
     const items = result.items as Row[]
+    if (result.meta?.listCountCapWarning) totalIsFloor = true
     if (typeof result.total === 'number') total = result.total
     for (const item of items) {
       if (rows.length >= cap) break
       rows.push(item)
     }
-    if (items.length < pageSize) break
-    if (total !== null && page * pageSize >= total) break
+    if (items.length < pageSize) {
+      exhausted = true
+      break
+    }
+    if (!totalIsFloor && total !== null && page * pageSize >= total) {
+      exhausted = true
+      break
+    }
   }
-  return { rows, total }
+  const exactTotal = totalIsFloor ? null : total
+  let hitCap = false
+  if (!exhausted && rows.length >= cap) {
+    if (exactTotal !== null) {
+      hitCap = exactTotal > rows.length
+    } else {
+      const probe = await queryEngine.query(entityType, { ...baseOpts, page: { page: cap + 1, pageSize: 1 } })
+      hitCap = probe.items.length > 0
+    }
+  }
+  return { rows, total: exactTotal, hitCap }
 }
 
 // ============================================================================
@@ -516,6 +556,24 @@ export async function executeReport(
   queryEngine: QueryEngine,
   input: ExecutionInput,
 ): Promise<ExecutionResult> {
+  const out = await executeReportRows(queryEngine, input)
+  if (input.resolveFkLabels === false) return out
+  const fkLabels = await resolveFkLabels(queryEngine, {
+    dataset: input.dataset,
+    columns: out.meta.columns,
+    rows: out.rows,
+    userFeatures: input.userFeatures,
+    userId: input.userId,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+  })
+  return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
+}
+
+async function executeReportRows(
+  queryEngine: QueryEngine,
+  input: ExecutionInput,
+): Promise<ExecutionResult> {
   if (input.definition.type === 'flat_list') {
     const out = await executeFlatList(queryEngine, input)
     return { ...out, meta: { ...out.meta, fields: input.definition.fields } }
@@ -550,7 +608,7 @@ export async function executeReport(
       readPagesUntilCap(queryEngine, input.dataset.entityType, queryOpts, cap),
     )
     const rawRows = read.rows
-    const truncated = read.total !== null ? read.total > rawRows.length : rawRows.length >= cap
+    const truncated = read.hitCap
 
     let rows: Row[] = []
     let outFields: string[] = []

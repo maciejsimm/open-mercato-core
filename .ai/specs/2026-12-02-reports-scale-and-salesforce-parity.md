@@ -84,3 +84,6 @@ The budgets are targets until the first benchmark run (spec 2, Phase 3) confirms
 ### 2026-12-02
 - Draft created from the review of PR #1 with a 1M-record scale analysis.
 - Decisions D1-D8 recorded; content split into eight phase specs.
+
+### 2026-12-03
+- Spec 1 (`2026-12-02-reports-pr1-fix-forward.md`) implemented on PR #1 except F-A14 live verification.

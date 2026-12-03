@@ -5,11 +5,16 @@ import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ReportColumnDescriptor, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import { findColumn, formatReportValue } from '../../../lib/format'
 import { ReportChart } from '../../ReportChart'
+import { TruncationNotice } from '../../TruncationNotice'
+import { readFkLabels } from '../../run-result'
 
 export type ReportRunMeta = {
   fields?: string[]
   columns?: ReportColumnDescriptor[]
   mixedCurrencyColumns?: string[]
+  fkLabels?: Record<string, string>
+  truncated?: boolean
+  cap?: number
 }
 
 export function readRunMeta(raw: unknown): ReportRunMeta {
@@ -21,6 +26,9 @@ export function readRunMeta(raw: unknown): ReportRunMeta {
     mixedCurrencyColumns: Array.isArray(obj.mixedCurrencyColumns)
       ? obj.mixedCurrencyColumns.filter((f): f is string => typeof f === 'string')
       : undefined,
+    fkLabels: readFkLabels(obj),
+    truncated: obj.truncated === true ? true : undefined,
+    cap: typeof obj.cap === 'number' ? obj.cap : undefined,
   }
 }
 
@@ -44,7 +52,16 @@ function resolveColumnKeys(rows: Record<string, unknown>[], meta: ReportRunMeta 
  * Read-only rendering of a report run (`rows` + `meta.columns`). Every value
  * goes through `formatReportValue` with the viewer's locale.
  */
-export function ReportResultView({ rows, meta, definition, preferTable, maxRows = 25 }: ReportResultViewProps) {
+export function ReportResultView(props: ReportResultViewProps) {
+  return (
+    <>
+      <TruncationNotice meta={props.meta} className="mb-2" />
+      <ReportResultBody {...props} />
+    </>
+  )
+}
+
+function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25 }: ReportResultViewProps) {
   const t = useT()
   const locale = useOptionalLocale() ?? 'en'
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, [])
@@ -59,8 +76,9 @@ export function ReportResultView({ rows, meta, definition, preferTable, maxRows 
         translate: (labelKey, fallback) => t(labelKey, fallback),
         row,
         override: columnFormats?.[key],
+        fkLabels: meta?.fkLabels,
       }),
-    [columnFormats, locale, meta?.columns, t, timeZone],
+    [columnFormats, locale, meta?.columns, meta?.fkLabels, t, timeZone],
   )
 
   const label = React.useCallback(
@@ -76,7 +94,7 @@ export function ReportResultView({ rows, meta, definition, preferTable, maxRows 
   }
 
   if (!preferTable && definition?.type === 'chart' && definition.chart) {
-    return <ReportChart spec={definition.chart} rows={rows} columns={meta?.columns} columnFormats={columnFormats} />
+    return <ReportChart spec={definition.chart} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} />
   }
 
   const keys = resolveColumnKeys(rows, meta)

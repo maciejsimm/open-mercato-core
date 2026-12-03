@@ -6,6 +6,7 @@ import { reportPreviewSchema } from '../../data/validators'
 import { loadDataset } from '../../lib/datasets-registry'
 import { executeReport } from '../../lib/execute'
 import { FieldAclDeniedError } from '../../lib/field-redact'
+import { runErrorResponse } from '../../lib/run-errors'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 export const metadata = {
@@ -109,6 +110,8 @@ export async function POST(req: Request) {
         { status: 403 },
       )
     }
+    const userError = runErrorResponse(err)
+    if (userError) return userError
     throw err
   }
 }

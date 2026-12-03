@@ -11,6 +11,7 @@ import {
   EMBED_HOST_SPOTS,
   getEmbedHostSpot,
   getEmbedHostSpotForEntity,
+  findMissingEmbedBindings,
   readHostRecordField,
   resolveEmbedParams,
   withHostRecordId,
@@ -18,6 +19,7 @@ import {
   type EmbedBindings,
 } from '../../../lib/embed-spots'
 import { ReportResultView, readRunMeta } from './ReportResultView'
+import { executionStatusUrl, pollExecution, readRunError, runErrorMessage, type ExecutionStatusBody } from '../../run-result'
 
 /**
  * `record-embed-host` widget — Step 3.11 / F17.
@@ -47,6 +49,7 @@ type EmbedRow = {
 
 type ReportRunResponse = {
   mode?: string
+  executionId?: string
   rows?: Array<Record<string, unknown>>
   total?: number
   meta?: unknown
@@ -188,6 +191,7 @@ export default function RecordEmbedHostWidget({ spotId, context, data }: RecordE
       {embeds.map((embed) => (
         <EmbedCard
           key={embed.id}
+          embedId={embed.id}
           artifactType={embed.artifactType}
           artifactId={embed.artifactId}
           paramBindings={embed.paramBindings}
@@ -200,6 +204,8 @@ export default function RecordEmbedHostWidget({ spotId, context, data }: RecordE
 }
 
 export type EmbedCardProps = {
+  /** Saved embed row id; sent with the run so the server validates the record-field bindings. */
+  embedId?: string
   artifactType: 'report' | 'dashboard'
   artifactId: string
   paramBindings: EmbedBindings
@@ -216,7 +222,7 @@ export type EmbedCardProps = {
  * One embed rendered against a host record. Also used by the configurator
  * preview and the home-dashboard "Report" widget.
  */
-export function EmbedCard({ artifactType, artifactId, paramBindings, displayTitle, hostData, bare = false, refreshToken = 0, onRunningChange }: EmbedCardProps) {
+export function EmbedCard({ embedId, artifactType, artifactId, paramBindings, displayTitle, hostData, bare = false, refreshToken = 0, onRunningChange }: EmbedCardProps) {
   const t = useT()
   const tRef = React.useRef(t)
   React.useEffect(() => { tRef.current = t }, [t])
@@ -225,6 +231,8 @@ export function EmbedCard({ artifactType, artifactId, paramBindings, displayTitl
 
   const params = React.useMemo(() => resolveEmbedParams(paramBindings, hostData), [paramBindings, hostData])
   const paramsKey = JSON.stringify(params)
+  const missingBindings = React.useMemo(() => findMissingEmbedBindings(paramBindings, hostData), [paramBindings, hostData])
+  const missingKey = missingBindings.join(',')
   const [result, setResult] = React.useState<ReportRunResponse | DashboardRunResponse | null>(null)
   const [definition, setDefinition] = React.useState<ReportDefinition | null>(null)
   const [artifactName, setArtifactName] = React.useState<string | null>(null)
@@ -251,6 +259,13 @@ export function EmbedCard({ artifactType, artifactId, paramBindings, displayTitl
 
   React.useEffect(() => {
     let cancelled = false
+    if (missingKey) {
+      setResult(null)
+      setRunError(null)
+      setIsRunning(false)
+      onRunningChangeRef.current?.(false)
+      return
+    }
     async function run() {
       setIsRunning(true)
       onRunningChangeRef.current?.(true)
@@ -262,14 +277,37 @@ export function EmbedCard({ artifactType, artifactId, paramBindings, displayTitl
         const call = await apiCall<ReportRunResponse | DashboardRunResponse>(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ params: JSON.parse(paramsKey) as Record<string, unknown>, mode: 'sync' }),
+          body: JSON.stringify({
+            params: JSON.parse(paramsKey) as Record<string, unknown>,
+            mode: 'sync',
+            ...(embedId ? { embedId } : {}),
+          }),
         })
         if (cancelled) return
         if (!call.ok) {
           const code = (call.result as { error?: { code?: string } } | null)?.error?.code
+          const known = runErrorMessage(readRunError(call.result), tRef.current)
           setRunError(code === 'REPORT_FIELD_ACL_DENIED'
             ? tRef.current('reports.embed.error.fieldAcl', 'Insufficient access to render this embed.')
-            : tRef.current('reports.embed.error.run', 'Failed to render embed.'))
+            : known ?? tRef.current('reports.embed.error.run', 'Failed to render embed.'))
+          return
+        }
+        const body = call.result as ReportRunResponse | null
+        if (body?.mode === 'async' && typeof body.executionId === 'string') {
+          const settled = await pollExecution(body.executionId, {
+            fetchStatus: async (id) => {
+              const status = await apiCall<ExecutionStatusBody>(executionStatusUrl(id))
+              return { ok: status.ok, body: status.result ?? null }
+            },
+            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+            isCancelled: () => cancelled,
+          })
+          if (cancelled || settled.status === 'aborted') return
+          if (settled.status !== 'completed') {
+            setRunError(tRef.current('reports.embed.error.run', 'Failed to render embed.'))
+            return
+          }
+          setResult({ mode: 'sync', rows: settled.rows, total: settled.rowCount ?? settled.rows.length })
           return
         }
         setResult(call.result ?? null)
@@ -285,7 +323,7 @@ export function EmbedCard({ artifactType, artifactId, paramBindings, displayTitl
     }
     run()
     return () => { cancelled = true }
-  }, [artifactId, artifactType, paramsKey, refreshToken])
+  }, [artifactId, artifactType, embedId, missingKey, paramsKey, refreshToken])
 
   const title = displayTitle || artifactName || t('reports.embed.fallbackTitle', 'Embedded report')
   const openHref = artifactType === 'dashboard'
@@ -302,7 +340,13 @@ export function EmbedCard({ artifactType, artifactId, paramBindings, displayTitl
             : t('reports.embed.openReport', 'Open report')}
         </Link>
       </header>
-      {isRunning ? (
+      {missingBindings.length > 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="reports-embed-binding-missing">
+          {t('reports.embed.bindingMissing', 'This record has no value for: {parameters}.', {
+            parameters: missingBindings.join(', '),
+          })}
+        </p>
+      ) : isRunning ? (
         <div className="flex items-center justify-center py-6">
           <Spinner className="size-5" />
         </div>
@@ -334,7 +378,9 @@ function EmbedBody({ result, definition }: { result: ReportRunResponse | Dashboa
       {tiles.map((tile) =>
         'error' in tile ? (
           <div key={tile.tileId} className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
-            {tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
+            {tile.error?.code === 'forbidden'
+              ? t('reports.run.errors.forbidden', 'You do not have access to this report.')
+              : tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
           </div>
         ) : (
           <ReportResultView key={tile.tileId} rows={tile.rows} meta={readRunMeta(tile.meta)} />

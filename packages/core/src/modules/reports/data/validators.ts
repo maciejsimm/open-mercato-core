@@ -132,7 +132,9 @@ const filterSchema: z.ZodType<FilterShape> = z.lazy(() =>
     dateRangeFilterSchema,
     z.object({
       kind: z.literal('group'),
-      op: z.enum(['and', 'or']),
+      op: z.enum(['and', 'or']).refine((op) => op === 'and', {
+        message: 'OR filter groups are not supported yet',
+      }),
       children: z.array(filterSchema).min(1),
     }),
   ]),
@@ -354,6 +356,8 @@ export type ReportMoveInput = z.infer<typeof reportMoveSchema>
 
 export const reportRunSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
+  /** Record-page embed the run comes from; its record-field bindings must all be present in `params`. */
+  embedId: uuid().optional(),
   mode: z.enum(['sync', 'async']).optional(),
   page: z.number().int().min(1).max(10_000).optional(),
 })
@@ -452,6 +456,7 @@ export type DashboardMoveInput = z.infer<typeof dashboardMoveSchema>
 
 export const dashboardRunSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
+  embedId: uuid().optional(),
 })
 export type DashboardRunInput = z.infer<typeof dashboardRunSchema>
 
@@ -538,6 +543,10 @@ const scheduleFormatsSchema = z
   .max(SCHEDULE_FORMATS.length)
   .refine((formats) => new Set(formats).size === formats.length, { message: 'Formats must be unique' })
 
+export const SCHEDULE_RUN_AS = ['recipient', 'owner'] as const
+export type ScheduleRunAs = (typeof SCHEDULE_RUN_AS)[number]
+const scheduleRunAsSchema = z.enum(SCHEDULE_RUN_AS)
+
 export const scheduleCreateSchema = z.object({
   reportId: uuid(),
   name: nameSchema,
@@ -547,6 +556,7 @@ export const scheduleCreateSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
+  runAs: scheduleRunAsSchema.optional(),
 })
 export type ScheduleCreateInput = z.infer<typeof scheduleCreateSchema>
 
@@ -559,6 +569,7 @@ export const scheduleUpdateSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
+  runAs: scheduleRunAsSchema.optional(),
 })
 export type ScheduleUpdateInput = z.infer<typeof scheduleUpdateSchema>
 

@@ -18,6 +18,7 @@ const executionStatusSchema = z.object({
   startedAt: z.string().nullable(),
   completedAt: z.string().nullable(),
   error: z.string().nullable(),
+  rows: z.array(z.record(z.string(), z.unknown())).optional(),
 })
 
 /** Status of an async execution. Visible to its requester (or reports.admin). */
@@ -39,7 +40,13 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   if (!execution || (execution.requestedByUserId !== access.userId && !isReportsAdmin(access.userFeatures))) {
     return NextResponse.json({ error: { code: 'REPORT_EXECUTION_NOT_FOUND', message: 'Execution not found' } }, { status: 404 })
   }
+  const includeRows = new URL(req.url).searchParams.get('include') === 'rows'
+  const rows =
+    includeRows && execution.status === 'completed' && Array.isArray(execution.resultJson)
+      ? execution.resultJson
+      : undefined
   return NextResponse.json({
+    ...(rows ? { rows } : {}),
     id: execution.id,
     reportId: execution.reportId,
     status: execution.status,

@@ -219,3 +219,48 @@ export function buildTypeSwitchMessage(
   const hint = translate('reports.detail.typeSwitch.restoreHint', 'Switch back without editing to restore the previous setup.')
   return `${head} ${groups.join('; ')}. ${hint}`
 }
+
+type RunParameterDef = { key: string; defaultValue?: unknown; required?: boolean }
+
+function isBlankParamValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  if (typeof value === 'string') return value.trim().length === 0
+  return false
+}
+
+/** Initial parameter bar values: each declared parameter's default. */
+export function initialRunParamValues(parameters: readonly RunParameterDef[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const param of parameters) {
+    if (param.defaultValue !== undefined) out[param.key] = param.defaultValue
+  }
+  return out
+}
+
+/** Run body `params`: declared parameters with a non-blank value. */
+export function buildRunParams(
+  parameters: readonly RunParameterDef[],
+  values: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const param of parameters) {
+    const value = values[param.key]
+    if (!isBlankParamValue(value)) out[param.key] = value
+  }
+  return out
+}
+
+/** Required parameters with neither a value nor a default. */
+export function missingRequiredParams(
+  parameters: readonly RunParameterDef[],
+  values: Readonly<Record<string, unknown>>,
+): string[] {
+  return parameters
+    .filter((param) => param.required && isBlankParamValue(values[param.key]) && param.defaultValue === undefined)
+    .map((param) => param.key)
+}
+
+/** Builder opens in run mode for anyone who cannot edit (no folder edit permission or no `reports.author`). */
+export function initialViewMode(canEdit: boolean): 'edit' | 'run' {
+  return canEdit ? 'edit' : 'run'
+}

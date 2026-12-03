@@ -40,6 +40,7 @@ export class ReportFolder {
 }
 
 @Entity({ tableName: 'reports_folder_shares' })
+@Index({ name: 'reports_folder_shares_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'reports_folder_shares_folder_idx', properties: ['folderId'] })
 @Unique({ name: 'reports_folder_shares_uniq', properties: ['folderId', 'principalType', 'principalId'] })
 export class ReportFolderShare {
@@ -75,6 +76,7 @@ export class ReportFolderShare {
 }
 
 @Entity({ tableName: 'reports_dashboards' })
+@Index({ name: 'reports_dashboards_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'reports_dashboards_folder_idx', properties: ['folderId'] })
 @Index({ name: 'reports_dashboards_owner_idx', properties: ['ownerUserId'] })
 @Unique({
@@ -177,6 +179,7 @@ export class ReportEmbed {
 }
 
 @Entity({ tableName: 'reports_schedules' })
+@Index({ name: 'reports_schedules_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'reports_schedules_report_idx', properties: ['reportId'] })
 @Index({
   name: 'reports_schedules_next_run_idx',
@@ -218,6 +221,10 @@ export class ReportSchedule {
   @Property({ name: 'formats_json', type: 'json' })
   formatsJson: unknown = ['csv']
 
+  /** `recipient`: run once per recipient with their own live ACL; `owner`: run once as the owner (reports.admin only). */
+  @Property({ name: 'run_as', type: 'text', default: 'recipient' })
+  runAs: 'recipient' | 'owner' = 'recipient'
+
   @Property({ type: 'boolean', default: true })
   enabled: boolean = true
 
@@ -241,6 +248,7 @@ export class ReportSchedule {
 }
 
 @Entity({ tableName: 'reports_reports' })
+@Index({ name: 'reports_reports_scope_idx', properties: ['tenantId', 'organizationId'] })
 @Index({ name: 'reports_reports_folder_idx', properties: ['folderId'] })
 @Index({ name: 'reports_reports_owner_idx', properties: ['ownerUserId'] })
 @Index({ name: 'reports_reports_dataset_idx', properties: ['datasetId'] })

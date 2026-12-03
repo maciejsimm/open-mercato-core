@@ -62,8 +62,21 @@ function previewCalls(): unknown[][] {
   return apiCallMock.mock.calls.filter(([url]) => url === '/api/reports/preview')
 }
 
+let grantedFeatures: string[] = ['reports.view', 'reports.author', 'reports.export']
+let runResponse: { ok: boolean; status: number; result: unknown } = {
+  ok: true,
+  status: 200,
+  result: { mode: 'sync', rows: [{ title: 'A' }], total: 1, meta: { fields: ['title'] } },
+}
+
+function runCalls(): unknown[][] {
+  return apiCallMock.mock.calls.filter(([url]) => typeof url === 'string' && url.endsWith('/run'))
+}
+
 function setup() {
   apiCallMock.mockImplementation(async (url: string) => {
+    if (url === '/api/auth/feature-check') return { ok: true, status: 200, result: { granted: grantedFeatures } }
+    if (url.endsWith('/run')) return runResponse
     if (url.startsWith('/api/reports/reports')) return { ok: true, status: 200, result: { items: [REPORT] } }
     if (url.startsWith('/api/reports/datasets/')) return { ok: true, status: 200, result: DATASET }
     if (url === '/api/reports/preview') return { ok: true, status: 200, result: { rows: [{ title: 'A' }], total: 1 } }
@@ -82,7 +95,64 @@ describe('report builder page', () => {
     apiCallMock.mockReset()
     flashMock.mockReset()
     window.localStorage.clear()
+    grantedFeatures = ['reports.view', 'reports.author', 'reports.export']
+    runResponse = {
+      ok: true,
+      status: 200,
+      result: { mode: 'sync', rows: [{ title: 'A' }], total: 1, meta: { fields: ['title'] } },
+    }
     setup()
+  })
+
+  it('opens in run mode without a preview call when the user cannot author', async () => {
+    grantedFeatures = ['reports.view']
+    renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
+    await screen.findByTestId('reports-run-parameter-bar')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)) })
+    expect(previewCalls()).toHaveLength(0)
+    expect(screen.queryByTestId('reports-fields-sidebar')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Export/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Edit$/ })).toBeNull()
+  })
+
+  it('sends parameter bar values with Run and shows a friendly parameter_required error', async () => {
+    grantedFeatures = ['reports.view']
+    runResponse = {
+      ok: false,
+      status: 400,
+      result: { error: { code: 'parameter_required', message: 'missing', parameter: 'region' } },
+    }
+    renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
+    const bar = await screen.findByTestId('reports-run-parameter-bar')
+    fireEvent.change(bar.querySelector('input') as HTMLInputElement, { target: { value: 'EU' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
+    await screen.findByTestId('reports-run-error')
+    expect(screen.getByTestId('reports-run-error').textContent).toContain('region')
+    const body = JSON.parse(String((runCalls()[0][1] as { body: string }).body))
+    expect(body.params).toEqual({ region: 'EU' })
+  })
+
+  it('shows the truncation banner and the background notice for an async run', async () => {
+    grantedFeatures = ['reports.view']
+    runResponse = { ok: true, status: 202, result: { mode: 'async', executionId: 'exec-1' } }
+    renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
+    await screen.findByTestId('reports-run-parameter-bar')
+    fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
+    await screen.findByTestId('reports-run-async-pending')
+  })
+
+  it('renders a truncation notice for a capped result', async () => {
+    grantedFeatures = ['reports.view']
+    runResponse = {
+      ok: true,
+      status: 200,
+      result: { mode: 'sync', rows: [{ title: 'A' }], total: 1, meta: { fields: ['title'], truncated: true, cap: 25000 } },
+    }
+    renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
+    await screen.findByTestId('reports-run-parameter-bar')
+    fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
+    const notice = await screen.findByTestId('reports-truncation-notice')
+    expect(notice.textContent).toMatch(/25.000/)
   })
 
   it('does not re-run the preview while a parameter name is typed', async () => {

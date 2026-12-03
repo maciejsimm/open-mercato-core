@@ -505,7 +505,9 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
             </div>
           ) : result?.error ? (
             <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
-              {result.error.message ?? t('reports.dashboards.detail.tiles.error', 'Failed to render tile.')}
+              {result.error.code === 'forbidden'
+                ? t('reports.run.errors.forbidden', 'You do not have access to this report.')
+                : result.error.message ?? t('reports.dashboards.detail.tiles.error', 'Failed to render tile.')}
             </div>
           ) : result?.rows ? (
             <ReportResultView

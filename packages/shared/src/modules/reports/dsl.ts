@@ -141,6 +141,8 @@ export type DatasetJoin = {
   on: { local: string; remote: string }
   cardinality: 'one-to-one' | 'many-to-one' | 'one-to-many' | 'many-to-many'
   description?: string
+  /** Field of the joined dataset shown instead of the raw id for fk fields that `joinTo` this join. */
+  labelField?: string
 }
 
 // ---------- Field-ACL map ----------
@@ -170,6 +172,13 @@ export type Dataset = {
   defaultPageSize?: number
   /** Optional list of parameter declarations baked into the dataset. */
   parameters?: ParameterDef[]
+  /**
+   * Row visibility. `'organization'`: every user with the same features sees
+   * the same rows (no per-user row-level RBAC), so scheduled deliveries can
+   * run once per feature set. `'user'` (default): rows may differ per user,
+   * so deliveries run once per recipient.
+   */
+  rowScope?: 'organization' | 'user'
 }
 
 /**

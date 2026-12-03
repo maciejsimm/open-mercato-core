@@ -13,11 +13,13 @@ import {
   runReportExport,
 } from '../../../../lib/export'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
+import { runErrorResponse } from '../../../../lib/run-errors'
+import { markArtifactExecuted } from '../../../../lib/report-access'
 import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['reports.view'] },
+  GET: { requireAuth: true, requireFeatures: ['reports.view', 'reports.export'] },
 }
 
 
@@ -147,8 +149,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       },
       format,
     )
-    report.lastExecutedAt = new Date()
-    await em.flush()
+    await markArtifactExecuted(em, 'report', report.id, access)
     const filename = reportExportFilename(report.name || `report_${report.id.slice(0, 8)}`, format)
     return new NextResponse(typeof artifact.body === 'string' ? artifact.body : new Uint8Array(artifact.body), {
       status: 200,
@@ -174,6 +175,8 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         { status: 403 },
       )
     }
+    const userError = runErrorResponse(err)
+    if (userError) return userError
     throw err
   }
 }

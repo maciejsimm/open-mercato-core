@@ -131,11 +131,15 @@ export const datasets = [
     labelKey: 'customers.reports.datasets.activities.label',
     descriptionKey: 'customers.reports.datasets.activities.description',
     entityType: 'customers:customer_activity',
+    joins: [
+      { id: 'entity', dataset: 'customers.entities', on: { local: 'entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+    ],
     requiredFeatures: ['customers.activities.view'],
     fields: [
       { key: 'id', labelKey: 'customers.reports.fields.activity.id', kind: 'id' },
-      { key: 'entity_id', labelKey: 'customers.reports.fields.activity.entity_id', kind: 'fk' },
-      { key: 'deal_id', labelKey: 'customers.reports.fields.activity.deal_id', kind: 'fk' },
+      { key: 'entity_id', labelKey: 'customers.reports.fields.activity.entity_id', kind: 'fk', joinTo: 'entity' },
+      { key: 'deal_id', labelKey: 'customers.reports.fields.activity.deal_id', kind: 'fk', joinTo: 'deal' },
       { key: 'activity_type', labelKey: 'customers.reports.fields.activity.activity_type', kind: 'enum' },
       {
         key: 'subject',

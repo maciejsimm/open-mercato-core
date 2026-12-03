@@ -13,12 +13,15 @@ export const datasets = [
     labelKey: 'wms.reports.datasets.inventory_balances.label',
     descriptionKey: 'wms.reports.datasets.inventory_balances.description',
     entityType: 'wms:inventory_balance',
+    joins: [
+      { id: 'catalog_variant', dataset: 'catalog.variants', on: { local: 'catalog_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
+    ],
     requiredFeatures: ['wms.view'],
     fields: [
       { key: 'id', labelKey: 'wms.reports.fields.inventory_balance.id', kind: 'id' },
       { key: 'warehouse_id', labelKey: 'wms.reports.fields.inventory_balance.warehouse_id', kind: 'fk' },
       { key: 'location_id', labelKey: 'wms.reports.fields.inventory_balance.location_id', kind: 'fk' },
-      { key: 'catalog_variant_id', labelKey: 'wms.reports.fields.inventory_balance.catalog_variant_id', kind: 'fk' },
+      { key: 'catalog_variant_id', labelKey: 'wms.reports.fields.inventory_balance.catalog_variant_id', kind: 'fk', joinTo: 'catalog_variant' },
       { key: 'lot_id', labelKey: 'wms.reports.fields.inventory_balance.lot_id', kind: 'fk' },
       {
         key: 'serial_number',

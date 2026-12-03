@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Report, ReportFolder, ReportFolderShare } from '../data/entities'
+import { Report, ReportDashboard, ReportEmbed, ReportFolder, ReportFolderShare } from '../data/entities'
 import { canViewFolder, resolveArtifactPermission, type ReportFolderRecord } from './folder-acl'
 import { buildFolderAclContext, type ReportsAccess } from './access'
 
@@ -47,6 +47,41 @@ export async function loadScopedReport(
     id: reportId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
+    deletedAt: null,
+  } as Record<string, unknown>)
+}
+
+/**
+ * Stamp `last_executed_at` with a native update so running a report or
+ * dashboard never bumps `updated_at` (the optimistic-lock version editors
+ * hold).
+ */
+export async function markArtifactExecuted(
+  em: EntityManager,
+  kind: 'report' | 'dashboard',
+  id: string,
+  scope: { tenantId: string; organizationId: string },
+  at: Date = new Date(),
+): Promise<void> {
+  const where = { id, tenantId: scope.tenantId, organizationId: scope.organizationId } as Record<string, unknown>
+  const data = { lastExecutedAt: at } as Record<string, unknown>
+  if (kind === 'report') await em.nativeUpdate(Report, where, data)
+  else await em.nativeUpdate(ReportDashboard, where, data)
+}
+
+/** Enabled embed of the given artifact in scope, or null. */
+export async function loadScopedEmbed(
+  em: EntityManager,
+  embedId: string,
+  artifact: { type: 'report' | 'dashboard'; id: string },
+  scope: { tenantId: string; organizationId: string },
+): Promise<ReportEmbed | null> {
+  return em.findOne(ReportEmbed, {
+    id: embedId,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    artifactType: artifact.type,
+    artifactId: artifact.id,
     deletedAt: null,
   } as Record<string, unknown>)
 }

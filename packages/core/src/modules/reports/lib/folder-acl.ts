@@ -115,3 +115,19 @@ export function canShareFolder(folder: ReportFolderRecord, ctx: FolderAclContext
     (s) => s.folderId === folder.id && s.permission === 'edit' && principalMatches(s, ctx),
   )
 }
+
+/**
+ * May the caller remove (or replace) this specific share? Owners and
+ * reports admins manage every share; edit-share holders may manage only
+ * shares the folder owner did not grant, so a collaborator can never revoke
+ * the owner's own sharing decisions.
+ */
+export function canManageShare(
+  folder: ReportFolderRecord,
+  ctx: FolderAclContext,
+  share: { grantedByUserId?: string | null },
+): boolean {
+  if (!canShareFolder(folder, ctx)) return false
+  if (isReportsAdmin(ctx.userFeatures) || folder.ownerUserId === ctx.userId) return true
+  return !folder.ownerUserId || share.grantedByUserId !== folder.ownerUserId
+}

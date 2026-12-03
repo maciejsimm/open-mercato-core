@@ -1,6 +1,10 @@
 import {
   buildPreviewRequestBody,
+  buildRunParams,
   buildTypeSwitchMessage,
+  initialRunParamValues,
+  initialViewMode,
+  missingRequiredParams,
   filterFieldsByQuery,
   moveSortEntry,
   nextSortCandidate,
@@ -165,5 +169,32 @@ describe('buildTypeSwitchMessage', () => {
     expect(message).toBe(
       'pivot cannot keep everything. Not carried over: Fields: Title; Sort: Status; Limit: 50. Switch back without editing to restore the previous setup.',
     )
+  })
+})
+
+describe('run parameter helpers', () => {
+  const params = [
+    { key: 'region', required: true },
+    { key: 'status', defaultValue: 'open' },
+    { key: 'note' },
+  ]
+
+  it('seeds values from defaults', () => {
+    expect(initialRunParamValues(params)).toEqual({ status: 'open' })
+  })
+
+  it('keeps only declared non-blank values in the run body', () => {
+    expect(buildRunParams(params, { region: 'EU', status: '', note: '  ', extra: 1 })).toEqual({ region: 'EU' })
+    expect(buildRunParams(params, { region: 0, status: false })).toEqual({ region: 0, status: false })
+  })
+
+  it('lists required parameters without a value or default', () => {
+    expect(missingRequiredParams(params, {})).toEqual(['region'])
+    expect(missingRequiredParams(params, { region: 'EU' })).toEqual([])
+  })
+
+  it('opens in run mode for users who cannot edit', () => {
+    expect(initialViewMode(false)).toBe('run')
+    expect(initialViewMode(true)).toBe('edit')
   })
 })

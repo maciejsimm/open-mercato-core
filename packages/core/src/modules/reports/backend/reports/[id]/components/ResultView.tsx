@@ -85,6 +85,7 @@ export function useReportValueFormatter(
   columns: readonly ReportColumnDescriptor[] | undefined,
   definition: BuilderDefinition,
   t: TranslateFn,
+  fkLabels?: Readonly<Record<string, string>>,
 ): ValueFormatter {
   const locale = useOptionalLocale() ?? 'en'
   const overrides = definition.columnFormats
@@ -95,8 +96,9 @@ export function useReportValueFormatter(
         translate: (labelKey, fallback) => t(labelKey, fallback),
         row,
         override: overrides?.[key],
+        fkLabels,
       }),
-    [columns, locale, overrides, t],
+    [columns, fkLabels, locale, overrides, t],
   )
 }
 
@@ -106,6 +108,7 @@ function columnHeaderLabel(
   fieldByKey: ReadonlyMap<string, ResultField>,
   locale: string,
   t: TranslateFn,
+  fkLabels?: Readonly<Record<string, string>>,
 ): string {
   const measure = definitionMeasureList(definition).find((m) => measureAlias(m) === key)
   if (measure) return measureLabel(measure, fieldByKey, t)
@@ -120,6 +123,7 @@ function columnHeaderLabel(
         return formatReportValue(part, describeResultField(fieldByKey.get(colKey), colKey), {
           locale,
           translate: (labelKey, fallback) => t(labelKey, fallback),
+          fkLabels,
         })
       })
       .join(' · ')
@@ -251,6 +255,8 @@ export type ResultTableProps = {
   fieldByKey: ReadonlyMap<string, ResultField>
   canEditFormats: boolean
   onColumnFormatChange?: (key: string, format: FieldFormat | undefined) => void
+  /** Flat `id → label` map from `meta.fkLabels`; FK values render as names. */
+  fkLabels?: Readonly<Record<string, string>>
   t: TranslateFn
 }
 
@@ -263,18 +269,19 @@ export function ResultTable({
   fieldByKey,
   canEditFormats,
   onColumnFormatChange,
+  fkLabels,
   t,
 }: ResultTableProps) {
   const locale = useOptionalLocale() ?? 'en'
-  const format = useReportValueFormatter(columns, definition, t)
+  const format = useReportValueFormatter(columns, definition, t, fkLabels)
   const mixed = React.useMemo(() => new Set(mixedCurrencyColumns ?? []), [mixedCurrencyColumns])
   const headers = React.useMemo(
     () => columnKeys.map((key) => ({
       key,
-      label: columnHeaderLabel(key, definition, fieldByKey, locale, t),
+      label: columnHeaderLabel(key, definition, fieldByKey, locale, t, fkLabels),
       column: findColumn(columns, key),
     })),
-    [columnKeys, columns, definition, fieldByKey, locale, t],
+    [columnKeys, columns, definition, fieldByKey, fkLabels, locale, t],
   )
   return (
     <div className="overflow-x-auto">

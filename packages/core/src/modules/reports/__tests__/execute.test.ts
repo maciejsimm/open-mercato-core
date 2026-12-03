@@ -363,3 +363,110 @@ describe('executeReport — flat_list passthrough', () => {
     expect(out.rows).toEqual([{ id: 'a', region: 'EU' }])
   })
 })
+
+describe('F-A7 — count-capped totals do not truncate aggregates silently', () => {
+  function pagedEngine(totalRows: number, reportedTotal: number, capWarning: boolean): { engine: QueryEngine; pages: number[] } {
+    const pages: number[] = []
+    const engine: QueryEngine = {
+      async query(_entity, opts) {
+        const page = opts?.page?.page ?? 1
+        const pageSize = opts?.page?.pageSize ?? 100
+        pages.push(page)
+        const start = (page - 1) * pageSize
+        const count = Math.max(0, Math.min(pageSize, totalRows - start))
+        const items = Array.from({ length: count }, (_v, i) => ({ id: `r_${start + i}`, status: 'active' }))
+        return {
+          items,
+          page,
+          pageSize,
+          total: reportedTotal,
+          ...(capWarning ? { meta: { listCountCapWarning: { entity: 'customers:person', cap: reportedTotal } } } : {}),
+        } as QueryResult
+      },
+    }
+    return { engine, pages }
+  }
+
+  const grouped: ReportDefinition = {
+    type: 'grouped',
+    fields: ['status', 'id'],
+    groupBy: ['status'],
+    measures: [{ field: 'id', aggregation: 'count' }],
+    filters: [],
+    sort: [],
+  }
+
+  test('pages past a capped total until a short page', async () => {
+    const { engine } = pagedEngine(250, 100, true)
+    const out = await executeReport(engine, {
+      dataset,
+      definition: grouped,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      inMemoryCap: 1000,
+    })
+    expect(out.meta.scannedRows).toBe(250)
+    expect(out.meta.truncated).toBe(false)
+  })
+
+  test('flags truncation when the cap is hit and more rows exist', async () => {
+    const { engine } = pagedEngine(500, 100, true)
+    const out = await executeReport(engine, {
+      dataset,
+      definition: grouped,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      inMemoryCap: 200,
+    })
+    expect(out.meta.scannedRows).toBe(200)
+    expect(out.meta.truncated).toBe(true)
+  })
+
+  test('does not flag truncation when exactly cap rows exist', async () => {
+    const { engine } = pagedEngine(200, 100, true)
+    const out = await executeReport(engine, {
+      dataset,
+      definition: grouped,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      inMemoryCap: 200,
+    })
+    expect(out.meta.truncated).toBe(false)
+  })
+})
+
+describe('F-A12 — flat_list run honors definition.limit', () => {
+  test('page size is bounded by limit and rows never exceed it', async () => {
+    const def: ReportDefinition = { type: 'flat_list', fields: ['id'], filters: [], sort: [], limit: 5 }
+    const items = Array.from({ length: 5 }, (_v, i) => ({ id: `p_${i}` }))
+    const { engine, calls } = mockEngine(items, 40)
+    const out = await executeFlatList(engine, {
+      dataset,
+      definition: def,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+    })
+    expect(calls[0].opts?.page?.pageSize).toBe(5)
+    expect(out.rows).toHaveLength(5)
+    expect(out.total).toBe(5)
+  })
+
+  test('pages beyond the limit return no rows and skip the query', async () => {
+    const def: ReportDefinition = { type: 'flat_list', fields: ['id'], filters: [], sort: [], limit: 5 }
+    const { engine, calls } = mockEngine([{ id: 'p_x' }], 40)
+    const out = await executeFlatList(engine, {
+      dataset,
+      definition: def,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      page: 2,
+    })
+    expect(calls).toHaveLength(0)
+    expect(out.rows).toEqual([])
+  })
+})

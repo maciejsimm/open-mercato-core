@@ -89,10 +89,13 @@ export const datasets = [
     labelKey: 'catalog.reports.datasets.variants.label',
     descriptionKey: 'catalog.reports.datasets.variants.description',
     entityType: 'catalog:catalog_product_variant',
+    joins: [
+      { id: 'product', dataset: 'catalog.products', on: { local: 'product_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+    ],
     requiredFeatures: ['catalog.products.view'],
     fields: [
       { key: 'id', labelKey: 'catalog.reports.fields.variant.id', kind: 'id' },
-      { key: 'product_id', labelKey: 'catalog.reports.fields.variant.product_id', kind: 'fk' },
+      { key: 'product_id', labelKey: 'catalog.reports.fields.variant.product_id', kind: 'fk', joinTo: 'product' },
       { key: 'name', labelKey: 'catalog.reports.fields.variant.name', kind: 'text', aggregations: ['count', 'count_distinct'] },
       { key: 'sku', labelKey: 'catalog.reports.fields.variant.sku', kind: 'text', aggregations: ['count', 'count_distinct'] },
       { key: 'barcode', labelKey: 'catalog.reports.fields.variant.barcode', kind: 'text' },

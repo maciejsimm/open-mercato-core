@@ -17,7 +17,7 @@ import { canRunReport, loadScopedReport } from '../../../../lib/report-access'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['reports.view'] },
+  GET: { requireAuth: true, requireFeatures: ['reports.view', 'reports.export'] },
 }
 
 function notFound() {

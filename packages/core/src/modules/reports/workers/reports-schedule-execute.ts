@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
-import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
+import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
@@ -9,7 +9,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ReportExecution, ReportSchedule } from '../data/entities'
 import { ScheduledReportEmail } from '../emails/ScheduledReportEmail'
 import { emitReportsEvent } from '../events'
-import { resolveAccessForUser } from '../lib/access'
+import { resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { hashParams } from '../lib/async-run'
 import { loadDataset } from '../lib/datasets-registry'
 import { buildEmailAttachments } from '../lib/email-attachments'
@@ -19,7 +19,9 @@ import { FieldAclDeniedError } from '../lib/field-redact'
 import { isReportsAdmin } from '../lib/folder-acl'
 import { findColumn, formatReportValue } from '../lib/format'
 import { notifyReportsUser } from '../lib/notify'
-import { resolveRecipientEmails } from '../lib/recipients'
+import { hasReportFeature } from '../lib/feature-access'
+import { resolveScheduleRecipients } from '../lib/recipients'
+import { planRecipientDelivery, type RecipientEvaluation } from '../lib/schedule-delivery'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { parseCadence, computeNextRunAt } from '../lib/schedule-cadence'
 import { REPORTS_SCHEDULE_EXECUTE_QUEUE, type ScheduleExecuteJob } from '../lib/queues'
@@ -59,6 +61,18 @@ export class ScheduleRunError extends Error {
   }
 }
 
+/** A policy violation retrying cannot fix: the schedule is disabled at once and the owner notified. */
+export class DisableScheduleError extends ScheduleRunError {}
+
+async function translateFailureReason(code: string): Promise<string> {
+  try {
+    const translate = createFallbackTranslator(await loadDictionary(defaultLocale))
+    return translate(`reports.notifications.schedule_failed.reasons.${code}`, code)
+  } catch {
+    return code
+  }
+}
+
 function appBaseUrl(): string | null {
   const raw = process.env.APP_URL ?? process.env.NEXT_PUBLIC_APP_URL
   return raw ? raw.replace(/\/+$/, '') : null
@@ -75,7 +89,7 @@ function buildPreviewTable(
     headers: keys,
     rows: result.rows.slice(0, PREVIEW_ROWS).map((row) =>
       keys.map((key) =>
-        formatReportValue(row[key], findColumn(result.meta.columns, key), { locale, timeZone, translate, row }),
+        formatReportValue(row[key], findColumn(result.meta.columns, key), { locale, timeZone, translate, row, fkLabels: result.meta.fkLabels }),
       ),
     ),
   }
@@ -84,12 +98,17 @@ function buildPreviewTable(
 /**
  * Run one due schedule and email the result.
  *
- * Execution identity (spec Q9 default a): the schedule runs as its
- * **owner** with live ACL — folder access, dataset visibility and field
- * ACL are re-resolved on every run. If the owner lost access the run
- * fails closed (failure count + owner notification after
- * `MAX_SCHEDULE_FAILURES`). External email recipients are delivered only
- * while the owner holds `reports.admin`.
+ * Execution identity (decision D8): with `run_as = 'recipient'` (default)
+ * the report runs once per recipient identity with that user's live ACL
+ * (role recipients expand to users; `rowScope: 'organization'` datasets
+ * share one run per feature set). Recipients without `reports.view`,
+ * folder access, dataset visibility or field access are skipped and listed
+ * in the owner's delivery notification. `run_as = 'owner'` (reports.admin
+ * only) runs once as the owner and may include external addresses. A
+ * recipient-mode schedule of a non-admin owner that still lists external
+ * addresses is disabled with an owner notification. The owner must still
+ * be able to run the report, else the run fails closed (failure count +
+ * owner notification after `MAX_SCHEDULE_FAILURES`).
  *
  * Exactly-once per occurrence: the worker claims the run by atomically
  * advancing `next_run_at` from the value it read; a concurrent or
@@ -151,75 +170,123 @@ export default async function handle(
   try {
     if (!report) throw new ScheduleRunError('report_not_found')
     if (!ownerUserId) throw new ScheduleRunError('schedule_owner_missing')
-    const access = await resolveAccessForUser(ctx, em, ownerUserId, scope)
-    if (!(await canRunReport(em, report, access))) throw new ScheduleRunError('report_access_denied')
-    const dataset = await loadDataset(report.datasetId, access.userFeatures)
-    if (!dataset) throw new ScheduleRunError('dataset_not_visible')
+    const ownerAccess = await resolveAccessForUser(ctx, em, ownerUserId, scope)
+    if (!(await canRunReport(em, report, ownerAccess))) throw new ScheduleRunError('report_access_denied')
+    const ownerIsAdmin = isReportsAdmin(ownerAccess.userFeatures)
+    const runAs = schedule.runAs === 'owner' ? 'owner' : 'recipient'
+    if (runAs === 'owner' && !ownerIsAdmin) throw new ScheduleRunError('run_as_owner_requires_admin')
+
+    const recipients = await resolveScheduleRecipients(em, schedule.recipientsJson, scope)
+    if (runAs === 'recipient' && recipients.externalEmails.length > 0 && !ownerIsAdmin) {
+      throw new DisableScheduleError('external_recipients_not_allowed')
+    }
 
     const definition = report.definitionJson as ReportDefinition
-    const result = await executeReport(ctx.resolve('queryEngine') as QueryEngine, {
-      dataset,
-      definition,
-      userFeatures: access.userFeatures,
-      userId: access.userId,
-      tenantId,
-      organizationId,
-      params,
-      parameterDefs: (report.parametersJson as ParameterDef[] | undefined) ?? undefined,
-      now,
-      readAllPages: true,
-    })
-
     const formats = ((schedule.formatsJson as unknown[] | undefined) ?? ['csv']).filter(isReportExportFormat) as ReportExportFormat[]
-    const artifacts = (formats.length ? formats : (['csv'] as ReportExportFormat[])).map((format) =>
-      serializeReportResult(definition, result, format, { sheetName: report.name }),
-    )
-    const { attachments, omitted } = buildEmailAttachments(report.name, artifacts)
-    const { emails, droppedExternal } = await resolveRecipientEmails(em, schedule.recipientsJson, scope, {
-      allowExternal: isReportsAdmin(access.userFeatures),
-    })
+    const runFor = async (access: ReportsAccess, dataset: Dataset) =>
+      executeReport(ctx.resolve('queryEngine') as QueryEngine, {
+        dataset,
+        definition,
+        userFeatures: access.userFeatures,
+        userId: access.userId,
+        tenantId,
+        organizationId,
+        params,
+        parameterDefs: (report.parametersJson as ParameterDef[] | undefined) ?? undefined,
+        now,
+        readAllPages: true,
+      })
 
     const dict = await loadDictionary(defaultLocale)
     const translate = createFallbackTranslator(dict)
     const timeZone = schedule.timezone || 'UTC'
     const baseUrl = appBaseUrl()
     const reportUrl = baseUrl ? `${baseUrl}/backend/reports/${report.id}` : undefined
-    const vars = { reportName: report.name, scheduleName: schedule.name, rows: String(result.total) }
-    const interpolate = (text: string) => text.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key as keyof typeof vars] ?? '')
-    const subject = interpolate(translate('reports.email.scheduled.subject', '{scheduleName}: {reportName}'))
-    const copy = {
-      preview: interpolate(translate('reports.email.scheduled.preview', '{reportName} — scheduled delivery')),
-      title: interpolate(translate('reports.email.scheduled.title', '{reportName}')),
-      summary: interpolate(translate('reports.email.scheduled.summary', 'Your scheduled report "{scheduleName}" returned {rows} rows.')),
-      attachmentsNote: omitted.length
-        ? translate('reports.email.scheduled.attachmentsOmitted', 'Some files were too large to attach — open the report in the app to download them.')
-        : translate('reports.email.scheduled.attachmentsNote', 'The full result is attached.'),
-      cta: translate('reports.email.scheduled.cta', 'Open report'),
-      footer: translate('reports.email.scheduled.footer', 'You receive this email because you are a recipient of a scheduled report.'),
-    }
-    const previewTable = buildPreviewTable(result, defaultLocale, timeZone, translate)
 
+    let attempted = 0
     let delivered = 0
-    for (const to of emails) {
-      try {
-        await sendEmail({
-          to,
-          subject,
-          react: ScheduledReportEmail({ copy, previewTable, reportUrl }),
-          attachments,
-          tenantId,
-          organizationId,
-        })
-        delivered += 1
-      } catch (err) {
-        logger.warn('Scheduled report email failed for one recipient', { scheduleId, err })
+    let maxRows = 0
+    const deliver = async (result: ExecutionResult, emails: readonly string[]) => {
+      maxRows = Math.max(maxRows, result.rows.length)
+      const artifacts = (formats.length ? formats : (['csv'] as ReportExportFormat[])).map((format) =>
+        serializeReportResult(definition, result, format, { sheetName: report.name }),
+      )
+      const { attachments, omitted } = buildEmailAttachments(report.name, artifacts)
+      const vars = { reportName: report.name, scheduleName: schedule.name, rows: String(result.total) }
+      const interpolate = (text: string) => text.replace(/\{(\w+)\}/g, (_m, key: string) => vars[key as keyof typeof vars] ?? '')
+      const subject = interpolate(translate('reports.email.scheduled.subject', '{scheduleName}: {reportName}'))
+      const copy = {
+        preview: interpolate(translate('reports.email.scheduled.preview', '{reportName} — scheduled delivery')),
+        title: interpolate(translate('reports.email.scheduled.title', '{reportName}')),
+        summary: interpolate(translate('reports.email.scheduled.summary', 'Your scheduled report "{scheduleName}" returned {rows} rows.')),
+        attachmentsNote: omitted.length
+          ? translate('reports.email.scheduled.attachmentsOmitted', 'Some files were too large to attach — open the report in the app to download them.')
+          : translate('reports.email.scheduled.attachmentsNote', 'The full result is attached.'),
+        cta: translate('reports.email.scheduled.cta', 'Open report'),
+        footer: translate('reports.email.scheduled.footer', 'You receive this email because you are a recipient of a scheduled report.'),
+      }
+      const previewTable = buildPreviewTable(result, defaultLocale, timeZone, translate)
+      for (const to of emails) {
+        attempted += 1
+        try {
+          await sendEmail({
+            to,
+            subject,
+            react: ScheduledReportEmail({ copy, previewTable, reportUrl }),
+            attachments,
+            tenantId,
+            organizationId,
+          })
+          delivered += 1
+        } catch (err) {
+          logger.warn('Scheduled report email failed for one recipient', { scheduleId, err })
+        }
       }
     }
-    if (emails.length > 0 && delivered === 0) throw new ScheduleRunError('email_delivery_failed')
+
+    const skipped: string[] = []
+    if (runAs === 'owner') {
+      const dataset = await loadDataset(report.datasetId, ownerAccess.userFeatures)
+      if (!dataset) throw new ScheduleRunError('dataset_not_visible')
+      const result = await runFor(ownerAccess, dataset)
+      await deliver(result, [...recipients.users.map((user) => user.email), ...recipients.externalEmails])
+    } else {
+      skipped.push(...recipients.externalEmails)
+      const evaluations: RecipientEvaluation[] = []
+      const accessByUser = new Map<string, ReportsAccess>()
+      const datasetByUser = new Map<string, Dataset>()
+      for (const recipient of recipients.users) {
+        const access = await resolveAccessForUser(ctx, em, recipient.userId, scope)
+        const dataset =
+          hasReportFeature(access.userFeatures, 'reports.view') && (await canRunReport(em, report, access))
+            ? await loadDataset(report.datasetId, access.userFeatures)
+            : null
+        if (dataset) {
+          accessByUser.set(recipient.userId, access)
+          datasetByUser.set(recipient.userId, dataset)
+        }
+        evaluations.push({ userId: recipient.userId, email: recipient.email, allowed: Boolean(dataset), userFeatures: access.userFeatures })
+      }
+      const firstDataset = datasetByUser.values().next().value as Dataset | undefined
+      const plan = planRecipientDelivery(evaluations, firstDataset?.rowScope)
+      skipped.push(...plan.skipped)
+      for (const group of plan.groups) {
+        const access = accessByUser.get(group.runAsUserId)
+        const dataset = datasetByUser.get(group.runAsUserId)
+        if (!access || !dataset) continue
+        try {
+          await deliver(await runFor(access, dataset), group.emails)
+        } catch (err) {
+          if (!(err instanceof FieldAclDeniedError)) throw err
+          skipped.push(...group.emails)
+        }
+      }
+    }
+    if (attempted > 0 && delivered === 0) throw new ScheduleRunError('email_delivery_failed')
 
     execution.status = 'completed'
     execution.completedAt = new Date()
-    execution.rowCount = result.rows.length
+    execution.rowCount = maxRows
     execution.durationMs = Date.now() - started
     schedule.failureCount = 0
     schedule.lastRunAt = new Date()
@@ -231,7 +298,8 @@ export default async function handle(
       reportId: report.id,
       executionId: execution.id,
       recipients: delivered,
-      droppedExternalRecipients: droppedExternal,
+      skippedRecipients: skipped.length,
+      droppedExternalRecipients: runAs === 'recipient' ? recipients.externalEmails.length : 0,
       tenantId,
       organizationId,
     }, { persistent: true }).catch((err: unknown) => logger.warn('Failed to emit schedule delivered event', { err }))
@@ -240,7 +308,13 @@ export default async function handle(
       'reports.schedule_delivered',
       {
         recipientUserId: ownerUserId,
-        bodyVariables: { scheduleName: schedule.name, reportName: report.name },
+        bodyVariables: {
+          scheduleName: schedule.name,
+          reportName: report.name,
+          delivered: String(delivered),
+          skipped: String(skipped.length),
+          skippedRecipients: skipped.join(', '),
+        },
         sourceEntityType: 'reports:schedule',
         sourceEntityId: schedule.id,
         groupKey: `reports:schedule-delivered:${schedule.id}`,
@@ -256,7 +330,7 @@ export default async function handle(
     execution.errorText = code
     schedule.failureCount = (schedule.failureCount ?? 0) + 1
     schedule.lastRunAt = new Date()
-    const exhausted = schedule.failureCount >= MAX_SCHEDULE_FAILURES
+    const exhausted = err instanceof DisableScheduleError || schedule.failureCount >= MAX_SCHEDULE_FAILURES
     if (exhausted) {
       schedule.enabled = false
       schedule.nextRunAt = null
@@ -270,7 +344,7 @@ export default async function handle(
         'reports.schedule_failed',
         {
           recipientUserId: ownerUserId,
-          bodyVariables: { scheduleName: schedule.name, reason: code },
+          bodyVariables: { scheduleName: schedule.name, reason: await translateFailureReason(code) },
           sourceEntityType: 'reports:schedule',
           sourceEntityId: schedule.id,
           groupKey: `reports:schedule-failed:${schedule.id}`,
