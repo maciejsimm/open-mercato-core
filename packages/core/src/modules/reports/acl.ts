@@ -5,6 +5,7 @@ export const features = [
   { id: 'reports.schedule', title: 'Schedule reports for email delivery', module: 'reports' },
   { id: 'reports.export', title: 'Export reports to CSV / Excel', module: 'reports' },
   { id: 'reports.embed.manage', title: 'Manage record-page embeds', module: 'reports' },
+  { id: 'reports.materialize', title: 'Materialise report results (precomputed refresh)', module: 'reports' },
   { id: 'reports.admin', title: 'Administer reports (god mode)', module: 'reports' },
 ]
 

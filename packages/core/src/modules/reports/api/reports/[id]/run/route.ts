@@ -1,19 +1,20 @@
 import { NextResponse } from 'next/server'
 import { resolveReportsRequestAccess } from '../../../../lib/access'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { ReportDefinition, ParameterDef } from '@open-mercato/shared/modules/reports/dsl'
-import { Report, ReportFolder, ReportFolderShare } from '../../../../data/entities'
 import { reportRunSchema } from '../../../../data/validators'
 import { loadDataset } from '../../../../lib/datasets-registry'
-import { estimateReportRows, shouldDispatchAsync } from '../../../../lib/execute'
+import { type ExecutionInput } from '../../../../lib/execute'
 import { dispatchAsyncRun } from '../../../../lib/async-run'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
-import { executeReportCached, type ReportsCacheService } from '../../../../lib/result-cache'
-import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
+import { executeReportCached, resolveCacheTtlMs, type ReportsCacheService } from '../../../../lib/result-cache'
 import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
-import { loadScopedEmbed, markArtifactExecuted } from '../../../../lib/report-access'
+import { canRunReport, loadScopedEmbed, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
 import { embedBindingMissingResponse, runErrorResponse } from '../../../../lib/run-errors'
+import { runInTier } from '../../../../lib/tiered-run'
+import { readMaterializedResult } from '../../../../lib/materialize'
+import { getMaterializeRefreshQueue } from '../../../../lib/queues'
+import { visibilityFingerprint } from '../../../../lib/visibility'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -31,7 +32,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
 
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
-  const { auth, access, container, em } = resolved
+  const { access, container, em } = resolved
   const organizationId = access.organizationId
 
   let body: unknown = {}
@@ -48,58 +49,15 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     )
   }
 
-
   const userFeatures = access.userFeatures
-
-  const report = await em.findOne(Report, {
-    id: reportId,
-    tenantId: access.tenantId,
-    organizationId,
-    deletedAt: null,
-  } as Record<string, unknown>)
+  const report = await loadScopedReport(em, reportId, access)
   if (!report) {
     return NextResponse.json(
       { error: { code: 'REPORT_NOT_FOUND', message: 'Report not found' } },
       { status: 404 },
     )
   }
-
-  const folder = await em.findOne(ReportFolder, {
-    id: report.folderId,
-    tenantId: access.tenantId,
-    organizationId,
-    deletedAt: null,
-  } as Record<string, unknown>)
-  if (!folder) {
-    return NextResponse.json(
-      { error: { code: 'REPORT_FOLDER_FORBIDDEN', message: 'Folder not found' } },
-      { status: 403 },
-    )
-  }
-  const shares = await em.find(ReportFolderShare, { folderId: folder.id } as Record<string, unknown>)
-  const aclCtx: FolderAclContext = {
-    userId: access.userId,
-    roleIds: access.roleIds,
-    userFeatures,
-    shares: shares.map((s) => ({
-      id: s.id,
-      folderId: s.folderId,
-      principalType: s.principalType,
-      principalId: s.principalId,
-      permission: s.permission,
-    })),
-  }
-  const folderRec = {
-    id: folder.id,
-    kind: folder.kind,
-    ownerUserId: folder.ownerUserId ?? null,
-    organizationId: folder.organizationId,
-    tenantId: folder.tenantId,
-  }
-  if (
-    !canViewFolder(folderRec, aclCtx) ||
-    !resolveArtifactPermission({ folder: folderRec, artifactOwnerUserId: report.ownerUserId, ctx: aclCtx })
-  ) {
+  if (!(await canRunReport(em, report, access))) {
     return NextResponse.json(
       { error: { code: 'REPORT_FOLDER_FORBIDDEN', message: 'You do not have access to this report' } },
       { status: 403 },
@@ -115,7 +73,6 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const definition = report.definitionJson as ReportDefinition
-
   const params = parsedBody.data.params ?? {}
   if (parsedBody.data.embedId) {
     const embed = await loadScopedEmbed(em, parsedBody.data.embedId, { type: 'report', id: report.id }, access)
@@ -125,11 +82,53 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     const missing = findMissingBoundParams(embed.paramBindingsJson as EmbedBindings, params)
     if (missing.length) return embedBindingMissingResponse(missing)
   }
-  const requestedMode = parsedBody.data.mode
+  const tier = parsedBody.data.tier ?? 'run'
   const parameterDefs = (report.parametersJson as ParameterDef[] | undefined) ?? undefined
+  const fingerprint = visibilityFingerprint({ dataset, userFeatures, userId: access.userId })
+
+  const escalate = async (reason: string, estimatedRows: number | null) => {
+    const dispatched = await dispatchAsyncRun({ em, report, access, params, visibilityFingerprint: fingerprint, container })
+    return NextResponse.json(
+      {
+        mode: 'async',
+        status: 'escalated',
+        executionId: dispatched.executionId,
+        progressJobId: dispatched.progressJobId,
+        deduplicated: dispatched.deduplicated,
+        reason,
+        estimatedRows,
+      },
+      { status: 202 },
+    )
+  }
+
+  if (parsedBody.data.mode === 'async') return escalate('requested', null)
+
+  // Materialised results answer in one indexed read (aggregates only).
+  let materializationHint: string | null = null
+  if (!parsedBody.data.refresh && report.materializationJson && definition.type !== 'flat_list') {
+    const read = await readMaterializedResult({ em, report, dataset, params, userFeatures, userId: access.userId })
+    if (read.hit) {
+      if (read.stale) {
+        void getMaterializeRefreshQueue()
+          .enqueue({ tenantId: access.tenantId, organizationId, materializationId: read.materializationId })
+          .catch(() => undefined)
+      }
+      await markArtifactExecuted(em, 'report', report.id, access)
+      return NextResponse.json({
+        mode: 'sync',
+        status: 'ok',
+        executionId: report.id,
+        rows: read.result.rows,
+        total: read.result.total,
+        meta: { ...read.result.meta, cached: false, tier },
+      })
+    }
+    materializationHint = read.hint
+  }
 
   const queryEngine = container.resolve('queryEngine') as QueryEngine
-  const executionInput = {
+  const executionInput: ExecutionInput = {
     dataset,
     definition,
     userFeatures,
@@ -139,60 +138,58 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     params,
     parameterDefs,
     page: parsedBody.data.page,
+    cursor: parsedBody.data.cursor,
+    pageSize: parsedBody.data.pageSize,
     aggregateDeps: { em, container },
-  }
-
-  // Size probe (pageSize: 1 → total) decides sync vs async for flat lists.
-  // Aggregates run in SQL and return 0 here (cost guard: spec 3).
-  let estimatedRows = 0
-  try {
-    estimatedRows = requestedMode === 'async' ? 0 : await estimateReportRows(queryEngine, executionInput)
-  } catch (err) {
-    const userError = runErrorResponse(err)
-    if (userError) return userError
-    if (!(err instanceof FieldAclDeniedError)) throw err
-  }
-  const asyncDecision =
-    definition.type === 'flat_list' && requestedMode !== 'async'
-      ? null
-      : shouldDispatchAsync(estimatedRows, requestedMode)
-  if (asyncDecision) {
-    const executionId = await dispatchAsyncRun({ em, report, access, params })
-    return NextResponse.json(
-      {
-        mode: 'async',
-        executionId,
-        reason: asyncDecision.reason,
-        estimatedRows: asyncDecision.estimatedRows,
-        cap: asyncDecision.cap,
-      },
-      { status: 202 },
-    )
+    signal: req.signal,
   }
 
   let cacheService: ReportsCacheService | null = null
-  try {
-    cacheService = container.resolve('cacheService') as ReportsCacheService
-  } catch {
-    cacheService = null
+  if (!parsedBody.data.refresh) {
+    try {
+      cacheService = container.resolve('cacheService') as ReportsCacheService
+    } catch {
+      cacheService = null
+    }
   }
   try {
-    const out = await executeReportCached(
-      queryEngine,
-      executionInput,
-      {
-        cache: cacheService,
-        reportId: report.id,
-        dataset,
-      },
-    )
+    const outcome = await runInTier({
+      tier,
+      input: executionInput,
+      execute: (attempt) =>
+        executeReportCached(queryEngine, attempt, {
+          cache: cacheService,
+          reportId: report.id,
+          dataset,
+          ttlMs: resolveCacheTtlMs(report.cacheTtlSeconds),
+        }),
+    })
+    if (outcome.status === 'escalate') return escalate(outcome.reason, outcome.estimateRows)
+    if (outcome.status === 'too_heavy') {
+      return NextResponse.json({
+        mode: 'sync',
+        status: 'too_heavy',
+        executionId: report.id,
+        rows: [],
+        total: 0,
+        meta: { tier, reason: outcome.reason, estimateRows: outcome.estimateRows },
+      })
+    }
     await markArtifactExecuted(em, 'report', report.id, access)
+    const out = outcome.result
     return NextResponse.json({
       mode: 'sync',
+      status: 'ok',
       executionId: report.id,
       rows: out.rows,
       total: out.total,
-      meta: out.meta,
+      meta: {
+        ...out.meta,
+        tier,
+        mode: outcome.mode,
+        estimateRows: outcome.estimateRows,
+        ...(materializationHint ? { materializationHint } : {}),
+      },
     })
   } catch (err) {
     if (err instanceof FieldAclDeniedError) {
@@ -218,19 +215,21 @@ export const openApi = {
   summary: 'Execute a report',
   methods: {
     POST: {
-      summary: 'Run a report synchronously',
+      summary: 'Run a report in the `run` (default) or `interactive` tier',
       description:
-        'Resolves parameters, applies field-level ACL against the **running** user, translates to a QueryEngine call and returns rows + totals. Supports flat_list directly and grouped/pivot/chart/summary through the in-memory aggregator (capped by OM_REPORTS_INMEMORY_CAP, default 25 000 rows).',
+        'Resolves parameters, applies field-level ACL against the **running** user and runs the report inside its tier budget. A materialised result matching the viewer visibility is served first (`meta.materialized`, `meta.stale`, `meta.asOf`). Otherwise the EXPLAIN cost guard runs; over budget, the `run` tier escalates to an async run (202 with `executionId` + `progressJobId`) and the `interactive` tier answers `status: "too_heavy"`. Flat lists page with a keyset `cursor` (`meta.nextCursor`); `meta.totalIsFloor` marks a capped total (use `POST /count`). Busy tenants get 429 `reports_busy` with `Retry-After`.',
       tags: [reportsTag],
       responses: [
-        { status: 200, description: 'Sync execution result' },
-        { status: 202, description: 'Dispatched to the async worker (over the in-memory cap, or mode=async); poll GET /api/reports/executions/:executionId' },
+        { status: 200, description: 'Sync result (`status: "ok"`) or `status: "too_heavy"` (interactive tier)' },
+        { status: 202, description: 'Escalated or requested async run; follow `progressJobId` or poll GET /api/reports/executions/:executionId' },
       ],
       errors: [
         { status: 400, description: 'Invalid run body, `parameter_required` / `parameter_invalid`, `unsupported_filter`, or `embed_binding_missing` (embedId given and a record-field-bound parameter is empty)', schema: reportsErrorSchema },
         { status: 401, description: 'Auth required', schema: reportsErrorSchema },
         { status: 403, description: 'Field-ACL or folder ACL denied', schema: reportsErrorSchema },
         { status: 404, description: 'Report or dataset not found', schema: reportsErrorSchema },
+        { status: 429, description: '`reports_busy`: tenant or user concurrency limit; retry after `Retry-After` seconds', schema: reportsErrorSchema },
+        { status: 499, description: '`report_cancelled`: the request was aborted', schema: reportsErrorSchema },
       ],
     },
   },

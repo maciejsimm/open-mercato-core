@@ -318,11 +318,25 @@ describe('parseExplain', () => {
         Plans: [{ 'Node Type': 'Seq Scan', 'Relation Name': 'sales_orders', 'Plan Rows': 1000000 }],
       },
     }])
-    expect(estimate).toEqual({ rows: 12, cost: 1234.5, seqScans: [{ table: 'sales_orders', rows: 1000000 }] })
+    expect(estimate).toEqual({ rows: 12, cost: 1234.5, seqScans: [{ table: 'sales_orders', rows: 1000000 }], scanRows: 1000000 })
+  })
+
+  test('sums leaf scan rows across index and bitmap scans', () => {
+    const estimate = parseExplain([{
+      Plan: {
+        'Node Type': 'Hash Join', 'Plan Rows': 10,
+        Plans: [
+          { 'Node Type': 'Index Scan', 'Relation Name': 'sales_orders', 'Plan Rows': 300 },
+          { 'Node Type': 'Hash', Plans: [{ 'Node Type': 'Bitmap Heap Scan', 'Relation Name': 'customers', 'Plan Rows': 50 }] },
+        ],
+      },
+    }])
+    expect(estimate.scanRows).toBe(350)
+    expect(estimate.seqScans).toEqual([])
   })
 
   test('accepts the JSON text form', () => {
-    expect(parseExplain(JSON.stringify([{ Plan: { 'Plan Rows': 1, 'Total Cost': 2 } }]))).toEqual({ rows: 1, cost: 2, seqScans: [] })
+    expect(parseExplain(JSON.stringify([{ Plan: { 'Plan Rows': 1, 'Total Cost': 2 } }]))).toEqual({ rows: 1, cost: 2, seqScans: [], scanRows: 0 })
   })
 })
 
@@ -585,7 +599,7 @@ describe('runAggregate — execution', () => {
   test('explain mode returns an estimate instead of rows', async () => {
     const out = await runAggregate(deps(), request({ explainOnly: true }))
     expect(out.rows).toEqual([])
-    expect(out.estimate).toEqual({ rows: 0, cost: 0, seqScans: [] })
+    expect(out.estimate).toEqual({ rows: 0, cost: 0, seqScans: [], scanRows: 0 })
   })
 
   test('statement timeout (57014) becomes ReportTimeoutError', async () => {

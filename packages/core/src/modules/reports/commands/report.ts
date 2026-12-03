@@ -11,6 +11,8 @@ import {
   reportDeleteSchema,
   reportMoveSchema,
   reportUpdateSchema,
+  reportMaterializationUpdateSchema,
+  type ReportMaterializationUpdateInput,
   type ReportCreateInput,
   type ReportDeleteInput,
   type ReportMoveInput,
@@ -23,6 +25,24 @@ import {
   type ReportsCacheService,
 } from '../lib/result-cache'
 import { assertDefinitionSavable, loadAclContext, requireTenant } from './shared'
+import {
+  configureReportMaterialization,
+  invalidateReportMaterializations,
+  MaterializationLimitError,
+  MaterializationUnsupportedError,
+  parseMaterializationPolicy,
+} from '../lib/materialize'
+import { loadDataset } from '../lib/datasets-registry'
+import { getMaterializeRefreshQueue, type MaterializeRefreshJob } from '../lib/queues'
+import { hasFeature } from '@open-mercato/shared/security/features'
+
+async function enqueueMaterializationRefresh(job: MaterializeRefreshJob): Promise<void> {
+  try {
+    await getMaterializeRefreshQueue().enqueue(job)
+  } catch {
+    // The scheduler tick picks due rows up anyway.
+  }
+}
 
 async function invalidateCacheForReport(
   container: { resolve: <T>(name: string) => T },
@@ -138,6 +158,8 @@ const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string 
     if (input.description !== undefined) report.description = input.description ?? null
     if (input.definition !== undefined) report.definitionJson = input.definition
     if (input.parameters !== undefined) report.parametersJson = input.parameters
+    if (input.cacheTtlSeconds !== undefined) report.cacheTtlSeconds = input.cacheTtlSeconds
+    const shapeChanged = input.definition !== undefined || input.parameters !== undefined
     if (input.folderId !== undefined && input.folderId !== report.folderId) {
       // moving folders requires edit on the destination folder
       const dest = await loadAclContext(ctx, em, input.folderId, tenantId, organizationId)
@@ -161,6 +183,10 @@ const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string 
       events: reportEvents,
     })
     await invalidateCacheForReport(ctx.container, report)
+    if (shapeChanged && report.materializationJson) {
+      await invalidateReportMaterializations(em, report)
+      await enqueueMaterializationRefresh({ tenantId, organizationId, reportId: report.id })
+    }
     return { reportId: report.id }
   },
   buildLog: ({ result }) => ({
@@ -266,9 +292,53 @@ const moveReportCommand: CommandHandler<ReportMoveInput, { reportId: string }> =
   }),
 }
 
+const updateMaterializationCommand: CommandHandler<ReportMaterializationUpdateInput, { reportId: string; materializationIds: string[] }> = {
+  id: 'reports.report.materialization.update',
+  async execute(rawInput, ctx) {
+    const input = reportMaterializationUpdateSchema.parse(rawInput)
+    const { tenantId, organizationId, userId } = requireTenant(ctx)
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const report = await em.findOne(Report, { id: input.id, tenantId, organizationId, deletedAt: null } as Record<string, unknown>)
+    if (!report) throw new CrudHttpError(404, { error: 'Report not found' })
+    const { folder, acl } = await loadAclContext(ctx, em, report.folderId, tenantId, organizationId)
+    const perm = resolveArtifactPermission({ folder, artifactOwnerUserId: report.ownerUserId, ctx: acl })
+    if (perm !== 'edit') throw new CrudHttpError(403, { error: 'Forbidden' })
+    if (!hasFeature([...acl.userFeatures], 'reports.materialize')) throw new CrudHttpError(403, { error: 'Forbidden' })
+    const policy = input.policy ? parseMaterializationPolicy(input.policy) : null
+    if (input.policy && !policy) throw new CrudHttpError(400, { error: 'Invalid materialisation policy' })
+    const dataset = await loadDataset(report.datasetId, acl.userFeatures)
+    if (!dataset) throw new CrudHttpError(404, { error: 'Dataset not found' })
+    let materializationIds: string[]
+    try {
+      materializationIds = await configureReportMaterialization({
+        em,
+        report,
+        dataset,
+        policy,
+        access: { userId, tenantId, organizationId, userFeatures: acl.userFeatures, roleIds: acl.roleIds },
+      })
+    } catch (err) {
+      if (err instanceof MaterializationLimitError || err instanceof MaterializationUnsupportedError) {
+        throw new CrudHttpError(err.status, { error: err.message, code: err.code })
+      }
+      throw err
+    }
+    for (const materializationId of materializationIds) {
+      await enqueueMaterializationRefresh({ tenantId, organizationId, materializationId })
+    }
+    return { reportId: report.id, materializationIds }
+  },
+  buildLog: ({ result }) => ({
+    actionLabel: 'Update report materialisation',
+    resourceKind: 'reports.report',
+    resourceId: result.reportId,
+  }),
+}
+
 registerCommand(createReportCommand)
+registerCommand(updateMaterializationCommand)
 registerCommand(updateReportCommand)
 registerCommand(deleteReportCommand)
 registerCommand(moveReportCommand)
 
-export { createReportCommand, updateReportCommand, deleteReportCommand, moveReportCommand }
+export { createReportCommand, updateReportCommand, deleteReportCommand, moveReportCommand, updateMaterializationCommand, enqueueMaterializationRefresh }

@@ -5,7 +5,9 @@ import {
   buildReportCacheTags,
   buildReportInvalidationTags,
   buildUserFeatureFingerprint,
+  datasetDataTag,
   executeReportCached,
+  resolveCacheTtlMs,
   invalidateReportCache,
   type ReportsCacheService,
 } from '../lib/result-cache'
@@ -265,19 +267,20 @@ describe('executeReportCached', () => {
     expect(cache.setCalls).toHaveLength(0)
   })
 
-  it('uses different cache keys for different users (feature fingerprint)', async () => {
+  it('uses different cache keys for users with different field visibility', async () => {
     const cache = makeCache()
     const executor = jest.fn().mockResolvedValue(successResult)
-    await executeReportCached(queryEngineStub, makeInput({ userFeatures: new Set(['reports.view']) }), {
+    const aclDataset = { ...dataset, rowScope: 'organization' as const, fieldAcl: { firstName: ['customers.pii.view'] } }
+    await executeReportCached(queryEngineStub, makeInput({ dataset: aclDataset, userFeatures: new Set(['reports.view']) }), {
       cache,
       reportId: 'r1',
-      dataset,
+      dataset: aclDataset,
       executor,
     })
-    await executeReportCached(queryEngineStub, makeInput({ userFeatures: new Set(['*']) }), {
+    await executeReportCached(queryEngineStub, makeInput({ dataset: aclDataset, userFeatures: new Set(['*']) }), {
       cache,
       reportId: 'r1',
-      dataset,
+      dataset: aclDataset,
       executor,
     })
     expect(executor).toHaveBeenCalledTimes(2)
@@ -305,5 +308,61 @@ describe('invalidateReportCache', () => {
     const removed = await invalidateReportCache(cache, [])
     expect(removed).toBe(0)
     expect(cache.invalidations).toEqual([])
+  })
+})
+
+describe('executeReportCached — visibility fingerprint', () => {
+  const orgDataset = { ...dataset, rowScope: 'organization' as const, fieldAcl: { firstName: ['customers.pii.view'] } }
+
+  it('shares one entry between users with the same relevant features on an organization-scoped dataset', async () => {
+    const cache = makeCache()
+    const executor = jest.fn().mockResolvedValue(successResult)
+    const run = (userId: string, features: string[]) =>
+      executeReportCached(queryEngineStub, makeInput({ dataset: orgDataset, userId, userFeatures: new Set(features) }), {
+        cache,
+        reportId: 'r1',
+        dataset: orgDataset,
+        executor,
+      })
+    await run('u1', ['reports.view', 'customers.pii.view'])
+    const second = await run('u2', ['reports.view', 'customers.pii.view', 'sales.view'])
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(second.meta.cached).toBe(true)
+    expect(second.meta.asOf).toEqual(expect.any(String))
+  })
+
+  it('never shares entries between users on a user-scoped dataset', async () => {
+    const cache = makeCache()
+    const executor = jest.fn().mockResolvedValue(successResult)
+    const userDataset = { ...orgDataset, rowScope: 'user' as const }
+    for (const userId of ['u1', 'u2']) {
+      await executeReportCached(queryEngineStub, makeInput({ dataset: userDataset, userId, userFeatures: new Set(['*']) }), {
+        cache,
+        reportId: 'r1',
+        dataset: userDataset,
+        executor,
+      })
+    }
+    expect(executor).toHaveBeenCalledTimes(2)
+  })
+
+  it('tags entries with the tenant-scoped dataset data tag', async () => {
+    const cache = makeCache()
+    await executeReportCached(queryEngineStub, makeInput(), {
+      cache,
+      reportId: 'r1',
+      dataset,
+      executor: jest.fn().mockResolvedValue(successResult),
+    })
+    expect(cache.setCalls[0].tags).toContain(datasetDataTag('tenant-1', 'customers:person'))
+  })
+})
+
+describe('resolveCacheTtlMs', () => {
+  it('defaults to 5 minutes and clamps to 1 min – 24 h', () => {
+    expect(resolveCacheTtlMs(null)).toBe(5 * 60_000)
+    expect(resolveCacheTtlMs(10)).toBe(60_000)
+    expect(resolveCacheTtlMs(600)).toBe(600_000)
+    expect(resolveCacheTtlMs(10 * 24 * 3600)).toBe(24 * 3600 * 1000)
   })
 })

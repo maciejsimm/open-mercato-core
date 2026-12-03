@@ -3,7 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { InitSetupContext, ModuleSetupConfig, TenantSetupContext } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { ReportFolder, ReportSchedule } from './data/entities'
-import { REPORTS_SCHEDULE_RUNNER_QUEUE } from './lib/queues'
+import { REPORTS_MATERIALIZE_REFRESH_QUEUE, REPORTS_SCHEDULE_RUNNER_QUEUE } from './lib/queues'
 import { REPORTS_EXECUTIONS_PRUNE_QUEUE } from './lib/prune'
 import { computeNextRunAt, parseCadence } from './lib/schedule-cadence'
 
@@ -102,6 +102,21 @@ export function buildReportsSchedulerRegistrations(tenantId: string, tickSeconds
       sourceModule: 'reports',
       isEnabled: true,
     },
+    {
+      id: stableScheduleUuid(`reports:materialize-refresh:${tenantId}`),
+      name: 'Reports materialisation refresh',
+      description: `Every ${tickSeconds}s, refresh materialised report results that are due.`,
+      scopeType: 'tenant',
+      tenantId,
+      scheduleType: 'interval',
+      scheduleValue: `${tickSeconds}s`,
+      targetType: 'queue',
+      targetQueue: REPORTS_MATERIALIZE_REFRESH_QUEUE,
+      targetPayload: {},
+      sourceType: 'module',
+      sourceModule: 'reports',
+      isEnabled: true,
+    },
   ]
 }
 
@@ -162,6 +177,7 @@ export const setup: ModuleSetupConfig = {
       'reports.schedule',
       'reports.export',
       'reports.embed.manage',
+      'reports.materialize',
       'reports.admin',
     ],
     employee: [

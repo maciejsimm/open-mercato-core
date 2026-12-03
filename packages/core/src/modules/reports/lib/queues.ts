@@ -17,6 +17,16 @@ export const REPORTS_SCHEDULE_RUNNER_QUEUE = 'reports-schedule-runner'
 export const REPORTS_SCHEDULE_EXECUTE_QUEUE = 'reports-schedule-execute'
 export const REPORTS_ASYNC_EXECUTE_QUEUE = 'reports-async-execute'
 export const REPORTS_EXPORT_BUILD_QUEUE = 'reports-export-build'
+export const REPORTS_MATERIALIZE_REFRESH_QUEUE = 'reports-materialize-refresh'
+
+/** Refresh job: empty payload = scheduler tick (find due rows); `materializationId` = refresh one row now. */
+export type MaterializeRefreshJob = {
+  tenantId?: string
+  organizationId?: string
+  materializationId?: string
+  /** Refresh every materialisation of this report (definition change, manual refresh). */
+  reportId?: string
+}
 
 export type ScheduleExecuteJob = {
   scheduleId: string
@@ -29,6 +39,8 @@ export type ScheduleExecuteJob = {
 export type AsyncExecuteJob = {
   /** `reports_executions` row created by the dispatching request. */
   executionId?: string
+  /** ProgressJob tracking the run (cancellable). */
+  progressJobId?: string
   /** User the run executes as (live ACL re-resolved in the worker). */
   requestedByUserId?: string
   reportId: string
@@ -96,4 +108,8 @@ export function getAsyncExecuteQueue(): Queue<AsyncExecuteJob> {
 
 export function getExportBuildQueue(): Queue<ExportBuildJob> {
   return getQueue(REPORTS_EXPORT_BUILD_QUEUE, 3) as unknown as Queue<ExportBuildJob>
+}
+
+export function getMaterializeRefreshQueue(): Queue<MaterializeRefreshJob> {
+  return getQueue(REPORTS_MATERIALIZE_REFRESH_QUEUE, 2) as unknown as Queue<MaterializeRefreshJob>
 }

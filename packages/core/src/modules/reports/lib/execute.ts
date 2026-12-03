@@ -10,7 +10,7 @@ import {
   type ReportDefinition,
   type Sort as DslSort,
 } from '@open-mercato/shared/modules/reports/dsl'
-import type { QueryEngine, QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { SortDir, type Filter, type QueryEngine, type QueryOptions } from '@open-mercato/shared/lib/query/types'
 import { buildColumnDescriptors, definitionMeasures, describeField } from './columns'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { bindFiltersToParameters, resolveParameters } from './parameters'
@@ -20,6 +20,9 @@ import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
 import { collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
 import { PIVOT_OTHER_COLUMN, pivotGroupRows, readPivotMaxCols } from './pivot'
+import { buildKeysetFilters, cursorAfterRow, decodeCursor, keysetSort, KEYSET_TIEBREAKER } from './keyset'
+import { readTierConfig, type CostEstimate } from './tiers'
+import { ReportTimeoutError } from './sql/errors'
 import {
   readMaxGroups,
   runAggregate,
@@ -87,6 +90,10 @@ export type ExecutionInput = {
   signal?: AbortSignal
   /** Aggregate over the first N filtered rows only (preview sample mode). */
   sampleRows?: number
+  /** Flat-list keyset cursor (`meta.nextCursor` of the previous page). Wins over `page`. */
+  cursor?: string
+  /** Flat-list page size (≤ 100). */
+  pageSize?: number
 }
 
 export type ExecutionResult = {
@@ -113,6 +120,12 @@ export type ExecutionResult = {
     warnings?: ReportWarning[]
     /** Display labels for fk values in `rows` (`id → label`), resolved with the running user's ACL. */
     fkLabels?: Record<string, string>
+    /** Flat lists: cursor of the next keyset page (absent on the last page). */
+    nextCursor?: string
+    /** Flat lists: `total` is a floor (`OM_LIST_COUNT_CAP`); offer "Count all". */
+    totalIsFloor?: boolean
+    /** Flat lists: page size used. */
+    pageSize?: number
   }
 }
 
@@ -175,22 +188,41 @@ export async function executeFlatList(
     // size and the number of rows a paged run can reach.
     const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
     const limit = typeof flatDefinition.limit === 'number' && flatDefinition.limit > 0 ? flatDefinition.limit : undefined
-    const opts = await profiler.measure('translate', () =>
+    const requestedPageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)))
+    const baseOpts = await profiler.measure('translate', () =>
       translateFlatList(input.definition, input.dataset, {
         tenantId: input.tenantId,
         organizationId: input.organizationId,
         filters: boundFilters,
-        pageSize: Math.min(cap, 100, limit ?? 100),
+        pageSize: Math.min(cap, requestedPageSize, limit ?? 100),
         page: Math.max(1, input.page ?? 1),
         rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
       }),
     )
+    // `id` is always the final sort key: stable paging and a keyset tiebreaker.
+    const order = keysetSort(baseOpts.sort)
+    const selected = new Set(baseOpts.fields ?? [])
+    const extraFields = [KEYSET_TIEBREAKER, ...order.map((entry) => entry.field)].filter((field) => !selected.has(field))
+    const opts: QueryOptions = {
+      ...baseOpts,
+      fields: [...(baseOpts.fields ?? []), ...extraFields],
+      sort: order.map((entry) => ({ field: entry.field, dir: entry.dir === 'desc' ? SortDir.Desc : SortDir.Asc })),
+    }
+    const stripExtras = (row: Record<string, unknown>) => {
+      if (!extraFields.length) return row
+      const out = { ...row }
+      for (const field of extraFields) delete out[field]
+      return out
+    }
 
     // Step 4: run + measure.
     const started = Date.now()
     let rows: Record<string, unknown>[]
     let total: number
     let readAllTruncated = false
+    let totalIsFloor = false
+    let nextCursor: string | undefined
+    const pageSize = opts.page?.pageSize ?? 100
     if (input.readAllPages) {
       const read = await profiler.measure('query.execute', () =>
         readPagesUntilCap(
@@ -200,27 +232,37 @@ export async function executeFlatList(
           limit !== undefined ? Math.min(cap, limit) : cap,
         ),
       )
-      rows = read.rows
+      rows = read.rows.map(stripExtras)
       total = read.total ?? rows.length
       readAllTruncated = read.hitCap && rows.length < (limit ?? Number.POSITIVE_INFINITY)
     } else {
-      const page = Math.max(1, input.page ?? 1)
-      const offset = (page - 1) * (opts.page?.pageSize ?? 100)
+      const cursor = decodeCursor(input.cursor)
+      const keysetFilters = cursor ? buildKeysetFilters(order, cursor) : null
+      const offset = cursor ? cursor.o : (Math.max(1, input.page ?? 1) - 1) * pageSize
       if (limit !== undefined && offset >= limit) {
         rows = []
         total = limit
       } else {
-        const result = await profiler.measure('query.execute', () =>
-          queryEngine.query(input.dataset.entityType, opts),
-        )
-        rows = result.items as Record<string, unknown>[]
-        if (limit !== undefined && offset + rows.length > limit) rows = rows.slice(0, Math.max(0, limit - offset))
-        const reported = typeof result.total === 'number' ? result.total : rows.length
-        total = limit !== undefined ? Math.min(reported, limit) : reported
+        const pageOpts: QueryOptions = keysetFilters
+          ? { ...opts, filters: [...((opts.filters as Filter[] | undefined) ?? []), ...keysetFilters], page: { page: 1, pageSize } }
+          : { ...opts, page: { page: Math.floor(offset / pageSize) + 1, pageSize } }
+        const result = await profiler.measure('query.execute', () => queryEngine.query(input.dataset.entityType, pageOpts))
+        let raw = result.items as Record<string, unknown>[]
+        if (limit !== undefined && offset + raw.length > limit) raw = raw.slice(0, Math.max(0, limit - offset))
+        totalIsFloor = Boolean(result.meta?.listCountCapWarning)
+        const reported = typeof result.total === 'number' ? result.total : raw.length
+        // Under keyset the engine counts the rows after the cursor only.
+        const absolute = keysetFilters ? offset + reported : reported
+        total = limit !== undefined ? Math.min(absolute, limit) : absolute
+        if (limit !== undefined && absolute >= limit) totalIsFloor = false
+        const reached = offset + raw.length
+        const more = raw.length === pageSize && reached < (limit ?? Number.POSITIVE_INFINITY) && (totalIsFloor || reached < total)
+        if (more && raw.length) nextCursor = cursorAfterRow(order, raw[raw.length - 1], reached) ?? undefined
+        rows = raw.map(stripExtras)
       }
     }
     const duration_ms = Date.now() - started
-    const truncated = input.readAllPages ? readAllTruncated : total > cap
+    const truncated = input.readAllPages ? readAllTruncated : false
 
     profiler.end({ rows: rows.length, total, truncated, cap })
     return {
@@ -231,6 +273,9 @@ export async function executeFlatList(
         duration_ms,
         truncated,
         cap,
+        pageSize,
+        ...(nextCursor ? { nextCursor } : {}),
+        ...(totalIsFloor ? { totalIsFloor: true } : {}),
         columns: input.definition.fields.map((key) => {
           const descriptor = describeField(input.dataset, key)
           const override = input.definition.columnFormats?.[key]
@@ -354,13 +399,15 @@ export function readAggregateTimeoutMs(): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_AGGREGATE_TIMEOUT_MS
 }
 
-const DEFAULT_BACKGROUND_AGGREGATE_TIMEOUT_MS = 300_000
-
-/** Statement timeout for worker-run aggregates (`OM_REPORTS_BACKGROUND_TIMEOUT_MS`, default 5 min). */
+/**
+ * Statement timeout for worker-run aggregates: the `async` tier budget
+ * (`OM_REPORTS_ASYNC_TIMEOUT_MS`, default 10 min). The legacy
+ * `OM_REPORTS_BACKGROUND_TIMEOUT_MS` still wins when set.
+ */
 export function readBackgroundAggregateTimeoutMs(): number {
   const raw = process.env.OM_REPORTS_BACKGROUND_TIMEOUT_MS
   const n = raw ? Number(raw) : NaN
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_BACKGROUND_AGGREGATE_TIMEOUT_MS
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : readTierConfig().asyncTimeoutMs
 }
 
 type AggregatedDefinition = Exclude<ReportDefinition, { type: 'flat_list' }>
@@ -761,5 +808,108 @@ async function executeReportRows(
   } catch (err) {
     profiler.end({ error: err instanceof Error ? err.message : String(err) })
     throw err
+  }
+}
+
+// ============================================================================
+// Cost estimate + exact count (execution tiers)
+// ============================================================================
+
+async function bindForSql(input: ExecutionInput): Promise<{ filters: FilterExpr[]; joinedDatasets: Record<string, Dataset> }> {
+  validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
+  const joinedDatasets = await resolveJoinedDatasets(input.definition, input.dataset, input.userFeatures)
+  const now = input.now ?? new Date()
+  const resolved = resolveParameters(input.params, input.parameterDefs, now)
+  return { filters: bindFiltersToParameters(input.definition.filters, resolved, now), joinedDatasets }
+}
+
+function requireAggregateDeps(input: ExecutionInput): AggregateDeps {
+  if (!input.aggregateDeps) throw new Error('[internal] reports: SQL estimates require aggregateDeps ({ em, container })')
+  return input.aggregateDeps
+}
+
+const DEFAULT_EXPLAIN_TIMEOUT_MS = 2_000
+
+/**
+ * Planner estimate (`EXPLAIN`) of the statement a run would issue. Flat lists
+ * are estimated as a `count(*)` over the same filters and scope. Returns
+ * `null` when the statement cannot be explained (dataset not aggregatable in
+ * SQL, e.g. a row-dropping `*.queried` subscriber): the tier's
+ * `statement_timeout` is then the only guard.
+ */
+export async function estimateReportCost(input: ExecutionInput): Promise<CostEstimate | null> {
+  const deps = requireAggregateDeps(input)
+  const { filters, joinedDatasets } = await bindForSql(input)
+  const shape =
+    input.definition.type === 'flat_list'
+      ? { dimensions: [], measures: [{ fn: 'count' as const, alias: 'count' }] }
+      : buildAggregateShape(input.definition)
+  try {
+    const out = await runAggregate(deps, {
+      dataset: input.dataset,
+      joinedDatasets,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      userId: input.userId,
+      userFeatures: [...input.userFeatures],
+      filters,
+      ...shape,
+      timezone: input.timezone ?? 'UTC',
+      timeoutMs: Math.min(input.timeoutMs ?? DEFAULT_EXPLAIN_TIMEOUT_MS, DEFAULT_EXPLAIN_TIMEOUT_MS),
+      signal: input.signal,
+      explainOnly: true,
+    })
+    if (!out.estimate) return null
+    return { scanRows: out.estimate.scanRows, seqScans: out.estimate.seqScans }
+  } catch (err) {
+    if (err instanceof FieldAclDeniedError) throw err
+    if (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'report_cancelled') throw err
+    return null
+  }
+}
+
+/**
+ * Exact row count of a flat list ("Count all"), one SQL `count(*)` with the
+ * same filters, scope and row-level RBAC as the list. Bounded by `timeoutMs`.
+ */
+export async function countFlatList(input: ExecutionInput): Promise<{ total: number; durationMs: number }> {
+  if (input.definition.type !== 'flat_list') throw new Error('[internal] countFlatList only supports flat_list')
+  const deps = requireAggregateDeps(input)
+  const { filters } = await bindForSql(input)
+  const started = Date.now()
+  const out = await runAggregate(deps, {
+    dataset: input.dataset,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    userId: input.userId,
+    userFeatures: [...input.userFeatures],
+    filters,
+    dimensions: [],
+    measures: [{ fn: 'count', alias: 'count' }],
+    timezone: input.timezone ?? 'UTC',
+    timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+    signal: input.signal,
+  })
+  const raw = Number(out.rows[0]?.count ?? 0)
+  const limit = input.definition.limit
+  const total = typeof limit === 'number' && limit > 0 ? Math.min(raw, limit) : raw
+  return { total: Number.isFinite(total) ? total : 0, durationMs: Date.now() - started }
+}
+
+/**
+ * Soft time budget for statements that cannot carry `statement_timeout`
+ * (flat lists run through the QueryEngine). Rejects with
+ * `ReportTimeoutError` when `timeoutMs` elapses; the statement itself is not
+ * cancelled.
+ */
+export async function withSoftTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ReportTimeoutError(timeoutMs)), Math.max(1, timeoutMs))
+  })
+  try {
+    return await Promise.race([work, timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
   }
 }

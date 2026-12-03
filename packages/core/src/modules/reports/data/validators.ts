@@ -371,6 +371,8 @@ export const reportUpdateSchema = z.object({
   description: descriptionSchema.optional().nullable(),
   definition: reportDefinitionSchema.optional(),
   parameters: z.array(parameterDefSchema).optional(),
+  /** Result cache TTL override (60 s – 24 h); null resets to the 5 min default. */
+  cacheTtlSeconds: z.number().int().min(60).max(86_400).nullable().optional(),
   version: z.number().int().min(1).optional(),
 })
 export type ReportUpdateInput = z.infer<typeof reportUpdateSchema>
@@ -394,6 +396,14 @@ export const reportRunSchema = z.object({
   embedId: uuid().optional(),
   mode: z.enum(['sync', 'async']).optional(),
   page: z.number().int().min(1).max(10_000).optional(),
+  /** Flat lists: keyset cursor (`meta.nextCursor` of the previous page). */
+  cursor: z.string().min(1).max(4096).optional(),
+  /** Flat lists: page size (≤ 100). */
+  pageSize: z.number().int().min(1).max(100).optional(),
+  /** Execution tier the caller runs in: `run` (default) or `interactive` (embeds, tile first paint). */
+  tier: z.enum(['interactive', 'run']).optional(),
+  /** Skip the result cache and materialisation (the "Refresh" button). */
+  refresh: z.boolean().optional(),
 })
 export type ReportRunInput = z.infer<typeof reportRunSchema>
 
@@ -406,8 +416,32 @@ export const reportPreviewSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   /** Hard cap on preview rows. Defaults to 10; max 100. */
   limit: z.number().int().min(1).max(100).optional(),
+  /** Flat lists: keyset cursor of the next preview page. */
+  cursor: z.string().min(1).max(4096).optional(),
 })
 export type ReportPreviewInput = z.infer<typeof reportPreviewSchema>
+
+// ---------- Count all (flat lists) ----------
+
+export const reportCountSchema = z.object({
+  params: z.record(z.string(), z.unknown()).optional(),
+})
+export type ReportCountInput = z.infer<typeof reportCountSchema>
+
+// ---------- Materialisation ----------
+
+export const reportMaterializationUpdateSchema = z.object({
+  id: uuid(),
+  /** `null` turns materialisation off. */
+  policy: z
+    .object({
+      refreshPolicy: z.enum(['interval', 'on_change']),
+      intervalMinutes: z.number().int().min(15).max(1440).optional(),
+      parameterSets: z.array(z.record(z.string(), z.unknown())).max(20).optional(),
+    })
+    .nullable(),
+})
+export type ReportMaterializationUpdateInput = z.infer<typeof reportMaterializationUpdateSchema>
 
 // ---------- Dashboards ----------
 

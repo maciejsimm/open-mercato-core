@@ -8,6 +8,7 @@ import {
   ReportCancelledError,
   ReportTimeoutError,
 } from './sql/errors'
+import { ReportsBusyError } from './concurrency'
 
 export type RunErrorBody = {
   error: { code: string; message: string; parameter?: string; parameters?: string[]; fields?: string[] }
@@ -61,6 +62,12 @@ export function classifyRunError(err: unknown): RunErrorBody | null {
 
 /** Response for a user error (400, or the aggregation error's own status), or null when the error is not one. */
 export function runErrorResponse(err: unknown): Response | null {
+  if (err instanceof ReportsBusyError) {
+    return NextResponse.json(
+      { error: { code: err.code, message: err.message } },
+      { status: err.status, headers: { 'Retry-After': String(err.retryAfterSeconds) } },
+    )
+  }
   const body = classifyRunError(err)
   return body ? NextResponse.json(body, { status: runErrorStatus(err) }) : null
 }

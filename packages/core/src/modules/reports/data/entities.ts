@@ -297,6 +297,14 @@ export class Report {
   @Property({ name: 'last_executed_at', type: Date, nullable: true })
   lastExecutedAt?: Date | null
 
+  /** Materialisation policy (`refreshPolicy`, `intervalMinutes`, `parameterSets`); null = not materialised. */
+  @Property({ name: 'materialization_json', type: 'json', nullable: true })
+  materializationJson?: Record<string, unknown> | null
+
+  /** Result cache TTL override in seconds (60 – 86 400); null = default 5 min. */
+  @Property({ name: 'cache_ttl_seconds', type: 'int', nullable: true })
+  cacheTtlSeconds?: number | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
@@ -312,6 +320,8 @@ export class Report {
 @Index({ name: 'reports_executions_schedule_idx', properties: ['scheduleId'] })
 @Index({ name: 'reports_executions_tenant_status_idx', properties: ['tenantId', 'status'] })
 @Index({ name: 'reports_executions_started_at_idx', properties: ['startedAt'] })
+@Index({ name: 'reports_executions_requester_idx', properties: ['tenantId', 'organizationId', 'requestedByUserId', 'createdAt'] })
+@Index({ name: 'reports_executions_dedupe_idx', properties: ['tenantId', 'organizationId', 'reportId', 'paramsHash', 'status'] })
 export class ReportExecution {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -335,7 +345,29 @@ export class ReportExecution {
   paramsHash!: string
 
   @Property({ type: 'text' })
-  status!: 'running' | 'completed' | 'failed' | 'cancelled'
+  status!: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+  /** Execution tier (`async` for background runs; null on rows written before tiers). */
+  @Property({ type: 'text', nullable: true })
+  tier?: 'interactive' | 'run' | 'async' | null
+
+  @Property({ name: 'progress_job_id', type: 'uuid', nullable: true })
+  progressJobId?: string | null
+
+  /** Reserved for attachment-stored results (streaming exports, spec 4). */
+  @Property({ name: 'result_attachment_id', type: 'uuid', nullable: true })
+  resultAttachmentId?: string | null
+
+  @Property({ name: 'cancel_requested_at', type: Date, nullable: true })
+  cancelRequestedAt?: Date | null
+
+  /** When the stored result was computed. */
+  @Property({ name: 'as_of', type: Date, nullable: true })
+  asOf?: Date | null
+
+  /** Visibility fingerprint of the requester at dispatch (deduplication key). */
+  @Property({ name: 'visibility_fingerprint', type: 'text', nullable: true })
+  visibilityFingerprint?: string | null
 
   @Property({ name: 'started_at', type: Date })
   startedAt!: Date
@@ -365,4 +397,71 @@ export class ReportExecution {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'reports_materializations' })
+@Index({ name: 'reports_materializations_scope_idx', properties: ['tenantId', 'organizationId', 'reportId'] })
+export class ReportMaterialization {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'report_id', type: 'uuid' })
+  reportId!: string
+
+  /** Reserved for tile-level materialisation (dashboards v2, spec 5). */
+  @Property({ name: 'dashboard_tile_id', type: 'text', nullable: true })
+  dashboardTileId?: string | null
+
+  @Property({ name: 'params_hash', type: 'text' })
+  paramsHash!: string
+
+  @Property({ name: 'params_json', type: 'json' })
+  paramsJson!: Record<string, unknown>
+
+  @Property({ name: 'visibility_fingerprint', type: 'text' })
+  visibilityFingerprint!: string
+
+  /** User whose live ACL computes the result (the author who configured it, or a dashboard's run-as user). */
+  @Property({ name: 'run_as_user_id', type: 'uuid', nullable: true })
+  runAsUserId?: string | null
+
+  @Property({ name: 'refresh_policy', type: 'text' })
+  refreshPolicy!: 'interval' | 'on_change'
+
+  @Property({ name: 'interval_minutes', type: 'int', nullable: true })
+  intervalMinutes?: number | null
+
+  @Property({ type: 'text' })
+  status!: 'fresh' | 'stale' | 'refreshing' | 'failed'
+
+  /** Stored result (`{ rows, total, meta }`), encrypted like execution results. */
+  @Property({ name: 'result_json', type: 'json', nullable: true })
+  resultJson?: Record<string, unknown> | null
+
+  @Property({ name: 'row_count', type: 'int', nullable: true })
+  rowCount?: number | null
+
+  @Property({ name: 'as_of', type: Date, nullable: true })
+  asOf?: Date | null
+
+  @Property({ name: 'next_refresh_at', type: Date })
+  nextRefreshAt!: Date
+
+  @Property({ name: 'last_error', type: 'text', nullable: true })
+  lastError?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }

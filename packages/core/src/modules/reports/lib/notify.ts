@@ -47,6 +47,11 @@ export async function notifyReportsUser(
   }
 }
 
+/** Report page opening a finished async execution's result. */
+export function executionResultHref(reportId: string, executionId: string): string {
+  return `/backend/reports/${encodeURIComponent(reportId)}?execution=${encodeURIComponent(executionId)}`
+}
+
 export function executionDownloadHref(executionId: string, format = 'csv'): string {
   return `/api/reports/executions/${encodeURIComponent(executionId)}/download?format=${encodeURIComponent(format)}`
 }

@@ -99,7 +99,13 @@ export type AggregateCurrencyInfo = {
   mixed: boolean
 }
 
-export type AggregateEstimate = { rows: number; cost: number; seqScans: { table: string; rows: number }[] }
+export type AggregateEstimate = {
+  rows: number
+  cost: number
+  seqScans: { table: string; rows: number }[]
+  /** Rows the plan reads from its scan nodes (leaf scans summed); drives the cost guard. */
+  scanRows: number
+}
 
 export type AggregateResponse = {
   /** ROLLUP rows carry `_level` (0 = detail, n = subtotal prefix length, -1 = grand total). */
@@ -665,20 +671,25 @@ async function executeGuarded<T>(
 
 type PlanNode = { 'Node Type'?: string; 'Relation Name'?: string; 'Plan Rows'?: number; 'Total Cost'?: number; Plans?: PlanNode[] }
 
+const SCAN_NODE_TYPES = new Set(['Seq Scan', 'Index Scan', 'Index Only Scan', 'Bitmap Heap Scan', 'Parallel Seq Scan'])
+
 export function parseExplain(raw: unknown): AggregateEstimate {
   const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
   const root = (Array.isArray(parsed) ? parsed[0] : parsed) as { Plan?: PlanNode } | undefined
   const plan = root?.Plan
   const seqScans: { table: string; rows: number }[] = []
+  let scanRows = 0
   const walk = (node: PlanNode | undefined) => {
     if (!node) return
-    if (node['Node Type'] === 'Seq Scan' && node['Relation Name']) {
+    const type = node['Node Type'] ?? ''
+    if (type === 'Seq Scan' && node['Relation Name']) {
       seqScans.push({ table: node['Relation Name'], rows: Number(node['Plan Rows'] ?? 0) })
     }
+    if (SCAN_NODE_TYPES.has(type)) scanRows += Number(node['Plan Rows'] ?? 0)
     for (const child of node.Plans ?? []) walk(child)
   }
   walk(plan)
-  return { rows: Number(plan?.['Plan Rows'] ?? 0), cost: Number(plan?.['Total Cost'] ?? 0), seqScans }
+  return { rows: Number(plan?.['Plan Rows'] ?? 0), cost: Number(plan?.['Total Cost'] ?? 0), seqScans, scanRows }
 }
 
 function toNumberOrNull(value: unknown): number | null {

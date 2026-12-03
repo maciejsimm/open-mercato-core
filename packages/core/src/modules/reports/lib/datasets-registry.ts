@@ -31,6 +31,12 @@ async function resolveSource(): Promise<DatasetSource> {
   }
 }
 
+/** Every registered dataset, unfiltered (system paths: cache invalidation, validation). */
+export async function listAllDatasets(): Promise<Dataset[]> {
+  const src = await resolveSource()
+  return src.list()
+}
+
 /**
  * Load every dataset visible to a user with `userFeatures`.
  * Filters by `dataset.requiredFeatures` (any-of). Datasets with no
