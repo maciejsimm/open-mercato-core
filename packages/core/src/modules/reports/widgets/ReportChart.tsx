@@ -73,6 +73,8 @@ export type ReportChartProps = {
   height?: number
   /** Flat `id → label` map from `meta.fkLabels`; FK x-axis / series values render as names. */
   fkLabels?: Readonly<Record<string, string>>
+  /** Drill-down (dashboards): called with the clicked x-axis value of a bar / line / area chart. */
+  onPointClick?: (xValue: string | number) => void
 }
 
 function sameFormatting(a: ReportColumnDescriptor, b: ReportColumnDescriptor): boolean {
@@ -194,6 +196,7 @@ export function ReportChart({
   seriesLabels,
   dataLabels = 'auto',
   height = 320,
+  onPointClick,
   fkLabels,
 }: ReportChartProps) {
   const locale = useOptionalLocale() ?? 'en'
@@ -357,6 +360,13 @@ export function ReportChart({
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
             data={model.data}
+            onClick={onPointClick ? (state: { activeTooltipIndex?: number | string | null } | null) => {
+              const index = Number(state?.activeTooltipIndex)
+              const point = Number.isInteger(index) ? model.data[index] : undefined
+              const value = point ? (point as Record<string, unknown>)[model.index] : undefined
+              if (typeof value === 'string' || typeof value === 'number') onPointClick(value)
+            } : undefined}
+            style={onPointClick ? { cursor: 'pointer' } : undefined}
             margin={{ top: showLabels ? 24 : 12, right: 16, left: 4, bottom: denseX ? 24 : 4 }}
             barCategoryGap={model.data.length <= 4 ? '30%' : '18%'}
           >

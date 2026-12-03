@@ -40,6 +40,10 @@ export type ReportResultViewProps = {
   /** Force a table even for chart / summary reports (dashboard tile `inline` mode with a table preference). */
   preferTable?: boolean
   maxRows?: number
+  /** Drill-down (dashboards): chart point click with the x-axis value. */
+  onDrillPoint?: (xValue: string | number) => void
+  /** Drill-down (dashboards): table row click (grouped / summary rows). */
+  onDrillRow?: (row: Record<string, unknown>) => void
 }
 
 function resolveColumnKeys(rows: Record<string, unknown>[], meta: ReportRunMeta | undefined): string[] {
@@ -61,7 +65,7 @@ export function ReportResultView(props: ReportResultViewProps) {
   )
 }
 
-function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25 }: ReportResultViewProps) {
+function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, onDrillPoint, onDrillRow }: ReportResultViewProps) {
   const t = useT()
   const locale = useOptionalLocale() ?? 'en'
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, [])
@@ -94,7 +98,7 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25 }:
   }
 
   if (!preferTable && definition?.type === 'chart' && definition.chart) {
-    return <ReportChart spec={definition.chart} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} />
+    return <ReportChart spec={definition.chart} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} onPointClick={onDrillPoint} />
   }
 
   const keys = resolveColumnKeys(rows, meta)
@@ -133,7 +137,11 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25 }:
         </thead>
         <tbody>
           {rows.slice(0, maxRows).map((row, idx) => (
-            <tr key={idx} className="border-b border-border/60 last:border-b-0">
+            <tr
+              key={idx}
+              className={onDrillRow ? 'cursor-pointer border-b border-border/60 last:border-b-0 hover:bg-muted/50' : 'border-b border-border/60 last:border-b-0'}
+              onClick={onDrillRow ? () => onDrillRow(row) : undefined}
+            >
               {keys.map((key) => (
                 <td key={key} className="px-3 py-1.5 align-top">{format(row[key], key, row)}</td>
               ))}

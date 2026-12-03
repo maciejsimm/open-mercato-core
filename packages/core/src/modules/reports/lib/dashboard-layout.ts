@@ -86,21 +86,3 @@ export function resolveBreakpointLayout(
   const appended = reflowLayout(missing, cols).map((rect) => ({ ...rect, y: rect.y + bottom }))
   return [...kept, ...appended]
 }
-
-export type ArrowKey = 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'
-
-/** Grid delta for an arrow key (keyboard move/resize, spec 5 §6). */
-export function arrowKeyDelta(key: string): { dx: number; dy: number } | null {
-  switch (key) {
-    case 'ArrowUp':
-      return { dx: 0, dy: -1 }
-    case 'ArrowDown':
-      return { dx: 0, dy: 1 }
-    case 'ArrowLeft':
-      return { dx: -1, dy: 0 }
-    case 'ArrowRight':
-      return { dx: 1, dy: 0 }
-    default:
-      return null
-  }
-}

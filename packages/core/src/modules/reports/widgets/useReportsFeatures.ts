@@ -4,7 +4,7 @@ import * as React from 'react'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
-const REPORTS_UI_FEATURES = ['reports.author', 'reports.export', 'reports.schedule', 'reports.admin', 'reports.materialize'] as const
+const REPORTS_UI_FEATURES = ['reports.author', 'reports.export', 'reports.schedule', 'reports.admin', 'reports.materialize', 'reports.dashboard.run_as', 'reports.dashboard.view_as'] as const
 
 export type ReportsFeatureFlags = {
   isLoading: boolean
@@ -13,11 +13,13 @@ export type ReportsFeatureFlags = {
   canSchedule: boolean
   isAdmin: boolean
   canMaterialize: boolean
+  canSetDashboardRunAs: boolean
+  canViewDashboardAs: boolean
 }
 
 type FeatureCheckResponse = { granted?: string[] }
 
-const LOADING: ReportsFeatureFlags = { isLoading: true, canAuthor: false, canExport: false, canSchedule: false, isAdmin: false, canMaterialize: false }
+const LOADING: ReportsFeatureFlags = { isLoading: true, canAuthor: false, canExport: false, canSchedule: false, isAdmin: false, canMaterialize: false, canSetDashboardRunAs: false, canViewDashboardAs: false }
 
 export function readReportsFeatureFlags(granted: readonly string[] | undefined): ReportsFeatureFlags {
   return {
@@ -27,6 +29,8 @@ export function readReportsFeatureFlags(granted: readonly string[] | undefined):
     canSchedule: hasFeature(granted, 'reports.schedule'),
     isAdmin: hasFeature(granted, 'reports.admin'),
     canMaterialize: hasFeature(granted, 'reports.materialize'),
+    canSetDashboardRunAs: hasFeature(granted, 'reports.dashboard.run_as'),
+    canViewDashboardAs: hasFeature(granted, 'reports.dashboard.view_as'),
   }
 }
 

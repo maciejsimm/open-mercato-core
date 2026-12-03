@@ -79,3 +79,18 @@ export function pixelDeltaToCells(
 export function gridRowCount(tiles: readonly GridRect[]): number {
   return tiles.reduce((max, tile) => Math.max(max, tile.y + tile.h), 0)
 }
+
+/**
+ * Target rect for an arrow key on a focused tile: plain arrows move by one
+ * cell, `resize` (Shift) grows / shrinks width and height. `null` for other
+ * keys or when the rect would not change.
+ */
+export function keyboardRect(tile: GridRect, key: string, resize: boolean, cols: number): GridRect | null {
+  const delta = key === 'ArrowUp' ? { dx: 0, dy: -1 } : key === 'ArrowDown' ? { dx: 0, dy: 1 } : key === 'ArrowLeft' ? { dx: -1, dy: 0 } : key === 'ArrowRight' ? { dx: 1, dy: 0 } : null
+  if (!delta) return null
+  const next = clampRect(
+    resize ? { x: tile.x, y: tile.y, w: tile.w + delta.dx, h: tile.h + delta.dy } : { x: tile.x + delta.dx, y: tile.y + delta.dy, w: tile.w, h: tile.h },
+    cols,
+  )
+  return next.x === tile.x && next.y === tile.y && next.w === tile.w && next.h === tile.h ? null : next
+}

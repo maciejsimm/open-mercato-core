@@ -13,7 +13,7 @@ import {
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { GripVertical, MoveDiagonal2 } from 'lucide-react'
-import { clampRect, pixelDeltaToCells, placeTile, type GridRect, type GridTile } from './grid'
+import { clampRect, keyboardRect, pixelDeltaToCells, placeTile, type GridRect, type GridTile } from './grid'
 
 export type GridMetrics = { cols: number; rowHeight: number; gap: number }
 
@@ -34,10 +34,30 @@ function parseDragId(raw: string | number): { kind: 'move' | 'resize'; tileId: s
   return null
 }
 
+/** Width of an element, tracked with `ResizeObserver` (0 until measured). */
+export function useElementWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+  const ref = React.useRef<T | null>(null)
+  const [width, setWidth] = React.useState(0)
+  React.useEffect(() => {
+    const node = ref.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) setWidth(entry.contentRect.width)
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+  return [ref, width]
+}
+
 /**
- * Renders tiles at their stored 12-column `x/y/w/h`. In edit mode the tile
- * header handle moves a tile and the corner handle resizes it; positions snap
- * to grid cells while dragging and colliding tiles are pushed down.
+ * Renders tiles at their `x/y/w/h` for the active breakpoint (`grid.cols`
+ * columns: 12 desktop, 6 tablet, 1 phone). In edit mode the tile header
+ * handle moves a tile and the corner handle resizes it; positions snap to
+ * grid cells while dragging and colliding tiles are pushed down. With the
+ * move handle focused, arrow keys move the tile and Shift + arrow keys resize
+ * it (keyboard alternative to dragging).
  */
 export function DashboardGrid<T extends GridTile>({ tiles, grid, editing, onLayoutChange, renderTile }: DashboardGridProps<T>) {
   const containerRef = React.useRef<HTMLDivElement | null>(null)
@@ -88,7 +108,7 @@ export function DashboardGrid<T extends GridTile>({ tiles, grid, editing, onLayo
     <DndContext sensors={sensors} onDragMove={handleDragMove} onDragEnd={handleDragEnd} onDragCancel={() => setPreview(null)}>
       <div
         ref={containerRef}
-        className="flex flex-col md:grid"
+        className="grid"
         style={{
           gridTemplateColumns: `repeat(${grid.cols}, minmax(0, 1fr))`,
           gridAutoRows: `${grid.rowHeight}px`,
@@ -104,6 +124,11 @@ export function DashboardGrid<T extends GridTile>({ tiles, grid, editing, onLayo
             rowHeight={grid.rowHeight}
             gap={grid.gap}
             renderTile={renderTile}
+            onKeyboard={(key, resize) => {
+              const rect = keyboardRect(tile, key, resize, grid.cols)
+              if (rect) onLayoutChange(placeTile(tiles, tile.id, rect, grid.cols))
+              return rect !== null
+            }}
           />
         ))}
       </div>
@@ -118,9 +143,10 @@ type GridCellProps<T extends GridTile> = {
   rowHeight: number
   gap: number
   renderTile: DashboardGridProps<T>['renderTile']
+  onKeyboard: (key: string, resize: boolean) => boolean
 }
 
-function GridCell<T extends GridTile>({ tile, editing, dragging, rowHeight, gap, renderTile }: GridCellProps<T>) {
+function GridCell<T extends GridTile>({ tile, editing, dragging, rowHeight, gap, renderTile, onKeyboard }: GridCellProps<T>) {
   const t = useT()
   const move = useDraggable({ id: `move:${tile.id}`, disabled: !editing })
   const resize = useDraggable({ id: `resize:${tile.id}`, disabled: !editing })
@@ -132,8 +158,17 @@ function GridCell<T extends GridTile>({ tile, editing, dragging, rowHeight, gap,
       size="xs"
       className="cursor-grab touch-none active:cursor-grabbing"
       aria-label={t('reports.dashboards.detail.tiles.moveHandle', 'Drag to move')}
+      title={t('reports.dashboard.layout.keyboardHint', 'Arrow keys move, Shift + arrow keys resize')}
       {...move.attributes}
       {...move.listeners}
+      onKeyDown={(event: React.KeyboardEvent<HTMLButtonElement>) => {
+        if (event.key.startsWith('Arrow') && onKeyboard(event.key, event.shiftKey)) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        move.listeners?.onKeyDown?.(event)
+      }}
     >
       <GripVertical className="size-4 text-muted-foreground" aria-hidden />
     </IconButton>
