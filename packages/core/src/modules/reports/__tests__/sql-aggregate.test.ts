@@ -37,6 +37,11 @@ import {
 import { UnsupportedFilterError } from '../lib/query-translator'
 import { classifyRunError, runErrorStatus } from '../lib/run-errors'
 
+const tokenLookupMock = jest.fn()
+jest.mock('@open-mercato/shared/lib/search/tokenLookup', () => ({
+  findEntityIdsBySearchTokens: (...args: unknown[]) => tokenLookupMock(...args),
+}))
+
 function compilingDb(): Kysely<any> {
   return new Kysely<any>({
     dialect: {
@@ -481,6 +486,27 @@ describe('prepareAggregatePlan — security contract', () => {
     clearEncryptedLikeFieldsCache()
     await expect(prepareAggregatePlan(encryptedDeps, request({ filters: [{ kind: 'literal', field: 'placed_at', op: 'eq', value: '2026-01-01' }] })))
       .resolves.toBeTruthy()
+  })
+
+  test('text match on an encrypted column resolves ids through search tokens', async () => {
+    tokenLookupMock.mockResolvedValueOnce({ matched: true, ids: ['o-1', 'o-2'] })
+    const p = await prepareAggregatePlan(deps(['customer_reference']), request({
+      filters: [{ kind: 'literal', field: 'customer_reference', op: 'starts_with', value: 'ACME' }],
+    }))
+    expect(tokenLookupMock).toHaveBeenCalledWith(expect.objectContaining({
+      entityType: 'sales:sales_order',
+      query: 'ACME',
+      fields: ['customer_reference'],
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+    }))
+    expect(p.filters).toEqual([{ field: { ref: 'id', kind: 'id', source: 'base', column: 'id' }, op: 'in', value: ['o-1', 'o-2'] }])
+  })
+
+  test('encrypted text match without a usable token index fails closed', async () => {
+    tokenLookupMock.mockResolvedValueOnce({ matched: false, reason: 'search-disabled' })
+    await expect(prepareAggregatePlan(deps(['customer_reference']), request({
+      filters: [{ kind: 'literal', field: 'customer_reference', op: 'contains', value: 'ACME' }],
+    }))).rejects.toThrow(FieldNotAggregatableError)
   })
 
   test('encryption on but the map unreadable fails closed', async () => {

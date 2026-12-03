@@ -25,6 +25,7 @@ import {
 import { getEnrichersForEntity } from '@open-mercato/shared/lib/crud/enricher-registry'
 import { listEntityMetadataFromRegistry } from '@open-mercato/shared/lib/db/entityMetadata'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { findEntityIdsBySearchTokens } from '@open-mercato/shared/lib/search/tokenLookup'
 import { translateFilterExprs, UnsupportedFilterError } from '../query-translator'
 import {
   buildAggregateStatement,
@@ -423,7 +424,28 @@ export async function describeDatasetAggregation(
 // Plan assembly
 // ---------------------------------------------------------------------------
 
-const RANGE_OPS = new Set(['gt', 'gte', 'lt', 'lte', 'like', 'ilike'])
+const RANGE_OPS = new Set(['gt', 'gte', 'lt', 'lte'])
+const TEXT_MATCH_OPS = new Set(['like', 'ilike'])
+
+/**
+ * Text match on an encrypted column: ILIKE over ciphertext matches nothing,
+ * so — like the query engine — resolve ids through the `search_tokens` index
+ * and filter by id. When the index was not consulted the run fails closed.
+ */
+async function resolveEncryptedTextMatch(db: Kysely<any>, req: AggregateRequest, field: ResolvedField, value: unknown): Promise<string[]> {
+  const term = String(value ?? '').replace(/%/g, ' ').trim()
+  const result = await findEntityIdsBySearchTokens({
+    db,
+    entityType: req.dataset.entityType,
+    query: term,
+    fields: field.source === 'base' ? [field.column] : [],
+    scope: { tenantId: req.tenantId, organizationId: req.organizationId },
+  })
+  if (!result.matched) {
+    throw new FieldNotAggregatableError([field.ref], `encrypted text match unavailable (${result.reason})`)
+  }
+  return result.ids
+}
 
 function havingFromFilters(filters: FilterExpr[] | undefined): PlanHaving[] {
   const out: PlanHaving[] = []
@@ -530,11 +552,21 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
   if (!before.ok) throw new AggregateBlockedError(before.errorMessage ?? 'Query blocked by subscriber', before.errorStatus ?? 422)
   const effective = reapplyScopeGuards(before.modifiedQuery ? { ...query, ...before.modifiedQuery } : query, req.tenantId, req.organizationId)
 
-  const filters: PlanFilter[] = normalizeFilters(effective.filters).map((filter) => {
+  const normalized = normalizeFilters(effective.filters)
+  const textMatchesBase = normalized.some((filter) => TEXT_MATCH_OPS.has(String(filter.op)))
+  const baseEncrypted = textMatchesBase ? await encryptedFieldSet(deps, req.dataset.entityType, req.tenantId) : new Set<string>()
+  const filters: PlanFilter[] = []
+  for (const filter of normalized) {
     const field = resolveFilterField(ctx, String(filter.field))
-    if (RANGE_OPS.has(String(filter.op))) guarded.push({ field, use: 'range_filter' })
-    return { field, op: filter.op, value: filter.value, ...(filter.orGroup ? { orGroup: filter.orGroup } : {}) }
-  })
+    const orGroup = filter.orGroup ? { orGroup: filter.orGroup } : {}
+    if (TEXT_MATCH_OPS.has(String(filter.op)) && field.source === 'base' && isEncryptedLikeField(baseEncrypted, field.column)) {
+      const ids = await resolveEncryptedTextMatch(db, req, field, filter.value)
+      filters.push({ field: { ref: 'id', kind: 'id', source: 'base', column: 'id' }, op: 'in', value: ids, ...orGroup })
+      continue
+    }
+    if (RANGE_OPS.has(String(filter.op)) || TEXT_MATCH_OPS.has(String(filter.op))) guarded.push({ field, use: 'range_filter' })
+    filters.push({ field, op: filter.op, value: filter.value, ...orGroup })
+  }
 
   await assertNoEncryptedUse(deps, db, ctx, req.tenantId, guarded)
 
