@@ -1,0 +1,194 @@
+# Reports: Execution Tiers, Live Preview & Materialised Results
+
+> **Status:** Draft (2026-12-02). Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
+> **Decisions applied:** D4 (no read replica yet), D7 (materialised results in scope now).
+
+## TLDR
+
+- Every report execution runs in a **tier** with a time budget: `interactive` (preview, embeds, tile first paint, 3 s), `run` (Run button, refresh, 15 s), `async` (background, 10 min). Over budget never means a hang: interactive degrades to a sample or a "too heavy" state, run escalates to async.
+- A **cost guard** (`EXPLAIN` estimate) decides before a statement starts; **per-tenant and per-user concurrency limits** protect the primary DB; **cancellation** goes from the browser to `pg_cancel_backend`.
+- **Live preview** like Salesforce: auto-preview toggle, manual refresh, display-only edits re-render without a query, sample mode on heavy data.
+- **Flat lists** use keyset paging; totals above the count cap show "10 000+" with "Count all".
+- **Result cache** shared by users with the same data visibility, invalidated by data changes.
+- **Materialised results (D7):** reports and dashboard tiles can be marked "materialised"; a worker precomputes them on a refresh policy and reads serve from the stored result in milliseconds with an "as of" stamp.
+
+## Overview
+
+Spec 2 makes a single aggregate fast. This spec decides when and how statements run, so that many users, heavy reports and 1M-row datasets do not hang the UI or the database.
+
+## Problem Statement
+
+- PR #1 preview runs a full scan 500 ms after every edit and cannot be cancelled (no `AbortController`, `req.signal` unused).
+- The row-count probe is capped at 10 000 and never triggers async.
+- Async runs have no `ProgressJob`, no cancel, no deduplication; results are stored as one jsonb value.
+- Flat lists use `OFFSET`; totals are floors shown as exact.
+- The result cache is per user, 5 min TTL, never invalidated by data changes, and `meta.cached` is never shown.
+- Heavy dashboards recompute every tile for every viewer.
+
+## Proposed Solution
+
+### 1. Tiers
+
+| Tier | Used by | `statement_timeout` | Over budget |
+|---|---|---|---|
+| `interactive` | builder preview, record embeds, dashboard tile first paint | `OM_REPORTS_INTERACTIVE_TIMEOUT_MS` = 3000 | preview: sample mode, then `too_heavy`; embeds/tiles: `too_heavy` state with "Run in background" |
+| `run` | Run button, dashboard refresh, drill-down | `OM_REPORTS_RUN_TIMEOUT_MS` = 15000 | escalate to `async` (202 + `executionId` + `progressJobId`) |
+| `async` | exports, schedules, PDF, materialisation refresh, escalated runs | `OM_REPORTS_ASYNC_TIMEOUT_MS` = 600000 | job fails with a reason and a hint (narrow the date range, add a filter) |
+
+The tier is chosen by the route, never by the definition.
+
+### 2. Cost guard
+
+Before `interactive` and `run`, call `runAggregate({ ..., explainOnly: true })` (or the flat-list equivalent). Escalate pre-emptively when:
+- planner rows to scan > `OM_REPORTS_INTERACTIVE_MAX_SCAN` (2 000 000) for `interactive`, or > `OM_REPORTS_RUN_MAX_SCAN` (20 000 000) for `run`; or
+- the plan has a sequential scan over a table estimated above `OM_REPORTS_SEQSCAN_WARN_ROWS` (5 000 000).
+
+The estimate replaces the `pageSize: 1` probe. `statement_timeout` remains the hard stop when statistics are stale.
+
+### 3. Concurrency and cancellation
+
+- In-process semaphores: per tenant `OM_REPORTS_TENANT_CONCURRENCY` (4) for `interactive` + `run`; per user 2 for `interactive`. Excess requests wait up to 2 s, then return `429 reports_busy` with `Retry-After`.
+- A new preview from the same builder session (`X-Report-Session` header) aborts the previous one server-side.
+- Client: every `apiCall` from builder, dashboards and embeds passes an `AbortController.signal`; unmount and new requests abort old ones.
+- Server: routes pass `req.signal` to the executor; the SQL builder cancels with `pg_cancel_backend`.
+- Async: `POST /api/reports/executions/:id/cancel` sets the `ProgressJob` to cancelling; the worker checks between steps and aborts the running statement; terminal status `cancelled`.
+
+### 4. Live preview
+
+- **Auto-preview toggle** (default on, remembered per user) and a **Refresh** button.
+- Only query-shaping changes (dataset, fields, filters, groupings, measures, parameters, limit, joins) re-run. Display-only changes (column formats, chart type, colours, aliases, conditional formats, column order) re-render from the cached rows on the client. The builder computes a `queryShapeHash` to decide.
+- Preview always runs in `interactive`. If the cost guard or the timeout trips, it re-runs as **sample mode** (`sampleRows = OM_REPORTS_PREVIEW_SAMPLE_ROWS`, 50 000) and labels the result "Preview based on a sample of 50 000 records". If the sample also times out, it shows `too_heavy` with "Run in background".
+- Flat-list preview reads one keyset page of 20 rows.
+- Response `meta`: `mode: 'full' | 'sample'`, `durationMs`, `asOf`, `cached`, `estimateRows`.
+
+### 5. Flat lists
+
+- Keyset paging: cursor = base64url of `(sortValues..., id)`; `id` is always the final tiebreaker sort, which also fixes unstable paging without a declared sort. Page size ≤ 100.
+- Total: exact below `OM_LIST_COUNT_CAP`, else "10 000+" with **Count all** (runs `COUNT(*)` in the `run` tier).
+- Result table moves to `DataTable` with server paging (replaces the plain `<table>` in `ResultView.tsx`).
+
+### 6. Async runs
+
+- `POST /run` with escalation creates a `ProgressJob` and a `reports_executions` row (`tier = 'async'`), enqueues `reports-async-execute`, returns `202 { executionId, progressJobId }`.
+- Deduplication: an identical pending/running execution (same report, `paramsHash`, visibility fingerprint, requester) is reused.
+- Results: aggregates (≤ 10 000 groups) stored inline in `result_json`; flat lists stored as a compressed NDJSON attachment (`result_attachment_id`), paged through `GET /api/reports/executions/:id/result?cursor=`.
+- UI: `ProgressTopBar`; when done, the report page opens the result; notification `reports.execution_ready` links there.
+
+### 7. Result cache
+
+- Key: `(tenantId, organizationId, definitionHash, paramsHash, visibilityFingerprint, mode)`.
+- `visibilityFingerprint` = hash of the sorted features relevant to the dataset (dataset + field ACL features) plus `userId` only when the dataset declares `rowScope: 'user'` (its row visibility depends on the user through `*.querying`). Default `rowScope: 'organization'`. Datasets with any `*.querying` subscriber for the entity must declare `rowScope` explicitly (validated at generate time).
+- TTL default 5 min, per-report override 1 min to 24 h.
+- Invalidation: dataset tag per tenant/org, invalidated by `<entity>.created|updated|deleted` events of the dataset's primary and joined entities, debounced 30 s per tenant.
+- `meta.cached` and `meta.asOf` shown everywhere ("As of 10:42 · Refresh").
+
+### 8. Materialised results (D7)
+
+Salesforce answers heavy dashboards with precomputed component data; this is the equivalent.
+
+- A report (or a dashboard tile) can be marked **materialised** by an author with `reports.materialize`. Settings: refresh policy `interval` (15 min to 24 h) or `on_change` (debounced data-change events, minimum 5 min between refreshes), and the parameter sets to precompute (default parameters only, or listed combinations, max 20).
+- The `reports-materialize-refresh` worker runs each due materialisation in the `async` tier and stores the result in `reports_materializations`, one row per `(reportId, paramsHash, visibilityFingerprint)`.
+- **Identity.** A materialisation is computed for a visibility fingerprint. Viewers whose fingerprint matches read it; others fall back to a live run (with a hint for the author: "materialised for Sales Rep visibility only"). Dashboards running as a specified user (D6, spec 5) materialise once for that user.
+- Reads: `run` and `interactive` check the materialisation first; a hit returns in one indexed read with `meta.materialized = true` and `asOf`. A stale materialisation (older than 2x its interval) is still served, flagged `stale`, and a refresh is enqueued.
+- Limits: `OM_REPORTS_MATERIALIZE_MAX_PER_TENANT` (100 materialisations), result size ≤ 10 000 groups or 5 MB.
+- Invalidation on definition change: the materialisation is dropped and rebuilt.
+
+## Data Models
+
+### ReportExecution (`reports_executions`), changed
+- `tier` text, `progress_job_id` uuid null, `result_attachment_id` uuid null, `cancel_requested_at` timestamptz null, `as_of` timestamptz, `visibility_fingerprint` text.
+- Index `(tenant_id, organization_id, requested_by_user_id, created_at desc)` and `(tenant_id, organization_id, report_id, params_hash, status)` for dedupe.
+
+### ReportMaterialization (`reports_materializations`), new
+- `id` uuid, `tenant_id`, `organization_id`, `report_id` uuid, `dashboard_tile_id` text null, `params_hash` text, `params_json` jsonb, `visibility_fingerprint` text, `run_as_user_id` uuid null, `refresh_policy` text (`interval` | `on_change`), `interval_minutes` int null, `status` text (`fresh` | `stale` | `refreshing` | `failed`), `result_json` jsonb (encrypted, same map as executions), `row_count` int, `as_of` timestamptz, `next_refresh_at` timestamptz, `last_error` text null, `created_at`, `updated_at`, `deleted_at`.
+- Unique `(tenant_id, organization_id, report_id, params_hash, visibility_fingerprint, coalesce(run_as_user_id))`; index `(next_refresh_at) where deleted_at is null`.
+
+### Report (`reports_reports`), changed
+- `materialization_json` jsonb null (policy, intervals, parameter sets), `cache_ttl_seconds` int null.
+
+## API Contracts
+
+| Method & path | Change |
+|---|---|
+| `POST /api/reports/preview` | `X-Report-Session` header; response `status: 'ok' | 'too_heavy'`, `meta.mode`, `meta.asOf`, `meta.cached`; honours `req.signal`; `429 reports_busy` |
+| `POST /api/reports/reports/:id/run` | body `{ params, cursor?, pageSize? }`; 200 or 202 `{ executionId, progressJobId }`; `meta.materialized`, `meta.stale` |
+| `POST /api/reports/reports/:id/count` | new: exact count for flat lists (`run` tier) |
+| `GET /api/reports/executions/:id` | status only (never decrypts results) |
+| `POST /api/reports/executions/:id/cancel` | new; requester or `reports.admin` |
+| `GET /api/reports/executions/:id/result` | new; paged results |
+| `PUT /api/reports/reports/:id/materialization` | new; `reports.materialize`; policy + parameter sets |
+| `POST /api/reports/reports/:id/materialization/refresh` | new; enqueue a refresh |
+
+All with `openApi`, `requireFeatures` and AI/MCP tools (`reports.run_report`, `reports.get_execution`, `reports.cancel_execution`).
+
+## ACL
+
+- New feature `reports.materialize` (granted to `reports.admin` role defaults).
+
+## UI/UX
+
+- Builder header: Auto-preview switch, Refresh button, mode badge (Full / Sample), "As of" + cached indicator.
+- Too-heavy state: `Alert` with estimate ("~3.2M records") and "Run in background".
+- Report settings: Cache TTL and Materialisation section (policy, parameter sets, last refresh, status).
+- Result table: `DataTable`, "10 000+" total with Count all.
+
+## Configuration
+
+| Env | Default |
+|---|---|
+| `OM_REPORTS_INTERACTIVE_TIMEOUT_MS` | 3000 |
+| `OM_REPORTS_RUN_TIMEOUT_MS` | 15000 |
+| `OM_REPORTS_ASYNC_TIMEOUT_MS` | 600000 |
+| `OM_REPORTS_INTERACTIVE_MAX_SCAN` | 2000000 |
+| `OM_REPORTS_RUN_MAX_SCAN` | 20000000 |
+| `OM_REPORTS_SEQSCAN_WARN_ROWS` | 5000000 |
+| `OM_REPORTS_PREVIEW_SAMPLE_ROWS` | 50000 |
+| `OM_REPORTS_TENANT_CONCURRENCY` | 4 |
+| `OM_REPORTS_MATERIALIZE_MAX_PER_TENANT` | 100 |
+
+## Implementation Plan
+
+### Phase 1: Tiers and safety
+1. Tier resolver + `statement_timeout` per tier; cost guard; semaphores; `429`.
+2. Cancellation: client signals, `req.signal`, `pg_cancel_backend`, session-based abort of previous preview.
+
+### Phase 2: Preview and flat lists
+1. Auto-preview toggle, `queryShapeHash`, local re-render for display-only changes.
+2. Sample mode + too-heavy state.
+3. Keyset paging, Count all, `DataTable`.
+
+### Phase 3: Async and cache
+1. `ProgressJob` integration, dedupe, cancel endpoint, paged results, attachment storage for flat lists.
+2. Cache key by visibility fingerprint, `rowScope` declaration + generator validation, tag invalidation with debounce, UI "As of".
+
+### Phase 4: Materialised results
+1. Entity + migration + encryption map entry.
+2. Refresh worker (interval + on_change), scheduler registration, limits.
+3. Read path with stale serving; settings UI; feature `reports.materialize`.
+4. Benchmark: materialised tile read p95 ≤ 200 ms; 20 concurrent dashboard opens.
+
+### Testing Strategy
+- Unit: tier resolution, cost-guard thresholds, fingerprint (same features + `rowScope: organization` -> same key; `rowScope: user` -> different), cursor encode/decode, `queryShapeHash` ignores display-only fields, materialisation due-time maths.
+- Integration: cancel a running preview (backend gone in `pg_stat_activity`), escalation to async, async cancel, cache invalidation after an order update, materialisation served with `asOf` and refreshed after data change.
+
+## Risks & Impact Review
+
+#### Shared cache or materialisation leaks rows
+- **Scenario:** a dataset narrows rows per user through `*.querying` but is cached at organization level.
+- **Severity:** High
+- **Mitigation:** datasets on entities with `*.querying` subscribers must declare `rowScope`; generator fails otherwise; integration test with a per-user subscriber.
+- **Residual risk:** a wrong `rowScope: 'organization'` declaration; code review rule.
+
+#### Materialisation refresh load
+- **Scenario:** many `on_change` materialisations refresh during a bulk import.
+- **Severity:** Medium
+- **Mitigation:** 5 min minimum interval, per-tenant limit, async queue concurrency 2, debounce.
+
+#### Stale data shown as current
+- **Severity:** Medium
+- **Mitigation:** `asOf` always visible; stale flag; refresh button.
+
+## Changelog
+
+### 2026-12-02
+- Draft created (decisions D4, D7).
