@@ -9,7 +9,10 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ReportExecution, type Report, type ReportDashboard } from '../data/entities'
-import { dashboardLayoutSchema } from '../data/validators'
+import { dashboardLayoutSchema, type DashboardTileInput } from '../data/validators'
+import { runDashboardTile } from './dashboard-tile-run'
+import { parseDashboardFilters } from './dashboard-filters'
+import { markdownToPlainText } from './markdown'
 import { resolveAccessForUser, type ReportsAccess } from './access'
 import { hashParams, tryResolveProgressService, type ReportsProgressService } from './async-run'
 import { mapWithConcurrency, mergeTileParams } from './dashboard-params'
@@ -310,6 +313,11 @@ async function buildDashboardFile(args: {
       error: translate(`reports.pdf.tileError.${code}`, translate('reports.pdf.tileError.generic', 'This tile could not be rendered.')),
     })
     try {
+      if (tile.kind !== 'report' || !tile.reportId) {
+        const built = await buildNonReportPdfTile(tile, { ...args, now, queryEngine })
+        if (tile.reportId && !built.error) rendered.add(tile.reportId)
+        return { ...base, ...built }
+      }
       const report = await loadScopedReport(args.em, tile.reportId, access)
       const title = tile.title || report?.name || translate('reports.pdf.untitledTile', 'Report')
       if (!report) return fail(title, 'not_found')
@@ -624,4 +632,53 @@ async function isCancelledNow(em: EntityManager, executionId: string, scope: { t
   } catch {
     return false
   }
+}
+
+/**
+ * Dashboards v2 tile kinds in the PDF (spec 5 §2): text prints its plain
+ * text, metric / gauge print their value (with target and comparison) and a
+ * record list prints its rows. They run through the shared tile runner as
+ * the exporting user.
+ */
+async function buildNonReportPdfTile(
+  tile: DashboardTileInput,
+  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; params: Record<string, unknown>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine },
+): Promise<Omit<DashboardPdfTile, 'x' | 'y' | 'w' | 'h'>> {
+  const { translate } = args
+  const title = tile.title || translate(`reports.dashboard.tile.kind.${tile.kind}`, tile.kind)
+  if (tile.kind === 'text') {
+    return { title, metrics: [{ label: '', value: markdownToPlainText(tile.text?.markdown ?? '') }] }
+  }
+  const result = await runDashboardTile(tile, {
+    em: args.em.fork(),
+    container: args.ctx,
+    queryEngine: args.queryEngine,
+    cacheService: null,
+    now: args.now,
+    dashboardId: args.dashboard.id,
+    runAccess: args.access,
+    viewerAccess: args.access,
+    dashboardParams: args.params,
+    filterConfig: parseDashboardFilters(args.dashboard.filtersJson),
+    tier: 'run',
+    refresh: false,
+    signal: args.signal,
+  })
+  if (result.status !== 'ok') {
+    const code = result.status === 'forbidden' ? 'forbidden' : 'generic'
+    return { title, error: translate(`reports.pdf.tileError.${code}`, translate('reports.pdf.tileError.generic', 'This tile could not be rendered.')) }
+  }
+  const number = (value: number | null) => (value === null ? '—' : value.toLocaleString(args.locale))
+  if (result.metric) {
+    const metrics = [{ label: result.metric.label ?? title, value: number(result.metric.value) }]
+    if (result.metric.target !== null) metrics.push({ label: translate('reports.dashboard.metric.target', 'Target'), value: number(result.metric.target) })
+    if (result.metric.previous !== null) metrics.push({ label: translate('reports.dashboard.metric.previous', 'Previous period'), value: number(result.metric.previous) })
+    return { title, metrics }
+  }
+  if (result.gauge) {
+    return { title, metrics: [{ label: title, value: `${number(result.gauge.value)} (${number(result.gauge.min)} – ${number(result.gauge.max)})` }] }
+  }
+  const columns = result.recordList?.columns ?? []
+  const rows = (result.rows ?? []).map((row) => ({ cells: columns.map((column) => (row[column] === null || row[column] === undefined ? '' : String(row[column]))) }))
+  return { title, table: { headers: columns, numericColumns: [], rows, shown: rows.length, total: result.total ?? rows.length } }
 }

@@ -12,6 +12,10 @@
  *   download URL once the file is ready.
  * - `reports.cancel_execution` — cancels a pending/running execution (mutation,
  *   gated by the pending-action approval contract).
+ * - `reports.list_dashboards` / `reports.run_dashboard_tile` — dashboards v2
+ *   (spec `2026-12-02-reports-dashboards-v2.md`): list visible dashboards with
+ *   their tiles and filters, and run one tile (as the viewer or the
+ *   dashboard's run-as user, with the viewer's field ACL intersected).
  *
  * Every tool calls the module's own HTTP routes in-process through the AI API
  * operation runner, so folder ACL, field ACL, the tier budgets, concurrency
@@ -274,11 +278,129 @@ const cancelExecutionTool: ReportsAiToolDefinition<ExecutionInput> = {
   },
 }
 
+const listDashboardsInput = z.object({
+  q: z.string().trim().max(200).optional().describe('Filter dashboards by name.'),
+  folderId: z.string().uuid().optional().describe('Only dashboards in this folder.'),
+})
+type ListDashboardsInput = z.infer<typeof listDashboardsInput>
+
+type DashboardListBody = {
+  items?: Array<{
+    id: string
+    name: string
+    description?: string | null
+    folderId?: string
+    permission?: string
+    layout?: { tiles?: Array<{ id: string; kind?: string; title?: string; reportId?: string }> } | null
+    filters?: { filters?: Array<{ id: string; label: string; mode: string }> }
+    runAsMode?: string
+    refreshIntervalMinutes?: number | null
+  }>
+  total?: number
+}
+
+const listDashboardsTool: ReportsAiToolDefinition<ListDashboardsInput> = {
+  name: 'reports.list_dashboards',
+  displayName: 'List dashboards',
+  description:
+    'Lists dashboards the caller can open (folder access applied), each with its tiles (id, kind, title, report id), its filters (id, label, mode) and whether it runs as the viewer or as a specified user. Use the tile ids with `reports.run_dashboard_tile`.',
+  inputSchema: listDashboardsInput as z.ZodType<ListDashboardsInput>,
+  requiredFeatures: ['reports.view'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = listDashboardsInput.parse(rawInput)
+    const query: Record<string, string> = { pageSize: '50' }
+    if (input.q) query.q = input.q
+    if (input.folderId) query.folderId = input.folderId
+    const response = await runnerFactory(ctx).run<DashboardListBody>({ method: 'GET', path: '/reports/dashboards', query })
+    if (!response.success) throw failure(response, 'Failed to list dashboards')
+    const items = response.data?.items ?? []
+    return {
+      total: response.data?.total ?? items.length,
+      dashboards: items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        description: item.description ?? null,
+        permission: item.permission ?? null,
+        runAsMode: item.runAsMode ?? 'viewer',
+        refreshIntervalMinutes: item.refreshIntervalMinutes ?? null,
+        tiles: (item.layout?.tiles ?? []).map((tile) => ({ id: tile.id, kind: tile.kind ?? 'report', title: tile.title ?? null, reportId: tile.reportId ?? null })),
+        filters: (item.filters?.filters ?? []).map((filter) => ({ id: filter.id, label: filter.label, mode: filter.mode })),
+      })),
+    }
+  },
+}
+
+const runDashboardTileInput = z.object({
+  dashboardId: z.string().uuid().describe('Id of the dashboard.'),
+  tileId: z.string().min(1).max(80).describe('Tile id from `reports.list_dashboards`.'),
+  params: z.record(z.string(), z.unknown()).optional().describe('Dashboard parameter values, keyed by parameter key.'),
+  filters: z.record(z.string(), z.unknown()).optional().describe('Dashboard filter selections, keyed by filter id (single value, list, or a date range token / { from, to }).'),
+})
+type RunDashboardTileInput = z.infer<typeof runDashboardTileInput>
+
+type TileBody = {
+  status?: string
+  kind?: string
+  rows?: unknown
+  total?: number
+  asOf?: string | null
+  materialized?: boolean
+  metric?: unknown
+  gauge?: unknown
+  recordList?: unknown
+  filters?: unknown
+  error?: { code?: string; message?: string }
+  runAs?: unknown
+}
+
+const runDashboardTileTool: ReportsAiToolDefinition<RunDashboardTileInput> = {
+  name: 'reports.run_dashboard_tile',
+  displayName: 'Run dashboard tile',
+  description:
+    'Runs one dashboard tile and returns its result: rows (at most 50) for report and record-list tiles, `metric` (value, target, tone, comparison with the previous period) or `gauge`. `status` is `ok`, `too_heavy` (run the report in the background with `reports.run_report`), `forbidden` or `error`. Text tiles return no data.',
+  inputSchema: runDashboardTileInput as z.ZodType<RunDashboardTileInput>,
+  requiredFeatures: ['reports.view'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = runDashboardTileInput.parse(rawInput)
+    const response = await runnerFactory(ctx).run<TileBody>({
+      method: 'POST',
+      path: `/reports/dashboards/${encodeURIComponent(input.dashboardId)}/tiles/${encodeURIComponent(input.tileId)}/run`,
+      body: { tier: 'run', params: input.params ?? {}, filters: input.filters ?? {} },
+    })
+    if (!response.success) throw failure(response, `Failed to run tile "${input.tileId}"`)
+    const body = response.data ?? {}
+    const { rows, truncatedForModel } = capRows(body.rows)
+    return {
+      status: body.status ?? 'ok',
+      kind: body.kind ?? null,
+      asOf: body.asOf ?? null,
+      materialized: body.materialized === true,
+      rows,
+      total: typeof body.total === 'number' ? body.total : rows.length,
+      truncatedForModel,
+      metric: body.metric ?? null,
+      gauge: body.gauge ?? null,
+      recordList: body.recordList ?? null,
+      filters: body.filters ?? null,
+      runAs: body.runAs ?? null,
+      error: body.error ?? null,
+    }
+  },
+}
+
 export const aiTools: ReportsAiToolDefinition[] = [
   runReportTool as ReportsAiToolDefinition,
   getExecutionTool as ReportsAiToolDefinition,
   exportReportTool as ReportsAiToolDefinition,
   cancelExecutionTool as ReportsAiToolDefinition,
+  listDashboardsTool as ReportsAiToolDefinition,
+  runDashboardTileTool as ReportsAiToolDefinition,
 ]
 
 export default aiTools

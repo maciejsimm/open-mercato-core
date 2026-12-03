@@ -14,7 +14,7 @@ import { getMaterializeRefreshQueue } from './queues'
 import { canRunReport, loadScopedReport } from './report-access'
 import { classifyRunError } from './run-errors'
 import { mergeTileParams } from './dashboard-params'
-import { appendDefinitionFilters, tileFilterConditions } from './dashboard-filters'
+import { appendDefinitionFilters, tileFilterConditions, type AppliedDashboardFilters } from './dashboard-filters'
 import { bindFiltersToParameters, resolveParameters } from './parameters'
 import {
   TileConfigError,
@@ -207,7 +207,7 @@ async function runReportTile(
   report: Report,
   dataset: Dataset,
   params: Record<string, unknown>,
-  applied: TileRunResult['filters'],
+  applied: AppliedDashboardFilters,
   ctx: TileRunContext,
 ): Promise<TileRunResult> {
   const definition = appendDefinitionFilters(report.definitionJson as ReportDefinition, applied.filters)
@@ -255,7 +255,7 @@ async function runMeasureTile(
   report: Report,
   dataset: Dataset,
   params: Record<string, unknown>,
-  applied: TileRunResult['filters'],
+  applied: AppliedDashboardFilters,
   ctx: TileRunContext,
 ): Promise<TileRunResult> {
   const reportDefinition = report.definitionJson as ReportDefinition
@@ -338,7 +338,7 @@ async function runRecordListTile(tile: DashboardTileInput, ctx: TileRunContext):
   const definition: ReportDefinition = {
     type: 'flat_list',
     fields,
-    filters: [...config.filters, ...applied.filters],
+    filters: [...(config.filters as FilterExpr[]), ...applied.filters],
     sort: config.sort,
     limit: config.limit,
   }
