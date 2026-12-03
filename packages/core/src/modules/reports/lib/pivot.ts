@@ -1,4 +1,5 @@
 import type { Aggregation } from '@open-mercato/shared/modules/reports/dsl'
+import { addDecimals, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { hashKey, type Row } from './aggregator'
 
 /** Output key of the pivot "Other" column (columns beyond the cap). */
@@ -28,13 +29,15 @@ function numeric(value: unknown): number | null {
   return null
 }
 
+/** Exact addition: decimal-string money stays an exact string, plain numbers stay numbers. */
 function addValues(a: unknown, b: unknown): unknown {
-  const left = numeric(a)
-  const right = numeric(b)
-  if (left === null) return b ?? null
-  if (right === null) return a
-  const sum = left + right
-  return typeof a === 'string' || typeof b === 'string' ? String(sum) : sum
+  if (numeric(a) === null) return b ?? null
+  if (numeric(b) === null) return a
+  if (typeof a === 'number' && typeof b === 'number') return a + b
+  const left = parseDecimal(a)
+  const right = parseDecimal(b)
+  if (!left || !right) return a
+  return decimalToString(addDecimals(left, right))
 }
 
 export type PivotGroupsInput = {
