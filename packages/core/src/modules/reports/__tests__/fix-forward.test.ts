@@ -19,7 +19,8 @@ jest.mock('@open-mercato/queue', () => ({ createModuleQueue: jest.fn() }))
 describe('F-A1 — scheduler registration', () => {
   test('runner every tick and prune daily, with stable uuid ids per tenant', () => {
     const regs = buildReportsSchedulerRegistrations('t1', 60)
-    expect(regs.map((r) => r.targetQueue)).toEqual(['reports-schedule-runner', 'reports-executions-prune'])
+    expect(regs.map((r) => r.targetQueue)).toEqual(['reports-schedule-runner', 'reports-executions-prune', 'reports-materialize-refresh'])
+    expect(regs[2]).toMatchObject({ scheduleType: 'interval', scheduleValue: '60s', scopeType: 'tenant', tenantId: 't1' })
     expect(regs[0]).toMatchObject({ scheduleType: 'interval', scheduleValue: '60s', scopeType: 'tenant', tenantId: 't1', sourceModule: 'reports' })
     expect(regs[1]).toMatchObject({ scheduleType: 'cron', scopeType: 'tenant' })
     expect(regs[0].id).toBe(stableScheduleUuid('reports:schedule-runner:t1'))

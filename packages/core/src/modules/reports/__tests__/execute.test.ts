@@ -66,7 +66,12 @@ describe('executeFlatList', () => {
     expect(calls[0].entity).toBe('customers:person')
     expect(calls[0].opts?.tenantId).toBe('t1')
     expect(calls[0].opts?.organizationId).toBe('o1')
-    expect(calls[0].opts?.sort).toEqual([{ field: 'created_at', dir: SortDir.Desc }])
+    expect(calls[0].opts?.sort).toEqual([
+      { field: 'created_at', dir: SortDir.Desc },
+      { field: 'id', dir: SortDir.Asc },
+    ])
+    expect(calls[0].opts?.fields).toEqual(['id', 'status', 'created_at'])
+    expect(out.meta.nextCursor).toBeUndefined()
   })
 
   test('refuses when the running user cannot see a referenced field', async () => {
@@ -132,25 +137,71 @@ describe('executeFlatList', () => {
     ])
   })
 
-  test('marks the result truncated when row count hits the cap', async () => {
+  test('pages with a keyset cursor (id tiebreaker) instead of OFFSET', async () => {
     const def: ReportDefinition = {
       type: 'flat_list',
-      fields: ['id'],
+      fields: ['status'],
       filters: [],
       sort: [],
     }
-    const items = Array.from({ length: 3 }, (_, i) => ({ id: `p_${i}` }))
-    const { engine } = mockEngine(items, 1_000_000)
+    const items = Array.from({ length: 3 }, (_, i) => ({ id: `p_${i}`, status: 'active', created_at: `2026-01-0${3 - i}` }))
+    const { engine, calls } = mockEngine(items, 1_000_000)
+    const first = await executeFlatList(engine, {
+      dataset,
+      definition: def,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      pageSize: 3,
+    })
+    expect(first.meta.truncated).toBe(false)
+    expect(first.meta.pageSize).toBe(3)
+    expect(first.rows).toEqual([{ status: 'active' }, { status: 'active' }, { status: 'active' }])
+    expect(first.meta.nextCursor).toEqual(expect.any(String))
+    const second = await executeFlatList(engine, {
+      dataset,
+      definition: def,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      pageSize: 3,
+      cursor: first.meta.nextCursor,
+    })
+    expect(calls[1].opts?.page).toEqual({ page: 1, pageSize: 3 })
+    expect(calls[1].opts?.filters).toEqual([
+      { field: 'created_at', op: 'lt', value: '2026-01-01', orGroup: 'keyset_0' },
+      { field: 'created_at', op: 'eq', value: '2026-01-01', orGroup: 'keyset_1' },
+      { field: 'id', op: 'gt', value: 'p_2', orGroup: 'keyset_1' },
+    ])
+    expect(second.total).toBe(1_000_003)
+  })
+
+  test('falls back to offset paging when the last row has a null sort value', async () => {
+    const def: ReportDefinition = { type: 'flat_list', fields: ['status'], filters: [], sort: [] }
+    const items = Array.from({ length: 2 }, (_, i) => ({ id: `p_${i}`, status: 'active', created_at: null }))
+    const { engine, calls } = mockEngine(items, 50)
+    const input = { dataset, definition: def, userFeatures: new Set(['customers.view']), tenantId: 't1', organizationId: 'o1', pageSize: 2 }
+    const first = await executeFlatList(engine, input)
+    await executeFlatList(engine, { ...input, cursor: first.meta.nextCursor })
+    expect(calls[1].opts?.page).toEqual({ page: 2, pageSize: 2 })
+    expect(calls[1].opts?.filters).toEqual([])
+  })
+
+  test('flags a capped total as a floor (Count all)', async () => {
+    const def: ReportDefinition = { type: 'flat_list', fields: ['id'], filters: [], sort: [] }
+    const engine = {
+      async query() {
+        return { items: [{ id: 'a' }], total: 10_000, meta: { listCountCapWarning: { entity: 'x', cap: 10_000 } } }
+      },
+    } as unknown as QueryEngine
     const out = await executeFlatList(engine, {
       dataset,
       definition: def,
       userFeatures: new Set(['customers.view']),
       tenantId: 't1',
       organizationId: 'o1',
-      inMemoryCap: 3,
     })
-    expect(out.meta.truncated).toBe(true)
-    expect(out.meta.cap).toBe(3)
+    expect(out.meta.totalIsFloor).toBe(true)
   })
 
   test('passes tenantId + organizationId straight through to the engine', async () => {
