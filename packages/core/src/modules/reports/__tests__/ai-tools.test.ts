@@ -34,7 +34,7 @@ function stubRunner(responses: Array<{ success: boolean; statusCode: number; dat
 afterEach(() => setReportsAiRunnerFactory(null))
 
 describe('reports AI tools', () => {
-  it('declares run/get/export/cancel and the dashboard tools with read features; only cancel is a mutation', () => {
+  it('declares run/get/export/cancel and the dashboard tools with read features; cancel and create_record_embed are mutations', () => {
     expect(aiTools.map((entry) => entry.name)).toEqual([
       'reports.run_report',
       'reports.get_execution',
@@ -42,10 +42,13 @@ describe('reports AI tools', () => {
       'reports.cancel_execution',
       'reports.list_dashboards',
       'reports.run_dashboard_tile',
+      'reports.list_record_embeds',
+      'reports.create_record_embed',
     ])
     expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
-    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution'])
+    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution', 'reports.create_record_embed'])
+    expect(tool('reports.create_record_embed').requiredFeatures).toEqual(['reports.view', 'reports.embed.manage'])
     expect(tool('reports.cancel_execution').loadBeforeRecord).toBeDefined()
   })
 
@@ -163,5 +166,47 @@ describe('reports AI tools', () => {
   it('run_dashboard_tile surfaces API failures', async () => {
     stubRunner([{ success: false, statusCode: 404, error: 'Tile not found' }])
     await expect(tool('reports.run_dashboard_tile').handler({ dashboardId: REPORT_ID, tileId: 'nope' }, ctx)).rejects.toThrow()
+  })
+
+  it('list_record_embeds returns hosts and embeds in one summary', async () => {
+    const run = jest.fn()
+      .mockResolvedValueOnce({ success: true, statusCode: 200, data: { items: [{ spotId: 'detail:customers.company:after-header', hostEntityId: 'customers.company', label: 'Company', placements: { 'after-header': 'a', tab: 'b' }, fields: [{ path: 'company.id', label: 'Company ID', kind: 'id' }], allowsCustomFields: true }] } })
+      .mockResolvedValueOnce({ success: true, statusCode: 200, data: { total: 1, items: [{ id: 'e1', hostSpotId: 'detail:customers.company:after-header', hostEntityId: 'customers.company', artifactType: 'report', artifactId: REPORT_ID, paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } }, placement: 'tab', size: 'compact' }] } })
+    setReportsAiRunnerFactory(() => ({ run }))
+    const result = (await tool('reports.list_record_embeds').handler({ spot: 'detail:customers.company:after-header' }, ctx)) as Record<string, unknown>
+    expect(run).toHaveBeenNthCalledWith(1, { method: 'GET', path: '/reports/embeds/hosts' })
+    expect(run).toHaveBeenNthCalledWith(2, { method: 'GET', path: '/reports/embeds', query: { pageSize: '100', spot: 'detail:customers.company:after-header' } })
+    expect(result).toMatchObject({
+      hosts: [{ spotId: 'detail:customers.company:after-header', placements: ['after-header', 'tab'], allowsCustomFields: true }],
+      total: 1,
+      embeds: [{ id: 'e1', placement: 'tab', size: 'compact', collapsed: false, enabled: true, visibility: null }],
+    })
+  })
+
+  it('create_record_embed posts the embed through the embeds route', async () => {
+    const run = stubRunner([{ success: true, statusCode: 201, data: { id: 'e9', collapsed: true, unindexedFields: ['customer_id'] } }])
+    const result = await tool('reports.create_record_embed').handler({
+      hostSpotId: 'detail:customers.company:after-header',
+      artifactType: 'report',
+      artifactId: REPORT_ID,
+      paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } },
+      placement: 'sidebar',
+      requiredFeatures: ['sales.view'],
+    }, ctx)
+    expect(run).toHaveBeenCalledWith({
+      method: 'POST',
+      path: '/reports/embeds',
+      body: {
+        hostSpotId: 'detail:customers.company:after-header',
+        artifactType: 'report',
+        artifactId: REPORT_ID,
+        paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } },
+        displayTitle: null,
+        placement: 'sidebar',
+        size: 'normal',
+        visibility: { requiredFeatures: ['sales.view'] },
+      },
+    })
+    expect(result).toEqual({ embedId: 'e9', collapsed: true, unindexedFields: ['customer_id'] })
   })
 })

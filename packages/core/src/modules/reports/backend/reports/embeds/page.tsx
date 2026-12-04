@@ -7,7 +7,9 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
-import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -137,11 +139,12 @@ export default function EmbedsListPage() {
       try {
         const payload = { id: embed.id, enabled: !embed.enabled }
         await runMutation({
-          operation: () => apiCallOrThrow('/api/reports/embeds', {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          }),
+          operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(embed.updatedAt), () =>
+            apiCallOrThrow('/api/reports/embeds', {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            })),
           context: { formId: 'reports.embeds.list', resourceKind: 'reports.embed', resourceId: embed.id },
           mutationPayload: payload,
         })
@@ -153,6 +156,7 @@ export default function EmbedsListPage() {
         )
         handleRefresh()
       } catch (err) {
+        if (surfaceRecordConflict(err, t)) return
         const message = err instanceof Error ? err.message : t('reports.embeds.list.toggleError', 'Failed to toggle embed.')
         flash(message, 'error')
       }
@@ -169,10 +173,11 @@ export default function EmbedsListPage() {
       if (!confirmed) return
       try {
         await runMutation({
-          operation: () => apiCallOrThrow(`/api/reports/embeds?id=${encodeURIComponent(embed.id)}`, {
-            method: 'DELETE',
-            headers: { 'content-type': 'application/json' },
-          }),
+          operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(embed.updatedAt), () =>
+            apiCallOrThrow(`/api/reports/embeds?id=${encodeURIComponent(embed.id)}`, {
+              method: 'DELETE',
+              headers: { 'content-type': 'application/json' },
+            })),
           context: { formId: 'reports.embeds.list', resourceKind: 'reports.embed', resourceId: embed.id },
           mutationPayload: { id: embed.id },
         })
@@ -181,6 +186,7 @@ export default function EmbedsListPage() {
         flash(t('reports.embeds.list.deleteSuccess', 'Embed deleted.'), 'success')
         handleRefresh()
       } catch (err) {
+        if (surfaceRecordConflict(err, t)) return
         const message = err instanceof Error ? err.message : t('reports.embeds.list.deleteError', 'Failed to delete embed.')
         flash(message, 'error')
       }

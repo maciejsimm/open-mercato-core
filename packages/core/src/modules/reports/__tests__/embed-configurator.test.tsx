@@ -38,6 +38,7 @@ jest.mock('next/navigation', () => ({
 }))
 
 import EmbedConfiguratorPage from '../backend/reports/embeds/new/page'
+import { coreEmbedHosts } from './support/embed-hosts'
 
 function setup(paramBindings: Record<string, unknown>) {
   apiCallMock.mockImplementation(async (url: string) => {
@@ -58,6 +59,7 @@ function setup(paramBindings: Record<string, unknown>) {
       }
     }
     if (url.startsWith('/api/reports/dashboards')) return { ok: true, status: 200, result: { items: [] } }
+    if (url.startsWith('/api/reports/embeds/hosts')) return { ok: true, status: 200, result: { items: coreEmbedHosts } }
     if (url.startsWith('/api/reports/embeds')) {
       return {
         ok: true,

@@ -2,8 +2,13 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { TextEncoder as NodeTextEncoder } from 'util'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+
+if (typeof globalThis.TextEncoder === 'undefined') {
+  Object.assign(globalThis, { TextEncoder: NodeTextEncoder })
+}
 
 const apiCallMock = jest.fn()
 
@@ -54,6 +59,44 @@ beforeEach(() => {
 })
 
 describe('EmbedCard run', () => {
+  it('defers a collapsed card until it is expanded, and a lazy card until it is visible', async () => {
+    const observers: Array<{ callback: IntersectionObserverCallback }> = []
+    const originalObserver = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
+    Object.assign(globalThis, {
+      IntersectionObserver: class {
+        constructor(callback: IntersectionObserverCallback) { observers.push({ callback }) }
+        observe() {}
+        disconnect() {}
+      },
+    })
+    try {
+      renderWithProviders(
+        <EmbedCard
+          embedId={EMBED_ID}
+          artifactType="report"
+          artifactId={REPORT_ID}
+          paramBindings={{ companyId: { source: 'record-field', recordField: 'company.id' } }}
+          displayTitle="Deals"
+          hostData={{ id: 'p-1', company: { id: 'c-1' } }}
+          preloaded={{ name: 'Deals by owner', definition: null }}
+          defaultCollapsed
+          lazy
+        />,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(runCalls()).toHaveLength(0)
+      fireEvent.click(screen.getByTestId('reports-embed-toggle'))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(runCalls()).toHaveLength(0)
+      act(() => {
+        observers.forEach((observer) => observer.callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver))
+      })
+      await waitFor(() => expect(runCalls()).toHaveLength(1))
+    } finally {
+      Object.assign(globalThis, { IntersectionObserver: originalObserver })
+    }
+  })
+
   it('does not run when a record-field binding resolves empty', async () => {
     renderWithProviders(
       <EmbedCard

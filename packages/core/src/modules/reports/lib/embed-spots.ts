@@ -90,7 +90,7 @@ export function normalizeEmbedHost(declaration: ReportEmbedHostDeclaration): Emb
       path: field.path,
       labelKey: field.labelKey ?? `reports.embedSpots.fields.${field.path}`,
       label: field.label ?? field.path,
-      kind: field.kind === 'custom_field' ? 'text' : field.kind,
+      kind: field.kind,
       ...(field.target ? { target: field.target } : {}),
     })
   }
@@ -453,5 +453,5 @@ export function findUnindexedBindingFields(
       if (!indexed.has(field)) out.add(field)
     }
   }
-  return Array.from(out).sort()
+  return Array.from(out).sort((left, right) => left.localeCompare(right))
 }

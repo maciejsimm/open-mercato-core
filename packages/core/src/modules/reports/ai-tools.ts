@@ -496,7 +496,7 @@ const createRecordEmbedTool: ReportsAiToolDefinition<CreateRecordEmbedInput> = {
   description:
     'Adds a report or dashboard to a record page (e.g. every company page), with its parameters bound to fields of the record so it shows data for the record being viewed. Validated against the declared host fields and the artifact parameters. Requires approval (write).',
   inputSchema: createRecordEmbedInput as z.ZodType<CreateRecordEmbedInput>,
-  requiredFeatures: ['reports.embed.manage'],
+  requiredFeatures: ['reports.view', 'reports.embed.manage'],
   tags: ['write', 'reports'],
   isMutation: true,
   handler: async (rawInput, ctx) => {

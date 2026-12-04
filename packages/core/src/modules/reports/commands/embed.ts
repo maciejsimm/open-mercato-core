@@ -240,6 +240,13 @@ async function restoreEmbed(ctx: CommandRuntimeContext, embedId: string, snapsho
       artifactType: snapshot.artifactType,
       artifactId: snapshot.artifactId,
       paramBindingsJson: snapshot.paramBindings,
+      displayTitle: snapshot.displayTitle,
+      position: snapshot.position,
+      enabled: snapshot.enabled,
+      placement: snapshot.placement,
+      size: snapshot.size,
+      collapsed: snapshot.collapsed,
+      visibilityJson: snapshot.visibility,
       createdAt: new Date(),
       updatedAt: new Date(),
     })

@@ -1,6 +1,6 @@
 # Reports: Record-Page Embeds
 
-> **Status:** Draft (2026-12-02). Spec 6 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache).
+> **Status:** In progress (2026-12-04). Phases 1–4 implemented on PR #1; the Playwright integration test `TC-REPORTS-006` and UI QA with screenshots are still open (they need a running app and Postgres), so this spec is not yet Implemented. Spec 6 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache).
 
 ## TLDR
 
@@ -72,8 +72,9 @@ reportEmbedHosts: [{
 ## Data Models
 
 ### ReportEmbed (`reports_embeds`), changed
-- `placement` text (`after-header` | `tab` | `sidebar`), `size` text, `collapsed` boolean, `sort_order` int, `visibility_json` jsonb, `title` text null.
-- Index `(tenant_id, organization_id, spot_id) where deleted_at is null`.
+- `placement` text default `after-header` (`after-header` | `tab` | `sidebar`), `size` text default `normal` (`compact` | `normal` | `tall`), `collapsed` boolean default false, `visibility_json` jsonb null.
+- Order and title reuse the existing `position` and `display_title` columns (as-built note 4).
+- Index `reports_embeds_scope_spot_idx (tenant_id, organization_id, host_spot_id) where deleted_at is null`.
 
 ## API Contracts
 
@@ -109,12 +110,56 @@ AI/MCP tools: `reports.list_record_embeds`, `reports.create_record_embed` (appro
 - Integration: company page loads embeds lazily (no run request until scrolled), empty binding shows empty state, visibility by feature and by condition, user without folder access sees no card, embed created from the record page appears for other users.
 - Performance: record page with 5 embeds issues 1 render request on load; first visible card ≤ 300 ms on the 1M dataset with an indexed FK.
 
+## Implementation Status
+
+| Phase | Item | Status | Where |
+|---|---|---|---|
+| 1 | Host contract `defineReportEmbedHosts` (spot id, aliases, entity, placements, bindable fields incl. `customFields.*`, sample endpoints) | Done | `packages/shared/src/modules/reports/embed-hosts.ts` |
+| 1 | Hosts declared by customers (person, company, deal), sales (order, quote), catalog (product) | Done | `customers/extension-points.ts`, `sales/extension-points.ts`, `catalog/extension-points.ts` |
+| 1 | Generator plugin → `reports-embed-hosts.generated.ts`; server registry with test seam; normalized host helpers | Done | `reports/generators.ts`, `lib/embed-hosts-registry.ts`, `lib/embed-spots.ts` |
+| 1 | One host widget per placement (`after-header`, Analytics tab, sidebar) injected into every declared spot | Done | `widgets/injection-table.ts`, `widgets/injection/record-embed-{host,tab,sidebar}/` |
+| 2 | `GET /api/reports/embeds/render` (one request per spot + placement; feature- and folder-ACL-filtered; report definitions and dashboard layouts inline) | Done | `api/embeds/render/route.ts`, `lib/embed-render.ts`, `lib/embed-access.ts` |
+| 2 | Lazy cards (`IntersectionObserver`, collapsed cards run on expand), `interactive` tier, "As of", refresh, open link with the record's parameters; empty binding → "No data for this record." | Done | `widgets/injection/record-embed-host/widget.client.tsx` |
+| 2 | `GET /api/reports/embeds` filters by artifact ACL; `enabledOnly` boolean bug fixed; placement/size/collapsed/visibility on create/update | Done | `api/embeds/route.ts`, `data/validators.ts`, `commands/embed.ts` |
+| 2 | Run guard: an embed run is refused when the embed is hidden from the caller by `requiredFeatures` (404) | Done | `api/reports/[id]/run/route.ts`, `lib/dashboard-request.ts` |
+| 3 | In-page configurator dialog ("Customise analytics"): searchable artifact picker, bindings (incl. custom fields), placement, size, collapsed, title, visibility, live preview, delete; optimistic locking | Done | `record-embed-host/EmbedConfiguratorDialog.tsx`, `lib/embed-configurator.ts` |
+| 3 | Visibility: `requiredFeatures` (server, wildcard-aware) + record condition tree (client) | Done | `lib/embed-visibility.ts` |
+| 3 | Embed commands undoable (create / update / delete) | Done | `commands/embed.ts` |
+| 3 | Admin list: spot filter, placement column, version header on toggle/delete; `GET /api/reports/embeds/hosts` | Done | `backend/reports/embeds/page.tsx`, `api/embeds/hosts/route.ts` |
+| 4 | Embedded dashboards: read-only grid with tile titles and charts via the spec-5 per-tile endpoint (`embedId` forwarded) | Done | `record-embed-host/EmbeddedDashboard.tsx`, `useDashboardTiles.ts` |
+| 4 | `compact` related-list chart with total and "View report" | Done | `record-embed-host/CompactReportChart.tsx`, `backend/reports/[id]/page.tsx` |
+| 4 | Index guard: warning in the configurator; new embeds default to collapsed | Done | `lib/embed-spots.ts` (`findUnindexedBindingFields`), `commands/embed.ts` |
+| — | Migration `Migration20261207120000` (+ snapshot) | Done | `reports/migrations/` |
+| — | AI tools `reports.list_record_embeds`, `reports.create_record_embed` (mutation) | Done | `ai-tools.ts` |
+| — | i18n (en/de/es/ko/pl) | Done | `reports/i18n/*.json` |
+| — | Unit tests | Done | `__tests__/record-page-embeds.test.ts`, `embed-spots.test.ts`, `embed-card-run.test.tsx`, `embed-configurator.test.tsx`, `ai-tools.test.ts`, `report-dashboard-widget.test.tsx` |
+| — | Integration test `TC-REPORTS-006` (hosts, render batching per placement, disabled embed, placement/condition validation, empty-binding refusal) | Written, not run | `__integration__/TC-REPORTS-006.spec.ts` |
+| — | Browser checks: lazy loading on a long record page, a second user without folder access, screenshots of the three placements; 1M-row performance target | Open | needs a running app |
+
+## As-built notes
+
+Deviations from the design above, and choices made where the spec was open:
+
+1. **Host ids.** The canonical `spotId` of each host is its existing after-header injection spot id (e.g. `detail:customers.company:after-header`, `crud-form:catalog.product`), so stored embeds keep working without a data migration. `aliases` are supported, and a placement spot id also resolves to its host. Hosts declare `placements` as a map placement → injection spot id (not a list), because each placement lives on a different host spot. `after-header` is mandatory.
+2. **Injection stays static.** Injection tables are static files, so `widgets/injection-table.ts` lists the declared placement spots explicitly; a unit test fails when it drifts from the host declarations. A new host module must add its spots there (or ship its own injection) — the generated registry covers validation, the configurator and the render endpoint.
+3. **Binding and condition evaluation happen on the client.** The record page already holds the record; the render endpoint does not load it (that would need a per-host loader and a second read of a possibly encrypted record). The server enforces everything that protects data: `requiredFeatures` and folder ACL on render, `enabled` + `requiredFeatures` and the empty-binding guard (spec 1, F-A4) on every embed run. The condition is a presentation rule only; it never widens what a user can query. `recordId` is accepted by the render endpoint for future server-side checks.
+4. **Columns.** `sort_order` and `title` reuse the existing `position` and `display_title` columns; no duplicate columns were added.
+5. **Analytics tab.** Injected tabs are static, so the Analytics tab shows for every user with `reports.view` on a host page; with no tab embeds it shows an empty state and, for `reports.embed.manage`, the "Customise analytics" button. The sidebar renders nothing when empty.
+6. **Placements per host.** Sales documents map `tab` to `sales.document.detail.{kind}:tabs` and `sidebar` to the document details surface (`:details`); the catalog product form supports `after-header` only.
+7. **Undo.** The embed commands had no undo; create, update and delete now record snapshots and undo through the standard command undo.
+8. **ACL-filtered list.** `GET /api/reports/embeds` loads up to 1000 embeds of the scope, drops those whose artifact the caller cannot open, and paginates in memory (the folder ACL is not expressible in the query).
+9. **Spot validation moved to the command.** The zod schema accepts any spot string; the command validates it against the generated registry (the registry is async and server-only).
+10. **Index guard** only looks at report `parameter` filters fed by record-field bindings, on datasets marked `large: true`; dashboards are not checked. `collapsed` defaults to the guard's result only when the request does not set it.
+11. **Compact "View report"** opens the report with the bound parameters (`?params=`), not a drill filter; the report page now applies `params` even without `drill`.
+12. **AI tool `reports.create_record_embed`** requires `reports.view` + `reports.embed.manage` and is a mutation (approval via the agent mutation policy); it sets `requiredFeatures` visibility only, not conditions.
+13. **Performance target** (1 render request per placement on load; first card ≤ 300 ms on 1M rows) is designed for but not measured; a host page issues one render request per placement it shows (up to three).
+
 ## Risks & Impact Review
 
 #### Embed widens data scope
 - **Scenario:** binding resolves empty or to a wrong field.
 - **Severity:** High
-- **Mitigation:** empty binding never runs; server-side binding resolution; integration test.
+- **Mitigation:** empty binding never runs (enforced on the server for every embed run); bindings validated against declared host fields; integration test. Bindings resolve on the client (as-built note 3), so a wrong but non-empty field narrows to the wrong record, never widens.
 
 #### Record page slowdown
 - **Severity:** Medium
@@ -124,3 +169,6 @@ AI/MCP tools: `reports.list_record_embeds`, `reports.create_record_embed` (appro
 
 ### 2026-12-02
 - Draft created.
+
+### 2026-12-04
+- Phases 1–4 implemented on PR #1: host contract and generated registry, tab and sidebar placements, batched render endpoint with lazy cards, in-page configurator with visibility rules and undoable commands, embedded dashboards with charts, compact chart, index guard, AI tools. Unit tests added; `TC-REPORTS-006` written. Status: In progress until the integration test and UI QA run against a live app.

@@ -2,19 +2,26 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ParameterDef } from '@open-mercato/shared/modules/reports/dsl'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { defineReportEmbedHosts } from '@open-mercato/shared/modules/reports/embed-hosts'
 import { injectionTable } from '../widgets/injection-table'
+import { coreEmbedHosts as EMBED_HOST_SPOTS } from './support/embed-hosts'
 import {
-  EMBED_HOST_SPOTS,
-  EMBED_HOST_WIDGET_ID,
+  EMBED_PLACEMENT_WIDGET_IDS,
+  REPORT_EMBED_PLACEMENTS,
+  buildEmbedHostList,
+  findUnindexedBindingFields,
+  normalizeEmbedHost,
+  resolveEmbedHost,
+  sampleDetailUrl,
   draftsToBindings,
   suggestBindingDraft,
-  getEmbedHostSpot,
-  getEmbedHostSpotForEntity,
-  isKnownEmbedSpot,
+  getEmbedHostSpot as getHost,
+  getEmbedHostSpotForEntity as getHostForEntity,
+  isKnownEmbedSpot as isKnown,
   readParameterDefs,
   readSampleDetail,
   resolveEmbedParams,
-  validateEmbedConfig,
+  validateEmbedConfig as validate,
   withHostRecordId,
 } from '../lib/embed-spots'
 import { embedCreateSchema, embedUpdateSchema } from '../data/validators'
@@ -23,6 +30,17 @@ import { assertValidEmbedTarget } from '../commands/embed'
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
+jest.mock('../lib/datasets-registry', () => ({
+  listAllDatasets: jest.fn(async () => [
+    { id: 'sales.orders', large: true, indexedFields: ['id', 'organization_id'] },
+  ]),
+}))
+
+const hosts = EMBED_HOST_SPOTS
+const getEmbedHostSpot = (spotId: string | null | undefined) => getHost(hosts, spotId)
+const getEmbedHostSpotForEntity = (entity: string | null | undefined) => getHostForEntity(hosts, entity)
+const isKnownEmbedSpot = (spotId: string | null | undefined) => isKnown(hosts, spotId)
+const validateEmbedConfig = (input: Omit<Parameters<typeof validate>[0], 'hosts'>) => validate({ hosts, ...input })
 
 const mockedFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 
@@ -36,15 +54,25 @@ const params: ParameterDef[] = [
 ]
 
 describe('embed host-spot registry', () => {
-  it('lists exactly the spots the record-embed-host widget is injected into', () => {
-    const injectedSpots = Object.entries(injectionTable)
-      .filter(([, slots]) => {
-        const list = Array.isArray(slots) ? slots : [slots]
-        return list.some((slot) => (typeof slot === 'string' ? slot : slot.widgetId) === EMBED_HOST_WIDGET_ID)
-      })
-      .map(([spotId]) => spotId)
-      .sort()
-    expect(EMBED_HOST_SPOTS.map((spot) => spot.spotId).sort()).toEqual(injectedSpots)
+  it('injects one placement widget into every declared placement spot, and nowhere else', () => {
+    for (const placement of REPORT_EMBED_PLACEMENTS) {
+      const widgetId = EMBED_PLACEMENT_WIDGET_IDS[placement]
+      const injectedSpots = Object.entries(injectionTable)
+        .filter(([, slots]) => {
+          const list = Array.isArray(slots) ? slots : [slots]
+          return list.some((slot) => (typeof slot === 'string' ? slot : slot.widgetId) === widgetId)
+        })
+        .map(([spotId]) => spotId)
+        .sort()
+      const declared = EMBED_HOST_SPOTS.map((spot) => spot.placements[placement]).filter((spot): spot is string => !!spot).sort()
+      expect(declared).toEqual(injectedSpots)
+    }
+  })
+
+  it('declares after-header on every host and canonical ids equal to the after-header spot', () => {
+    for (const spot of EMBED_HOST_SPOTS) {
+      expect(spot.placements['after-header']).toBe(spot.spotId)
+    }
   })
 
   it('gives every spot a label key, a host entity and labelled host fields', () => {
@@ -182,9 +210,21 @@ describe('embed schemas', () => {
     expect(embedCreateSchema.safeParse(base).success).toBe(true)
   })
 
-  it('rejects an unknown spot id on create and update', () => {
-    expect(embedCreateSchema.safeParse({ ...base, hostSpotId: 'detail:customers.task:after-header' }).success).toBe(false)
-    expect(embedUpdateSchema.safeParse({ id: ARTIFACT_ID, hostSpotId: 'nope:spot' }).success).toBe(false)
+  it('leaves the spot registry check to the command and validates placement, size and visibility', () => {
+    expect(embedCreateSchema.safeParse({ ...base, hostSpotId: 'detail:customers.task:after-header' }).success).toBe(true)
+    expect(embedCreateSchema.safeParse({ ...base, hostSpotId: '' }).success).toBe(false)
+    expect(embedCreateSchema.safeParse({ ...base, placement: 'footer' }).success).toBe(false)
+    expect(embedCreateSchema.safeParse({ ...base, placement: 'tab', size: 'tall', collapsed: true }).success).toBe(true)
+    expect(embedUpdateSchema.safeParse({ id: ARTIFACT_ID, size: 'huge' }).success).toBe(false)
+    expect(embedUpdateSchema.safeParse({ id: ARTIFACT_ID, visibility: null }).success).toBe(true)
+    expect(embedCreateSchema.safeParse({
+      ...base,
+      visibility: { requiredFeatures: ['sales.view'], condition: { kind: 'rule', field: 'company.status', op: 'eq', value: 'active' } },
+    }).success).toBe(true)
+    expect(embedCreateSchema.safeParse({
+      ...base,
+      visibility: { condition: { kind: 'rule', field: 'company.status', op: 'regex', value: '.*' } },
+    }).success).toBe(false)
   })
 
   it('accepts literal and record-field bindings', () => {
@@ -223,8 +263,8 @@ describe('assertValidEmbedTarget', () => {
         artifactType: 'report',
         artifactId: ARTIFACT_ID,
         paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } },
-      }),
-    ).resolves.toBe('customers.company')
+      }, hosts),
+    ).resolves.toMatchObject({ hostEntityId: 'customers.company', unindexedFields: [] })
   })
 
   it('rejects a binding to an undeclared parameter with a 400', async () => {
@@ -238,7 +278,7 @@ describe('assertValidEmbedTarget', () => {
           companyId: { source: 'record-field', recordField: 'company.id' },
           stage: { source: 'literal', value: 'won' },
         },
-      }),
+      }, hosts),
     )
     expect(err.status).toBe(400)
     expect(err.body).toEqual(expect.objectContaining({ code: 'EMBED_INVALID' }))
@@ -252,7 +292,7 @@ describe('assertValidEmbedTarget', () => {
         artifactType: 'report',
         artifactId: ARTIFACT_ID,
         paramBindings: {},
-      }),
+      }, hosts),
     )
     expect(err.status).toBe(400)
   })
@@ -265,7 +305,7 @@ describe('assertValidEmbedTarget', () => {
         artifactType: 'report',
         artifactId: ARTIFACT_ID,
         paramBindings: {},
-      }),
+      }, hosts),
     )
     expect(err.status).toBe(400)
     expect(err.body).toEqual(expect.objectContaining({ code: 'EMBED_ARTIFACT_NOT_FOUND' }))
@@ -344,5 +384,127 @@ describe('record page spots', () => {
     expect(withHostRecordId({ id: 'own' }, 'prod-1')).toEqual({ id: 'own' })
     expect(withHostRecordId(null, 'prod-1')).toEqual({ id: 'prod-1' })
     expect(withHostRecordId({ title: 'Mug' }, null)).toEqual({ title: 'Mug' })
+  })
+})
+
+describe('host registry normalization', () => {
+  it('normalizes a declaration: custom-field wildcard, placements, defaults', () => {
+    const [declaration] = defineReportEmbedHosts([{
+      spotId: 'detail:example.thing:after-header',
+      hostEntityId: 'example.thing',
+      placements: { 'after-header': 'detail:example.thing:after-header', tab: 'detail:example.thing:tabs' },
+      bindableFields: [
+        { path: 'id', kind: 'id' },
+        { path: 'customFields.*', kind: 'custom_field' },
+      ],
+    }])
+    const host = normalizeEmbedHost(declaration)
+    expect(host).toMatchObject({
+      spotId: 'detail:example.thing:after-header',
+      aliases: [],
+      labelKey: 'reports.embedSpots.example.thing',
+      placements: { 'after-header': 'detail:example.thing:after-header', tab: 'detail:example.thing:tabs' },
+      sampleDetailShape: 'record',
+      sampleListPath: null,
+      allowsCustomFields: true,
+      fields: [{ path: 'id', kind: 'id', labelKey: 'reports.embedSpots.fields.id', label: 'id' }],
+    })
+    expect(sampleDetailUrl(host, 'x')).toBeNull()
+  })
+
+  it('rejects a declaration without an after-header placement', () => {
+    expect(() => defineReportEmbedHosts([{
+      spotId: 'a',
+      hostEntityId: 'example.thing',
+      placements: { tab: 'b' } as never,
+      bindableFields: [],
+    }])).toThrow('[internal]')
+  })
+
+  it('keeps the first declaration of a spot and resolves aliases and placement spots', () => {
+    const list = buildEmbedHostList(defineReportEmbedHosts([
+      { spotId: 's1', aliases: ['legacy:s1'], hostEntityId: 'example.a', placements: { 'after-header': 's1', sidebar: 's1:sidebar' }, bindableFields: [] },
+      { spotId: 's1', hostEntityId: 'example.dup', placements: { 'after-header': 's1' }, bindableFields: [] },
+    ]))
+    expect(list).toHaveLength(1)
+    expect(getHost(list, 'legacy:s1')?.hostEntityId).toBe('example.a')
+    expect(getHost(list, 's1:sidebar')?.spotId).toBe('s1')
+    expect(resolveEmbedHost(list, { spot: 'nope', entity: 'example.a' })?.spotId).toBe('s1')
+    expect(resolveEmbedHost(list, { spot: null, entity: null })).toBeUndefined()
+  })
+
+  it('fills the sample detail URL template', () => {
+    expect(sampleDetailUrl(getEmbedHostSpot(COMPANY_SPOT)!, 'a b')).toBe('/api/customers/companies/a%20b')
+  })
+})
+
+describe('placement and condition validation', () => {
+  it('rejects a placement the host does not declare', () => {
+    const issues = validateEmbedConfig({
+      hostSpotId: 'crud-form:catalog.product',
+      parameters: [],
+      placement: 'tab',
+    })
+    expect(issues).toEqual([expect.objectContaining({ code: 'unsupported_placement', param: 'tab' })])
+    expect(validateEmbedConfig({ hostSpotId: COMPANY_SPOT, parameters: [], placement: 'sidebar' })).toEqual([])
+  })
+
+  it('rejects condition fields the host does not expose, allowing custom fields', () => {
+    const issues = validateEmbedConfig({
+      hostSpotId: COMPANY_SPOT,
+      parameters: [],
+      condition: {
+        kind: 'group',
+        op: 'and',
+        children: [
+          { kind: 'rule', field: 'company.status', op: 'eq', value: 'active' },
+          { kind: 'rule', field: 'customFields.tier', op: 'eq', value: 'gold' },
+          { kind: 'rule', field: 'company.secret', op: 'is_null' },
+        ],
+      },
+    })
+    expect(issues).toEqual([expect.objectContaining({ code: 'unknown_condition_field', param: 'company.secret' })])
+  })
+
+  it('pre-binds an fk parameter to a matching fk host field', () => {
+    expect(suggestBindingDraft(getEmbedHostSpot(PERSON_SPOT), { key: 'companyId', kind: 'fk' }))
+      .toEqual({ source: 'record-field', recordField: 'profile.companyEntityId' })
+  })
+})
+
+describe('findUnindexedBindingFields', () => {
+  const definition = {
+    filters: [
+      { kind: 'parameter', field: 'customer_id', parameter: 'companyId' },
+      { kind: 'group', children: [{ kind: 'parameter', field: 'id', parameter: 'orderId' }, { kind: 'parameter', field: 'channel', parameter: 'channel' }] },
+      { kind: 'literal', field: 'status' },
+    ],
+  }
+  const bindings = {
+    companyId: { source: 'record-field' as const, recordField: 'company.id' },
+    orderId: { source: 'record-field' as const, recordField: 'id' },
+    channel: { source: 'literal' as const, value: 'web' },
+  }
+
+  it('lists record-bound filter fields a large dataset does not index', () => {
+    expect(findUnindexedBindingFields(definition, { large: true, indexedFields: ['id'] }, bindings)).toEqual(['customer_id'])
+  })
+
+  it('ignores small datasets, literal bindings and missing inputs', () => {
+    expect(findUnindexedBindingFields(definition, { large: false }, bindings)).toEqual([])
+    expect(findUnindexedBindingFields(definition, { large: true, indexedFields: ['id', 'customer_id'] }, bindings)).toEqual([])
+    expect(findUnindexedBindingFields(null, { large: true }, bindings)).toEqual([])
+    expect(findUnindexedBindingFields(definition, null, bindings)).toEqual([])
+  })
+
+  it('collapses new embeds whose bindings hit unindexed fields', async () => {
+    mockedFindOne.mockReset()
+    mockedFindOne.mockResolvedValueOnce({ parametersJson: [{ key: 'companyId', kind: 'fk' }], datasetId: 'sales.orders', definitionJson: definition })
+    await expect(assertValidEmbedTarget({} as EntityManager, { tenantId: 't-1', organizationId: 'o-1' }, {
+      hostSpotId: COMPANY_SPOT,
+      artifactType: 'report',
+      artifactId: ARTIFACT_ID,
+      paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } },
+    }, hosts)).resolves.toMatchObject({ unindexedFields: ['customer_id'] })
   })
 })

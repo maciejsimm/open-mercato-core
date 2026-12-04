@@ -3,7 +3,12 @@
  */
 import * as React from 'react'
 import { screen, waitFor } from '@testing-library/react'
+import { TextEncoder as NodeTextEncoder } from 'util'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+
+if (typeof globalThis.TextEncoder === 'undefined') {
+  Object.assign(globalThis, { TextEncoder: NodeTextEncoder })
+}
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
 
 const apiCallMock = jest.fn()
@@ -94,7 +99,10 @@ describe('reports home-dashboard widget', () => {
       )
     })
     expect(screen.getByText('EMEA revenue')).toBeTruthy()
-    expect(screen.getByText('Open report').closest('a')?.getAttribute('href')).toBe(`/backend/reports/${REPORT_ID}`)
+    const href = screen.getByText('Open report').closest('a')?.getAttribute('href') ?? ''
+    expect(href.startsWith(`/backend/reports/${REPORT_ID}?params=`)).toBe(true)
+    const encoded = new URL(href, 'http://localhost').searchParams.get('params') ?? ''
+    expect(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))).toEqual({ region: 'EMEA' })
   })
 
   it('lists viewable reports and the picked report parameters in settings mode', async () => {
