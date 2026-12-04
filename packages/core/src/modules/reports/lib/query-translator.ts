@@ -20,7 +20,12 @@ export type TranslateContext = {
    * so row-level RBAC (sync `*.querying` subscribers + query enrichers)
    * applies to report reads.
    */
-  rbac?: { userId?: string; userFeatures?: readonly string[] }
+  rbac?: {
+    userId?: string
+    userFeatures?: readonly string[]
+    /** DI resolver handed to `*.querying` subscribers (e.g. a row scope that reads memberships). */
+    resolve?: <T = unknown>(name: string) => T
+  }
 }
 
 const SUPPORTED_OPS: Record<string, Filter['op']> = {
@@ -202,6 +207,7 @@ export function translateFlatList(
           extensions: {
             ...(ctx.rbac.userId ? { userId: ctx.rbac.userId } : {}),
             ...(ctx.rbac.userFeatures ? { userFeatures: [...ctx.rbac.userFeatures] } : {}),
+            ...(ctx.rbac.resolve ? { resolve: ctx.rbac.resolve } : {}),
           },
         }
       : {}),

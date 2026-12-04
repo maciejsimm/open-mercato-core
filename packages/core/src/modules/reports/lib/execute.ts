@@ -186,6 +186,24 @@ export function bindDefinitionFilters(input: Pick<ExecutionInput, 'definition' |
   })
 }
 
+/**
+ * Running-user context for QueryEngine reads (UMES `extensions`): identity,
+ * live features and the DI resolver, so `*.querying` row-level RBAC
+ * subscribers can look up what they need (memberships, settings).
+ */
+function queryRbac(input: Pick<ExecutionInput, 'userId' | 'userFeatures' | 'aggregateDeps'>): {
+  userId?: string
+  userFeatures: string[]
+  resolve?: <T = unknown>(name: string) => T
+} {
+  const container = input.aggregateDeps?.container
+  return {
+    ...(input.userId ? { userId: input.userId } : {}),
+    userFeatures: [...input.userFeatures],
+    ...(container ? { resolve: <T = unknown>(name: string) => container.resolve<T>(name) } : {}),
+  }
+}
+
 function collectFilterFields(filters: readonly FilterExpr[], into: string[]): void {
   for (const filter of filters) {
     if (filter.kind === 'group') collectFilterFields(filter.children, into)
@@ -263,7 +281,7 @@ export async function executeFlatList(
         filters: boundFilters,
         pageSize: Math.min(cap, requestedPageSize, limit ?? 100),
         page: Math.max(1, input.page ?? 1),
-        rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
+        rbac: queryRbac(input),
       }),
     )
     // `id` is always the final sort key: stable paging and a keyset tiebreaker.
@@ -462,7 +480,7 @@ export async function estimateReportRows(queryEngine: QueryEngine, input: Execut
     filters: boundFilters,
     pageSize: 1,
     page: 1,
-    rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
+    rbac: queryRbac(input),
   })
   const probe = await queryEngine.query(input.dataset.entityType, { ...opts, page: { page: 1, pageSize: 1 } })
   if (typeof probe.total === 'number') return probe.total
@@ -1194,7 +1212,7 @@ async function executeFlatListSql(
         organizationId: input.organizationId,
         page: { page: 1, pageSize: Math.min(100, ids.length) },
         includeCustomFields: baseFields.some((field) => field.startsWith('cf:')) ? baseFields.filter((field) => field.startsWith('cf:')).map((field) => field.slice(3)) : false,
-        extensions: { ...(input.userId ? { userId: input.userId } : {}), userFeatures: [...input.userFeatures] },
+        extensions: queryRbac(input),
       })
       const map = new Map<string, Record<string, unknown>>()
       for (const item of result.items as Record<string, unknown>[]) map.set(String(item[KEYSET_TIEBREAKER]), item)
