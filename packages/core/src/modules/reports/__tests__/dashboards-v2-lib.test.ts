@@ -389,7 +389,7 @@ describe('progressive tile queue', () => {
     return { promise, resolve }
   }
 
-  it('runs at most three tiles at once, visible tiles first', async () => {
+  it('runs at most two tiles at once (the per-user interactive slots), visible tiles first', async () => {
     const started: string[] = []
     const gates = new Map<string, ReturnType<typeof deferred>>()
     const queue = createTileQueue({
@@ -402,11 +402,11 @@ describe('progressive tile queue', () => {
     })
     queue.setVisible('t5', true)
     queue.reset(['t1', 't2', 't3', 't4', 't5'])
-    expect(started).toEqual(['t5', 't1', 't2'])
-    expect(queue.state().running).toHaveLength(3)
+    expect(started).toEqual(['t5', 't1'])
+    expect(queue.state().running).toHaveLength(2)
     gates.get('t1')!.resolve()
     await new Promise((done) => setTimeout(done, 0))
-    expect(started).toEqual(['t5', 't1', 't2', 't3'])
+    expect(started).toEqual(['t5', 't1', 't2'])
   })
 
   it('aborts the previous generation on reset and supports retry', async () => {

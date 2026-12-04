@@ -28,7 +28,7 @@ PR #1 has a 12-column `@dnd-kit` grid with move/resize, report-only tiles, dashb
 ### 1. Per-tile execution
 
 - `POST /api/reports/dashboards/:id/tiles/:tileId/run { params, filters }` runs one tile in the `interactive` tier on first paint and the `run` tier on refresh.
-- The page renders the layout immediately, then requests visible tiles first (`IntersectionObserver`), at most 3 in flight per page.
+- The page renders the layout immediately, then requests visible tiles first (`IntersectionObserver`), at most 2 in flight per page (the server's per-user interactive slots).
 - Per-tile states: loading skeleton, result, `too_heavy` ("Run in background"), `forbidden`, error with retry. Materialised tiles (spec 3) return in one read with `asOf`.
 - The all-tiles endpoint stays for PDF and schedules only (concurrency 4, `async` tier).
 
@@ -159,7 +159,7 @@ New keys `reports.dashboard.tile.kind.*`, `reports.dashboard.filters.*`, `report
 | Phase | Item | Status | Where |
 |---|---|---|---|
 | 1 | Per-tile endpoint, one shared tile runner that never throws (per-tile `status` `ok`/`too_heavy`/`forbidden`/`error`) | Done | `api/dashboards/[id]/tiles/[tileId]/run/route.ts`, `lib/dashboard-tile-run.ts`, `lib/dashboard-request.ts` |
-| 1 | Progressive loading: ≤ 3 in flight, visible tiles first (`IntersectionObserver`), `interactive` on first paint, `run` + cache bypass on Refresh, retry, debounced re-run on parameter/filter change | Done | `lib/tile-queue.ts`, `backend/reports/dashboards/[id]/useDashboardTiles.ts` |
+| 1 | Progressive loading: ≤ 2 in flight, visible tiles first (`IntersectionObserver`), `interactive` on first paint, `run` + cache bypass on Refresh, retry, debounced re-run on parameter/filter change | Done | `lib/tile-queue.ts`, `backend/reports/dashboards/[id]/useDashboardTiles.ts` |
 | 1 | All-tiles endpoint on the shared runner, concurrency 4 | Done | `api/dashboards/[id]/run/route.ts` |
 | 1 | Real `summary` (table, ≤ 10 rows) / `chart-only` (no header) variants; mobile order by reflow | Done | `backend/reports/dashboards/[id]/page.tsx`, `lib/dashboard-layout.ts` |
 | 2 | `metric` (target number/parameter, thresholds, previous period / same period last year), `gauge` (SVG, bands), `text` (safe markdown), `record_list` (≤ 5 columns, ≤ 20 rows, record links) | Done | `lib/dashboard-tiles.ts`, `lib/markdown.ts`, `backend/reports/dashboards/[id]/TileKinds.tsx`, `TileSettingsDialog.tsx`, `data/validators.ts` |
@@ -195,6 +195,7 @@ Deviations from the design above, and choices made where the spec was open:
 12. **The dashboard PDF still runs as the exporting user**, not as the run-as user (printing is an export by the requester; spec 4 note 10 stands).
 13. **Breakpoints in the editor:** the layout switcher (Desktop / Tablet / Phone) narrows the canvas to preview `md` / `sm`. Moving a tile there stores that breakpoint's layout; "Reset to automatic layout" removes it. Tiles added after a breakpoint was edited are appended by reflow below the edited ones.
 14. **Keyboard:** a focused tile moves with the arrow keys and resizes with Shift + arrows (one cell per press, clamped to the grid).
+15. **Tile concurrency (QA PERF-06):** the page sends at most 2 tile requests (matching `OM_REPORTS_USER_INTERACTIVE_CONCURRENCY`, default 2), not 3. A result-cache hit answers before the concurrency slot and the `EXPLAIN` guard are taken. A busy server answers the tile with 429 `reports_busy` and `Retry-After`; the tile queue backs off (growing, jittered, max 8 s, 4 retries) instead of rendering an error. Datasets without per-user row rules (sales, catalog, wms, customers entities and deals) declare `rowScope: 'organization'`, so viewers with the same features share one cached result; a registered `*.querying` subscriber turns the scope back to per user.
 
 ## Changelog
 
