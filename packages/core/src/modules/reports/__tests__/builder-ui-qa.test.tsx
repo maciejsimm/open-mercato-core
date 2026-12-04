@@ -88,3 +88,17 @@ describe('BUILDER-10: the builder keeps definition options it does not edit', ()
     expect(definition.chart).toMatchObject({ type: 'bar', xField: 'status', yFields: ['n'], xAxisLabel: 'Stage', yAxisLabel: 'Deals', palette: 'warm' })
   })
 })
+
+describe('BUILDER-13: an empty zone still offers its picker', () => {
+  it('shows "Add field" in an empty Group by zone', async () => {
+    mockReport('grouped', { type: 'grouped', fields: [], groupBy: [], measures: [], filters: [], sort: [] })
+    renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
+    await screen.findByTestId('reports-fields-sidebar')
+    const zone = await waitFor(() => {
+      const node = document.querySelector('[data-zone-id="groupBy"]') as HTMLElement | null
+      expect(node).not.toBeNull()
+      return node as HTMLElement
+    })
+    expect(within(zone).getByRole('button', { name: /Add field/ })).toBeTruthy()
+  })
+})

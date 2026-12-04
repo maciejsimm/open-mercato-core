@@ -2351,11 +2351,9 @@ function Zone({ zoneId, title, description, children, emptyLabel, isEmpty }: Zon
         </div>
       </div>
       <div className="min-h-8 space-y-1">
-        {isEmpty && emptyLabel ? (
-          <p className="px-2 py-1 text-xs text-muted-foreground">{emptyLabel}</p>
-        ) : (
-          children
-        )}
+        {isEmpty && emptyLabel ? <p className="px-2 py-1 text-xs text-muted-foreground">{emptyLabel}</p> : null}
+        {/* Children hold the zone's "Add field" / "Add measure" picker: an empty zone still offers it. */}
+        {children}
       </div>
     </section>
   )
