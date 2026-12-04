@@ -5,9 +5,11 @@ import {
   resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { FolderAclContext, ReportFolderShareRecord } from './folder-acl'
 
 type Resolver = { resolve: <T = unknown>(name: string) => T }
@@ -90,10 +92,48 @@ export type ReportsRequestAccess =
     }
   | { ok: false; response: Response }
 
+function organizationForbiddenResponse(): Response {
+  return Response.json(
+    { error: 'This organization is not visible to you', code: 'organization_forbidden' },
+    { status: 403 },
+  )
+}
+
+/**
+ * Pick the single organization a reports request reads, from the same
+ * organization scope every other module uses (ACL `organizations` visibility
+ * and the organization switcher), so reads and CRUD writes agree:
+ * - the switcher selection when the scope honoured it;
+ * - otherwise the caller's active (home) organization, but only when the ACL
+ *   lets the caller see it: an org-restricted user never falls back to a home
+ *   organization outside the allowed set (403);
+ * - an explicitly empty scope (sees no organization) is 403;
+ * - no resolvable organization stays 400 `organization_scope_required`.
+ */
+export function resolveReportsOrganizationId(
+  auth: Parameters<typeof resolveActiveOrganizationId>[0] & { tenantId?: string | null },
+  scope: Pick<OrganizationScope, 'selectedId' | 'filterIds' | 'allowedIds' | 'tenantId'> | null,
+): { ok: true; organizationId: string } | { ok: false; response: Response } {
+  const sameTenant = !scope?.tenantId || !auth?.tenantId || scope.tenantId === auth.tenantId
+  const usableScope = scope && sameTenant ? scope : null
+  if (usableScope) {
+    const emptyFilter = Array.isArray(usableScope.filterIds) && usableScope.filterIds.length === 0
+    const emptyAllowed = Array.isArray(usableScope.allowedIds) && usableScope.allowedIds.length === 0
+    if (emptyFilter || emptyAllowed) return { ok: false, response: organizationForbiddenResponse() }
+  }
+  const organizationId = usableScope?.selectedId ?? resolveActiveOrganizationId(auth)
+  if (!organizationId) return { ok: false, response: organizationScopeRequiredResponse() }
+  if (usableScope && Array.isArray(usableScope.allowedIds) && !usableScope.allowedIds.includes(organizationId)) {
+    return { ok: false, response: organizationForbiddenResponse() }
+  }
+  return { ok: true, organizationId }
+}
+
 /**
  * Authenticate a reports API request and resolve its scope. Fails closed:
  * no tenant → 401, no resolvable organization → 400
- * (`organization_scope_required`) instead of widening reads to the tenant.
+ * (`organization_scope_required`) instead of widening reads to the tenant,
+ * an organization outside the caller's ACL visibility → 403.
  */
 export async function resolveReportsRequestAccess(req: Request): Promise<ReportsRequestAccess> {
   const auth = await getAuthFromRequest(req)
@@ -103,9 +143,16 @@ export async function resolveReportsRequestAccess(req: Request): Promise<Reports
       response: Response.json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }, { status: 401 }),
     }
   }
-  const organizationId = resolveActiveOrganizationId(auth)
-  if (!organizationId) return { ok: false, response: organizationScopeRequiredResponse() }
   const container = await createRequestContainer()
+  let scope: OrganizationScope | null = null
+  try {
+    scope = await resolveOrganizationScopeForRequest({ container: container as never, auth, request: req })
+  } catch {
+    scope = null
+  }
+  const resolvedOrg = resolveReportsOrganizationId(auth, scope)
+  if (!resolvedOrg.ok) return { ok: false, response: resolvedOrg.response }
+  const organizationId = resolvedOrg.organizationId
   const em = container.resolve('em') as EntityManager
   const access = await resolveAccessForUser(container, em, auth.sub, { tenantId: auth.tenantId, organizationId })
   return { ok: true, auth, access, container, em }

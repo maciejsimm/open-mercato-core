@@ -21,6 +21,12 @@ export function requireTenant(ctx: CommandRuntimeContext): { tenantId: string; o
   if (!tenantId) throw new CrudHttpError(401, { error: 'Tenant scope required' })
   if (!organizationId) throw new CrudHttpError(400, { error: 'Organization scope required' })
   if (!userId) throw new CrudHttpError(401, { error: 'User scope required' })
+  // An org-restricted caller (ACL `organizations`) must not write into an
+  // organization outside the visible set, e.g. the JWT home org fallback.
+  const allowedIds = ctx.organizationScope?.allowedIds
+  if (Array.isArray(allowedIds) && !allowedIds.includes(organizationId)) {
+    throw new CrudHttpError(403, { error: 'This organization is not visible to you', code: 'organization_forbidden' })
+  }
   return { tenantId, organizationId, userId }
 }
 
