@@ -688,6 +688,41 @@ describe('builder QA: ne semantics, ROLLUP limit, ROLLUP currency check', () => 
     expect(having.sql).toContain('"m1" <> $')
   })
 
+  test('BUILDER-05: under ROLLUP the limit ranks detail groups only; totals of kept groups stay', () => {
+    const p = plan({
+      rollup: true,
+      limit: 2,
+      dimensions: [{ field: base('status'), alias: 'status' }, { field: base('currency_code'), alias: 'ccy' }],
+      measures: [{ fn: 'count', alias: 'count' }],
+    })
+    const { sql: text } = compile(p)
+    expect(text).toContain('row_number() over (partition by ("_g0" + "_g1") = 0 order by')
+    expect(text).toContain('"r"."_drn" <= $')
+    expect(text).toContain('exists (select 1 from "ranked" as "k"')
+    const out = mapAggregateRows([
+      { d0: 'lost', d1: 'USD', m0: '2', _g0: 0, _g1: 0, _rn: '1' },
+      { d0: 'lost', d1: null, m0: '2', _g0: 0, _g1: 1, _rn: '2' },
+      { d0: 'open', d1: 'USD', m0: '6', _g0: 0, _g1: 0, _rn: '3' },
+      { d0: 'open', d1: null, m0: '6', _g0: 0, _g1: 1, _rn: '4' },
+      { d0: 'won', d1: 'EUR', m0: '1', _g0: 0, _g1: 0, _rn: '5' },
+      { d0: null, d1: null, m0: '12', _g0: 1, _g1: 1, _rn: '9' },
+    ], prepared(p, [], ['count']))
+    expect(out.truncatedGroups).toBe(true)
+    expect(out.rows.map((row) => [row.status, row.ccy, row._level])).toEqual([
+      ['lost', 'USD', 0],
+      ['lost', null, 1],
+      ['open', 'USD', 0],
+      ['open', null, 1],
+      [null, null, -1],
+    ])
+  })
+
+  test('BUILDER-05: without ROLLUP the limit + 1 sentinel is unchanged', () => {
+    const { sql: text } = compile(plan({ limit: 3 }))
+    expect(text).not.toContain('_drn')
+    expect(text).toContain('where "_rn" <= $')
+  })
+
 })
 
 describe('BUILDER-02: ne drops NULL rows on snapshot datasets too', () => {

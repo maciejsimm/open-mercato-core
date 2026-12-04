@@ -1035,8 +1035,24 @@ export function mapAggregateRows(raw: Record<string, unknown>[], prepared: Prepa
     if (row[columnNames.other] === true || row[columnNames.other] === 't') otherRaw = row
     else detail.push(row)
   }
-  const truncatedGroups = detail.length > plan.limit
-  const kept = truncatedGroups ? detail.slice(0, plan.limit) : detail
+  let truncatedGroups: boolean
+  let kept: Record<string, unknown>[]
+  if (plan.rollup) {
+    // The limit counts detail groups; subtotals and the grand total stay.
+    let details = 0
+    kept = []
+    for (const row of detail) {
+      if (levelOf(row, plan.dimensions.length) === 0) {
+        details += 1
+        if (details > plan.limit) continue
+      }
+      kept.push(row)
+    }
+    truncatedGroups = details > plan.limit
+  } else {
+    truncatedGroups = detail.length > plan.limit
+    kept = truncatedGroups ? detail.slice(0, plan.limit) : detail
+  }
 
   const currencies: Record<string, AggregateCurrencyInfo> = {}
   plan.currencyChecks.forEach((check, index) => {

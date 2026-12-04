@@ -130,6 +130,7 @@ export const columnNames = {
   currencyCount: (index: number) => `_ccyn${index}`,
   grouping: (index: number) => `_g${index}`,
   rowNumber: '_rn',
+  detailRowNumber: '_drn',
   other: '_other',
 } as const
 
@@ -540,6 +541,30 @@ function otherSelect(plan: AggregatePlan): RawBuilder<unknown> {
   return sql`select ${sql.join(select, sql`, `)} from ${sql.ref('ranked')} where ${sql.ref(columnNames.rowNumber)} > ${plan.limit} having count(*) > 0`
 }
 
+function groupingSum(plan: AggregatePlan, alias?: string): RawBuilder<unknown> {
+  const refs = plan.dimensions.map((_, index) => sql.ref(alias ? `${alias}.${columnNames.grouping(index)}` : columnNames.grouping(index)))
+  return sql`(${sql.join(refs, sql` + `)})`
+}
+
+/**
+ * Row filter of the main select. Without ROLLUP: the first `limit + 1` rows
+ * (the extra row flags truncation). With ROLLUP the limit counts detail
+ * groups only (`_drn`): subtotals of the kept groups and the grand total are
+ * always returned.
+ */
+function keptRowsPredicate(plan: AggregatePlan): RawBuilder<boolean> {
+  if (!plan.rollup || plan.dimensions.length === 0) {
+    return sql<boolean>`${sql.ref(columnNames.rowNumber)} <= ${plan.limit + 1}`
+  }
+  const rowGrouping = groupingSum(plan, 'r')
+  const keptDetailSamePrefix = plan.dimensions.map((_, index) => {
+    const dimension = columnNames.dimension(index)
+    return sql<boolean>`(${sql.ref(`r.${columnNames.grouping(index)}`)} = 1 or ${sql.ref(`k.${dimension}`)} is not distinct from ${sql.ref(`r.${dimension}`)})`
+  })
+  const keptDetail = sql<boolean>`exists (select 1 from ${sql.ref('ranked')} as ${sql.id('k')} where ${groupingSum(plan, 'k')} = 0 and ${sql.ref(`k.${columnNames.detailRowNumber}`)} <= ${plan.limit} and ${sql.join(keptDetailSamePrefix, sql` and `)})`
+  return sql<boolean>`((${rowGrouping} = 0 and ${sql.ref(`r.${columnNames.detailRowNumber}`)} <= ${plan.limit + 1}) or ${rowGrouping} = ${plan.dimensions.length} or (${rowGrouping} > 0 and ${keptDetail}))`
+}
+
 /** Build the aggregate statement for a resolved plan. */
 export function buildAggregateStatement(plan: AggregatePlan): RawBuilder<Record<string, unknown>> {
   if (!plan.scope.tenantId) throw new Error('[internal] aggregate plan without tenant scope')
@@ -548,12 +573,19 @@ export function buildAggregateStatement(plan: AggregatePlan): RawBuilder<Record<
   const havingSql = plan.having.length
     ? sql` where ${andAll(plan.having.map((h) => havingPredicate(plan, h)))}`
     : sql``
-  const columns = outputColumns(plan).map((column) => sql.ref(column))
-  const mainSelect = sql`select ${sql.join([...columns, sql.ref(columnNames.rowNumber)], sql`, `)}, false as ${sql.id(columnNames.other)} from ${sql.ref('ranked')} where ${sql.ref(columnNames.rowNumber)} <= ${plan.limit + 1}`
+  const rollupLimit = plan.rollup && plan.dimensions.length > 0
+  const columns = outputColumns(plan).map((column) => sql.ref(rollupLimit ? `r.${column}` : column))
+  const rowNumber = sql.ref(rollupLimit ? `r.${columnNames.rowNumber}` : columnNames.rowNumber)
+  const from = rollupLimit ? sql`${sql.ref('ranked')} as ${sql.id('r')}` : sql.ref('ranked')
+  const mainSelect = sql`select ${sql.join([...columns, rowNumber], sql`, `)}, false as ${sql.id(columnNames.other)} from ${from} where ${keptRowsPredicate(plan)}`
   const body = planHasOtherRow(plan)
     ? sql`${mainSelect} union all ${otherSelect(plan)}`
     : mainSelect
-  return sql<Record<string, unknown>>`with ${sql.id('src')} as (${sourceCte(plan)}), ${sql.id('grouped')} as (${groupedCte(plan)}), ${sql.id('filtered')} as (select * from ${sql.ref('grouped')}${havingSql}), ${sql.id('ranked')} as (select *, row_number() over (order by ${sql.join(orderTerms(plan), sql`, `)}) as ${sql.id(columnNames.rowNumber)} from ${sql.ref('filtered')}) ${body} order by ${sql.ref(columnNames.rowNumber)}`
+  const terms = sql.join(orderTerms(plan), sql`, `)
+  const detailRank = rollupLimit
+    ? sql`, row_number() over (partition by ${groupingSum(plan)} = 0 order by ${terms}) as ${sql.id(columnNames.detailRowNumber)}`
+    : sql``
+  return sql<Record<string, unknown>>`with ${sql.id('src')} as (${sourceCte(plan)}), ${sql.id('grouped')} as (${groupedCte(plan)}), ${sql.id('filtered')} as (select * from ${sql.ref('grouped')}${havingSql}), ${sql.id('ranked')} as (select *, row_number() over (order by ${terms}) as ${sql.id(columnNames.rowNumber)}${detailRank} from ${sql.ref('filtered')}) ${body} order by ${sql.ref(columnNames.rowNumber)}`
 }
 
 /** `EXPLAIN (FORMAT JSON)` wrapper over the same statement (cost guard, spec 3). */
