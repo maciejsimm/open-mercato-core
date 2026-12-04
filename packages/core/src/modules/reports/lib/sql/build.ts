@@ -88,7 +88,12 @@ export type PlanCrossFilter = {
 
 export type PlanDimension = { field: ResolvedField; granularity?: DateGranularity; alias: string }
 export type PlanMeasure = { fn: AggregateFunction; field?: ResolvedField; alias: string }
-export type PlanCurrencyCheck = { measureAlias: string; currency: ResolvedField }
+/**
+ * `perRow`: the currency field is a group key, so detail rows are
+ * single-currency by construction; only ROLLUP rows (subtotals, grand total)
+ * that add several currencies flag the measure as mixed.
+ */
+export type PlanCurrencyCheck = { measureAlias: string; currency: ResolvedField; perRow?: boolean }
 export type PlanHaving = { alias: string; op: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'is_null' | 'is_not_null' | 'between'; value?: unknown }
 export type PlanSort = { alias: string; dir: 'asc' | 'desc' }
 

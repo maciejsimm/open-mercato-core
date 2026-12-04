@@ -723,6 +723,32 @@ describe('builder QA: ne semantics, ROLLUP limit, ROLLUP currency check', () => 
     expect(text).toContain('where "_rn" <= $')
   })
 
+  test('BUILDER-09: ROLLUP over a currency group key checks currencies per row', async () => {
+    const rollup = await prepareAggregatePlan(deps(), request({
+      rollup: true,
+      dimensions: [{ field: 'status', alias: 'status' }, { field: 'currency_code', alias: 'currency_code' }],
+    }))
+    expect(rollup.currencyChecks).toEqual([expect.objectContaining({ measureAlias: 'total', perRow: true })])
+    const flat = await prepareAggregatePlan(deps(), request({ dimensions: [{ field: 'currency_code', alias: 'currency_code' }] }))
+    expect(flat.currencyChecks).toEqual([])
+
+    const p = plan({
+      rollup: true,
+      dimensions: [{ field: base('status'), alias: 'status' }, { field: base('currency_code'), alias: 'currency_code' }],
+      currencyChecks: [{ measureAlias: 'total', currency: base('currency_code'), perRow: true }],
+    })
+    const detailOnly = mapAggregateRows([
+      { d0: 'won', d1: 'EUR', m0: '400.40', m1: '1', _ccy0: 'EUR', _ccyn0: '1', _g0: 0, _g1: 0 },
+      { d0: 'won', d1: 'USD', m0: '10', m1: '1', _ccy0: 'USD', _ccyn0: '1', _g0: 0, _g1: 0 },
+    ], prepared(p, ['total'], ['count']))
+    expect(detailOnly.currencies?.total.mixed).toBe(false)
+    const withSubtotal = mapAggregateRows([
+      { d0: 'won', d1: 'EUR', m0: '400.40', m1: '1', _ccy0: 'EUR', _ccyn0: '1', _g0: 0, _g1: 0 },
+      { d0: 'won', d1: 'USD', m0: '10', m1: '1', _ccy0: 'USD', _ccyn0: '1', _g0: 0, _g1: 0 },
+      { d0: 'won', d1: null, m0: '410.40', m1: '2', _ccy0: 'EUR', _ccyn0: '2', _g0: 0, _g1: 1 },
+    ], prepared(p, ['total'], ['count']))
+    expect(withSubtotal.currencies?.total.mixed).toBe(true)
+  })
 })
 
 describe('BUILDER-02: ne drops NULL rows on snapshot datasets too', () => {

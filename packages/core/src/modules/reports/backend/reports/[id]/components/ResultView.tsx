@@ -370,7 +370,7 @@ export function ResultTable({
                   </span>
                   {mixed.has(key) ? (
                     <span className="mt-0.5 block text-xs font-normal normal-case tracking-normal text-status-warning-text">
-                      {t('reports.format.mixedCurrency', 'Mixed currencies — not summed across currencies')}
+                      {t('reports.format.mixedCurrency', 'Mixed currencies: totals add amounts in different currencies')}
                     </span>
                   ) : null}
                 </th>

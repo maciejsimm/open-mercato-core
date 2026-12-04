@@ -4053,7 +4053,7 @@ function PreviewSection({
         {truncationNotice}
         {mixedSeries.length > 0 ? (
           <p className="mt-2 text-xs text-status-warning-text">
-            {t('reports.format.mixedCurrency', 'Mixed currencies — not summed across currencies')}
+            {t('reports.format.mixedCurrency', 'Mixed currencies: totals add amounts in different currencies')}
             {': '}
             {mixedSeries.map((key) => seriesLabels[key] ?? key).join(', ')}
           </p>

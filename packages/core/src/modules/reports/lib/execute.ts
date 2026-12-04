@@ -819,9 +819,14 @@ function applyCurrencyInfo(
   const mixed: string[] = []
   for (const column of columns) {
     if (column.kind !== 'money' || !column.aggregation || !column.currencyField) continue
-    if (groupKeys.includes(column.currencyField)) continue
     const alias = pivotValueAlias ?? column.key
     const info = currencies?.[alias]
+    if (groupKeys.includes(column.currencyField)) {
+      // Each detail row carries its own currency (the group key); ROLLUP
+      // totals over that key add currencies and are flagged.
+      if (info?.mixed) mixed.push(column.key)
+      continue
+    }
     if (!info) {
       delete column.currencyField
       continue

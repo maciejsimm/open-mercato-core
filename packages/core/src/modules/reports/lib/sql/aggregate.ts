@@ -888,8 +888,12 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
     if (!measureNeedsCurrency(measure.field, measure.fn)) continue
     const declared = measure.field && measure.field.source === 'base' ? datasetField(req.dataset, measure.field.ref) : undefined
     const currencyField = declared?.currencyField
-    if (!currencyField || dimensionRefs.has(currencyField)) continue
-    currencyChecks.push({ measureAlias: measure.alias, currency: resolveDatasetField(ctx, currencyField) })
+    if (!currencyField) continue
+    // A currency group key keeps detail rows single-currency; ROLLUP totals
+    // still add currencies, so they are checked row by row.
+    const perRow = dimensionRefs.has(currencyField)
+    if (perRow && !(req.rollup === true && req.dimensions.length > 0)) continue
+    currencyChecks.push({ measureAlias: measure.alias, currency: resolveDatasetField(ctx, currencyField), ...(perRow ? { perRow: true } : {}) })
   }
 
   const queryFields = Array.from(new Set([...dimensions.map((d) => d.field.ref), ...measures.flatMap((m) => (m.field ? [m.field.ref] : []))]))
@@ -1066,7 +1070,7 @@ export function mapAggregateRows(raw: Record<string, unknown>[], prepared: Prepa
     }
     kept.forEach(scan)
     if (otherRaw) scan(otherRaw)
-    if (codes.size > 1) mixed = true
+    if (codes.size > 1 && !check.perRow) mixed = true
     currencies[check.measureAlias] = { codes: Array.from(codes).sort(), mixed }
   })
 
