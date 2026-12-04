@@ -4,6 +4,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Report, ReportExecution } from '../data/entities'
 import type { ReportsAccess } from './access'
 import { getAsyncExecuteQueue } from './queues'
+import { readTierConfig } from './tiers'
 
 const logger = createLogger('reports').child({ component: 'async-run' })
 
@@ -55,7 +56,9 @@ export type AsyncDispatchResult = { executionId: string; progressJobId: string |
  * Record a `pending` async execution for the requesting user, track it with a
  * cancellable `ProgressJob` and enqueue the async worker. An identical
  * pending/running execution (same report, params hash, visibility
- * fingerprint and requester) is reused instead of starting a second scan.
+ * fingerprint and requester) is reused instead of starting a second scan,
+ * unless it started longer ago than the async timeout: such a row belongs to a
+ * worker that died and can never finish.
  * The worker re-resolves the requester's live ACL before running.
  */
 export async function dispatchAsyncRun(input: {
@@ -68,6 +71,7 @@ export async function dispatchAsyncRun(input: {
 }): Promise<AsyncDispatchResult> {
   const paramsHash = hashParams(input.params)
   const fingerprint = input.visibilityFingerprint ?? null
+  const liveSince = new Date(Date.now() - readTierConfig().asyncTimeoutMs)
   const existing = await input.em.findOne(
     ReportExecution,
     {
@@ -79,6 +83,7 @@ export async function dispatchAsyncRun(input: {
       requestedByUserId: input.access.userId,
       visibilityFingerprint: fingerprint,
       cancelRequestedAt: null,
+      startedAt: { $gt: liveSince },
     } as Record<string, unknown>,
     { orderBy: { createdAt: 'DESC' }, fields: ['id', 'progressJobId'] as never },
   )

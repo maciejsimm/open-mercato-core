@@ -86,12 +86,24 @@ export default async function handle(
     }
   }
 
-  const report = await loadScopedReport(em, reportId, scope)
-  if (!report) return fail('report_not_found')
-  const access = await resolveAccessForUser(ctx, em, requestedByUserId, scope)
-  if (!(await canRunReport(em, report, access))) return fail('report_access_denied')
-  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
-  if (!dataset) return fail('dataset_not_visible')
+  // The row is `running` from here on: every exit path must settle it, setup
+  // errors included, or dispatch dedupe keeps handing out a dead execution.
+  let report: NonNullable<Awaited<ReturnType<typeof loadScopedReport>>>
+  let access: Awaited<ReturnType<typeof resolveAccessForUser>>
+  let dataset: NonNullable<Awaited<ReturnType<typeof loadDataset>>>
+  try {
+    const loaded = await loadScopedReport(em, reportId, scope)
+    if (!loaded) return fail('report_not_found')
+    report = loaded
+    access = await resolveAccessForUser(ctx, em, requestedByUserId, scope)
+    if (!(await canRunReport(em, report, access))) return fail('report_access_denied')
+    const visible = await loadDataset(report.datasetId, access.userFeatures, { em, access })
+    if (!visible) return fail('dataset_not_visible')
+    dataset = visible
+  } catch (err) {
+    await fail(err instanceof Error ? err.message.slice(0, 500) : 'execution_failed')
+    throw err
+  }
 
   const abort = new AbortController()
   const pollEm = (ctx.resolve('em') as EntityManager).fork()

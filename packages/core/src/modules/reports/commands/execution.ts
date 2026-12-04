@@ -7,6 +7,7 @@ import { ReportExecution } from '../data/entities'
 import { isReportsAdmin } from '../lib/folder-acl'
 import { resolveAccessForUser } from '../lib/access'
 import { tryResolveProgressService } from '../lib/async-run'
+import { readTierConfig } from '../lib/tiers'
 import { requireTenant } from './shared'
 
 const logger = createLogger('reports').child({ component: 'commands/execution' })
@@ -20,7 +21,9 @@ export type ExecutionCancelResult = { executionId: string; status: ReportExecuti
  * Request cancellation of an async execution (requester or `reports.admin`).
  * A `pending` run is cancelled at once; a `running` one gets
  * `cancel_requested_at` + a cancelling `ProgressJob`, and the worker aborts
- * its statement (`pg_cancel_backend`) on its next poll. Idempotent.
+ * its statement (`pg_cancel_backend`) on its next poll. A `running` row older
+ * than the async timeout has no live worker left to poll, so it is cancelled
+ * at once. Idempotent.
  */
 const cancelExecutionCommand: CommandHandler<ExecutionCancelInput, ExecutionCancelResult> = {
   id: 'reports.execution.cancel',
@@ -31,7 +34,7 @@ const cancelExecutionCommand: CommandHandler<ExecutionCancelInput, ExecutionCanc
     const execution = await em.findOne(
       ReportExecution,
       { id: input.id, tenantId, organizationId } as Record<string, unknown>,
-      { fields: ['id', 'status', 'requestedByUserId', 'progressJobId', 'cancelRequestedAt', 'completedAt'] as never },
+      { fields: ['id', 'status', 'requestedByUserId', 'progressJobId', 'cancelRequestedAt', 'completedAt', 'startedAt'] as never },
     )
     if (!execution) throw new CrudHttpError(404, { error: 'Execution not found' })
     if (execution.requestedByUserId !== userId) {
@@ -43,7 +46,10 @@ const cancelExecutionCommand: CommandHandler<ExecutionCancelInput, ExecutionCanc
     }
     const now = new Date()
     execution.cancelRequestedAt = execution.cancelRequestedAt ?? now
-    if (execution.status === 'pending') {
+    const orphaned =
+      execution.status === 'running' &&
+      (!execution.startedAt || now.getTime() - execution.startedAt.getTime() > readTierConfig().asyncTimeoutMs)
+    if (execution.status === 'pending' || orphaned) {
       execution.status = 'cancelled'
       execution.completedAt = now
     }
