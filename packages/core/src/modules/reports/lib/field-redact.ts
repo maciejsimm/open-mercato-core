@@ -1,13 +1,14 @@
 import { hasAnyReportFeature } from './feature-access'
-import { computedFieldPaths, expandFieldRef } from './authoring'
-import type {
-  Dataset,
-  DatasetField,
-  DatasetFieldAclMap,
-  FilterExpr,
-  MeasureExpr,
-  ReportDefinition,
-  Sort,
+import { AuthoringError, computedFieldPaths, expandFieldRef, summaryFormulasOf } from './authoring'
+import {
+  measureAlias,
+  type Dataset,
+  type DatasetField,
+  type DatasetFieldAclMap,
+  type FilterExpr,
+  type MeasureExpr,
+  type ReportDefinition,
+  type Sort,
 } from '@open-mercato/shared/modules/reports/dsl'
 
 export type FieldAclDecision = {
@@ -142,6 +143,49 @@ function computedAliasesOf(definition: ReportDefinition): string[] {
     ...(definition.formulas ?? []).map((formula) => formula.alias),
     ...summary.map((formula) => formula.alias),
   ]
+}
+
+function measuresOf(definition: ReportDefinition): MeasureExpr[] {
+  if (definition.type === 'pivot') return [definition.value]
+  if (definition.type === 'grouped' || definition.type === 'chart' || definition.type === 'summary') return definition.measures ?? []
+  return []
+}
+
+/**
+ * Every field a definition references must be declared: a dataset field, a
+ * `<joinId>.<field>` of a declared join whose dataset declares the field, or
+ * (sort only) a measure / summary formula alias. The dataset is the
+ * reporting facade: without this, filters and sorts reached any column of
+ * the table (`description`, `organization_id`, an encrypted snapshot's
+ * search tokens), past the field ACL that only knows declared fields.
+ * Throws `AuthoringError('unknown_field')` (400).
+ */
+export function assertKnownFieldRefs(
+  definition: ReportDefinition,
+  dataset: Dataset,
+  joinedDatasets: Readonly<Record<string, Dataset>> = {},
+): void {
+  const declared = new Set(dataset.fields.map((field) => field.key))
+  const joins = new Map((dataset.joins ?? []).map((join) => [join.id, join]))
+  const known = (path: string): boolean => {
+    if (path === '*' || path === '' || declared.has(path)) return true
+    const dot = path.indexOf('.')
+    if (dot <= 0) return false
+    const join = joins.get(path.slice(0, dot))
+    const target = join ? joinedDatasets[join.dataset] : undefined
+    return Boolean(target?.fields.some((field) => field.key === path.slice(dot + 1)))
+  }
+  const outputAliases = new Set<string>([
+    ...measuresOf(definition).map((measure) => measureAlias(measure)),
+    ...summaryFormulasOf(definition).map((formula) => formula.alias),
+  ])
+  const sortRefs = new Set(('sort' in definition ? definition.sort ?? [] : []).map((entry) => entry.field))
+  const unknown = collectReferencedFieldPaths(definition).filter(
+    (path) => !known(path) && !(sortRefs.has(path) && outputAliases.has(path)),
+  )
+  if (unknown.length) {
+    throw new AuthoringError('unknown_field', `Unknown field${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`)
+  }
 }
 
 /**

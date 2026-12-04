@@ -7,7 +7,7 @@ import type { FolderAclContext, ReportFolderRecord, ReportFolderShareRecord } fr
 import { buildFolderAclContext, resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { loadDataset, type DatasetScope } from '../lib/datasets-registry'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
-import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-redact'
+import { assertKnownFieldRefs, FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-redact'
 import { AuthoringError, assertAuthoringValid } from '../lib/authoring'
 import { resolveCrossFilters } from '../lib/execute'
 import { UnsupportedFilterError } from '../lib/query-translator'
@@ -153,6 +153,7 @@ export async function assertDefinitionSavable(
     // Same order as every executor entry (`assertRunnable` in lib/execute.ts):
     // authoring checks first, then the field ACL.
     assertAuthoringValid(definition, dataset, joinedDatasets)
+    assertKnownFieldRefs(definition, dataset, joinedDatasets)
     validateDefinitionAgainstAcl(definition, dataset, userFeatures)
     await resolveCrossFilters({ definition, dataset, userFeatures })
   } catch (err) {

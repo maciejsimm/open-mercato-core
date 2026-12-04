@@ -18,7 +18,7 @@ import { translateFlatList } from './query-translator'
 import { resolveFkLabels } from './fk-labels'
 import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
-import { collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
+import { assertKnownFieldRefs, collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
 import { PIVOT_OTHER_COLUMN, pivotGroupRows, readPivotMaxCols } from './pivot'
 import { buildKeysetFilters, cursorAfterRow, decodeCursor, encodeCursor, keysetSort, KEYSET_TIEBREAKER, type KeysetSort } from './keyset'
 import {
@@ -637,6 +637,7 @@ async function resolveJoinedDatasets(
 async function assertRunnable(input: Pick<ExecutionInput, 'definition' | 'dataset' | 'userFeatures'>): Promise<Record<string, Dataset>> {
   const joinedDatasets = await resolveJoinedDatasets(input.definition, input.dataset, input.userFeatures)
   assertAuthoringValid(input.definition, input.dataset, joinedDatasets)
+  assertKnownFieldRefs(input.definition, input.dataset, joinedDatasets)
   validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
   return joinedDatasets
 }
