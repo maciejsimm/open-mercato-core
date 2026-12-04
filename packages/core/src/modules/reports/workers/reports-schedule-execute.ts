@@ -223,6 +223,9 @@ export default async function handle(
     const alertGroupKeys = definition.type === 'flat_list' ? [] : definitionGroupKeys(definition)
     let triggeredGroups = 0
     let inAppNotified = 0
+    // Distinct recipients reached by any channel (email or in-app), for the delivery summary.
+    const reachedRecipients = new Set<string>()
+    const emailByUserId = new Map(recipients.users.map((user) => [user.userId, user.email.trim().toLowerCase()]))
     const requestedFormats = (schedule.formatsJson as unknown[] | undefined) ?? ['csv']
     const wantsPdf = requestedFormats.includes('pdf')
     const formats = requestedFormats.filter(isReportExportFormat) as ReportExportFormat[]
@@ -325,6 +328,7 @@ export default async function handle(
             organizationId,
           })
           delivered += 1
+          reachedRecipients.add(to.trim().toLowerCase())
         } catch (err) {
           logger.warn('Scheduled report email failed for one recipient', { scheduleId, err })
         }
@@ -380,6 +384,7 @@ export default async function handle(
             scope,
           )
           inAppNotified += 1
+          reachedRecipients.add(emailByUserId.get(userId) ?? `user:${userId}`)
         }
       }
     }
@@ -458,7 +463,7 @@ export default async function handle(
       scheduleId: schedule.id,
       reportId: report.id,
       executionId: execution.id,
-      recipients: delivered,
+      recipients: reachedRecipients.size,
       skippedRecipients: skipped.length,
       droppedExternalRecipients: runAs === 'recipient' ? recipients.externalEmails.length : 0,
       tenantId,
@@ -472,7 +477,7 @@ export default async function handle(
         bodyVariables: {
           scheduleName: schedule.name,
           reportName: report.name,
-          delivered: String(delivered),
+          delivered: String(reachedRecipients.size),
           skipped: String(skipped.length),
           skippedRecipients: skipped.join(', '),
         },

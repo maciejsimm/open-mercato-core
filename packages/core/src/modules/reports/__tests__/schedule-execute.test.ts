@@ -334,6 +334,25 @@ describe('spec 8 — conditional alerts', () => {
     expect(notifyMock.mock.calls.some((call) => call[1] === 'reports.alert_triggered')).toBe(true)
   })
 
+  test('DELIV-08: the delivery summary counts in-app recipients of an in-app-only alert', async () => {
+    executeReportMock.mockResolvedValue(result(150))
+    const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100, channels: ['in_app'] } })
+    const { ctx } = makeContext(row)
+    await handle(job, ctx)
+    const summary = notifyMock.mock.calls.find((call) => call[1] === 'reports.schedule_delivered')
+    expect(summary?.[2]).toMatchObject({ bodyVariables: expect.objectContaining({ delivered: '1' }) })
+  })
+
+  test('DELIV-08: a recipient reached by email and in-app counts once', async () => {
+    executeReportMock.mockResolvedValue(result(150))
+    const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100, channels: ['email', 'in_app'] } })
+    const { ctx } = makeContext(row)
+    await handle(job, ctx)
+    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+    const summary = notifyMock.mock.calls.find((call) => call[1] === 'reports.schedule_delivered')
+    expect(summary?.[2]).toMatchObject({ bodyVariables: expect.objectContaining({ delivered: '1' }) })
+  })
+
   test('notify-once suppresses a repeat while the condition holds', async () => {
     executeReportMock.mockResolvedValue(result(150))
     const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100, notifyOnce: true } })
