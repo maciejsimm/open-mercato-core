@@ -21,7 +21,15 @@ import { canEditFolder, resolveArtifactPermission } from '../lib/folder-acl'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { decideRunAsChange, loadRunAsCandidate, readRunAsDashboardsPerTenant } from '../lib/dashboard-run-as'
 import { emitReportsEvent } from '../events'
-import { assertRecordListTilesVisible, assertTileReportsViewable, loadAclContext, loadCommandAccess, requireTenant } from './shared'
+import {
+  assertMeasureTilesValid,
+  assertRecordListParametersDeclared,
+  assertRecordListTilesVisible,
+  assertTileReportsViewable,
+  loadAclContext,
+  loadCommandAccess,
+  requireTenant,
+} from './shared'
 
 const dashboardIndexer: CrudIndexerConfig<ReportDashboard> = {
   entityType: 'reports:dashboard',
@@ -49,6 +57,8 @@ const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId
     }
     await assertTileReportsViewable(ctx, em, input.layout, { tenantId, organizationId })
     await assertRecordListTilesVisible(ctx, em, input.layout, { tenantId, organizationId })
+    assertRecordListParametersDeclared(input.layout, input.parameters ?? [])
+    await assertMeasureTilesValid(em, input.layout, { tenantId, organizationId })
     const dashboard = em.create(ReportDashboard, {
       organizationId,
       tenantId,
@@ -115,6 +125,10 @@ const updateDashboardCommand: CommandHandler<DashboardUpdateInput, { dashboardId
     if (input.layout !== undefined) {
       await assertTileReportsViewable(ctx, em, input.layout, { tenantId, organizationId }, dashboard.layoutJson)
       await assertRecordListTilesVisible(ctx, em, input.layout, { tenantId, organizationId })
+      await assertMeasureTilesValid(em, input.layout, { tenantId, organizationId }, dashboard.layoutJson)
+    }
+    if (input.layout !== undefined || input.parameters !== undefined) {
+      assertRecordListParametersDeclared(input.layout ?? dashboard.layoutJson, input.parameters ?? dashboard.parametersJson)
     }
 
     if (input.name !== undefined) dashboard.name = input.name

@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ReportFolder, ReportFolderShare } from '../data/entities'
-import type { Dataset, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
+import type { Dataset, FilterExpr, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { FolderAclContext, ReportFolderRecord, ReportFolderShareRecord } from '../lib/folder-acl'
 import { buildFolderAclContext, resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { loadDataset, type DatasetScope } from '../lib/datasets-registry'
@@ -11,6 +11,8 @@ import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-
 import { AuthoringError, assertAuthoringValid } from '../lib/authoring'
 import { resolveCrossFilters } from '../lib/execute'
 import { UnsupportedFilterError } from '../lib/query-translator'
+import { findMeasure } from '../lib/dashboard-tiles'
+import { readParameterDefs } from '../lib/embed-spots'
 
 export function requireTenant(ctx: CommandRuntimeContext): { tenantId: string; organizationId: string; userId: string } {
   const tenantId = ctx.auth?.tenantId
@@ -187,5 +189,90 @@ export async function assertRecordListTilesVisible(
       }
       throw err
     }
+    // A record list reads dataset fields directly: an undeclared column, filter or sort field can never run.
+    const declared = new Set(dataset.fields.map((field) => field.key))
+    const referenced = [...config.columns, ...collectFilterFields((config.filters ?? []) as FilterExpr[]), ...(config.sort ?? []).map((entry) => entry.field)]
+    const unknown = Array.from(new Set(referenced.filter((field) => !declared.has(field))))
+    if (unknown.length) {
+      throw new CrudHttpError(400, { error: 'The record list references fields the dataset does not have', code: 'tile_field_unknown', fields: unknown, tileId: tile.id })
+    }
+  }
+}
+
+function collectFilterFields(filters: readonly FilterExpr[], into: string[] = []): string[] {
+  for (const filter of filters) {
+    if (filter.kind === 'group') collectFilterFields(filter.children, into)
+    else into.push(filter.field)
+  }
+  return into
+}
+
+function collectParameterKeys(filters: readonly FilterExpr[], into: string[] = []): string[] {
+  for (const filter of filters) {
+    if (filter.kind === 'group') collectParameterKeys(filter.children, into)
+    else if (filter.kind === 'parameter') into.push(filter.parameter)
+  }
+  return into
+}
+
+type LayoutTile = {
+  id?: string
+  kind?: string
+  reportId?: string
+  metric?: { measure?: string }
+  gauge?: { measure?: string }
+  recordList?: { filters?: unknown[] }
+}
+
+function layoutTiles(layout: unknown): LayoutTile[] {
+  const tiles = (layout as { tiles?: unknown } | null | undefined)?.tiles
+  return Array.isArray(tiles) ? (tiles as LayoutTile[]) : []
+}
+
+/**
+ * Record-list `parameter` filters bind against the dashboard's parameters
+ * (they have no report of their own): an undeclared parameter can never be
+ * bound, and the runner refuses it rather than widening the list.
+ */
+export function assertRecordListParametersDeclared(layout: unknown, parameters: unknown): void {
+  const declared = new Set(readParameterDefs(parameters).map((def) => def.key))
+  for (const tile of layoutTiles(layout)) {
+    if (tile.kind !== 'record_list' || !tile.recordList) continue
+    const missing = Array.from(new Set(collectParameterKeys((tile.recordList.filters ?? []) as FilterExpr[]).filter((key) => !declared.has(key))))
+    if (missing.length) {
+      throw new CrudHttpError(400, { error: 'The record list filters on parameters the dashboard does not declare', code: 'tile_parameter_unbound', parameters: missing, tileId: tile.id })
+    }
+  }
+}
+
+/**
+ * Metric and gauge tiles read one measure of their report: the alias must be
+ * one of the report's measures. Only new or changed (report, measure) pairs
+ * are checked, so a later report edit does not block unrelated layout saves.
+ */
+export async function assertMeasureTilesValid(
+  em: EntityManager,
+  layout: unknown,
+  scope: { tenantId: string; organizationId: string },
+  previousLayout?: unknown,
+): Promise<void> {
+  const pairKey = (tile: LayoutTile) => `${tile.reportId ?? ''}\u0000${tile.kind === 'metric' ? tile.metric?.measure ?? '' : tile.gauge?.measure ?? ''}`
+  const isMeasureTile = (tile: LayoutTile) => tile.kind === 'metric' || tile.kind === 'gauge'
+  const existing = new Set(layoutTiles(previousLayout).filter(isMeasureTile).map(pairKey))
+  const reports = new Map<string, ReportDefinition | null>()
+  const invalid: string[] = []
+  for (const tile of layoutTiles(layout)) {
+    if (!isMeasureTile(tile) || !tile.reportId || existing.has(pairKey(tile))) continue
+    const alias = tile.kind === 'metric' ? tile.metric?.measure : tile.gauge?.measure
+    if (!alias) continue
+    if (!reports.has(tile.reportId)) {
+      const report = await loadScopedReport(em, tile.reportId, scope)
+      reports.set(tile.reportId, report ? (report.definitionJson as ReportDefinition) : null)
+    }
+    const definition = reports.get(tile.reportId)
+    if (definition && !findMeasure(definition, alias)) invalid.push(tile.id ?? '')
+  }
+  if (invalid.length) {
+    throw new CrudHttpError(400, { error: 'The tile measure is not part of its report', code: 'tile_measure_not_found', tileIds: invalid })
   }
 }
