@@ -1,7 +1,9 @@
 import {
   measureAlias,
+  type Aggregation,
   type BucketDef,
   type Dataset,
+  type DatasetField,
   type DatasetFieldKind,
   type FilterExpr,
   type FormulaDef,
@@ -375,6 +377,160 @@ export function assertAuthoringValid(
   definition.crossFilters?.forEach((cross, index) => {
     if (!dataset.relations?.some((relation) => relation.id === cross.relation)) {
       throw new AuthoringError('unknown_relation', `Relation '${cross.relation}' is not declared by the dataset`, `crossFilters.${index}.relation`)
+    }
+  })
+  assertMeasuresValid(definition, dataset, joinedDatasets)
+  assertFilterValuesValid(definition.filters ?? [], 'filters', (ref) => refKind(dataset, definition, joinedDatasets, ref))
+}
+
+// ---------------------------------------------------------------------------
+// Measure and filter value types
+// ---------------------------------------------------------------------------
+
+const NUMERIC_KINDS = new Set<DatasetFieldKind>(['integer', 'float', 'money'])
+const TEMPORAL_KINDS = new Set<DatasetFieldKind>(['date', 'datetime'])
+const ORDERED_KINDS = new Set<DatasetFieldKind>(['integer', 'float', 'money', 'date', 'datetime', 'text', 'enum'])
+
+type RefInfo = { kind: DatasetFieldKind; declared?: DatasetField }
+
+/** Kind of a reference (dataset field, joined field, bucket or formula alias); undefined when unknown. */
+function refKind(
+  dataset: Dataset,
+  definition: WithAuthoring,
+  joinedDatasets: Readonly<Record<string, Dataset>>,
+  ref: string,
+): RefInfo | undefined {
+  if (findBucket(definition, ref)) return { kind: 'text' }
+  const formula = findFormula(definition, ref)
+  if (formula) return { kind: formula.kind === 'date' ? 'datetime' : formulaColumnKind(formula.kind) }
+  const declared = dataset.fields.find((entry) => entry.key === ref)
+  if (declared) return { kind: resolveFieldKind(declared), declared }
+  if (isJoinRef(dataset, ref)) {
+    const dot = ref.indexOf('.')
+    const join = dataset.joins?.find((entry) => entry.id === ref.slice(0, dot))
+    const target = join ? joinedDatasets[join.dataset] : undefined
+    const field = target?.fields.find((entry) => entry.key === ref.slice(dot + 1))
+    if (field) return { kind: resolveFieldKind(field), declared: field }
+  }
+  return undefined
+}
+
+/**
+ * Aggregations a field accepts: its declared `aggregations`, else every
+ * aggregation for numeric fields, `count` / `count_distinct` / `min` / `max`
+ * for ordered fields and `count` / `count_distinct` for the rest. `count`
+ * counts rows and fits any field.
+ */
+function allowedAggregations(info: RefInfo): ReadonlySet<Aggregation> {
+  if (info.declared?.aggregations?.length) return new Set<Aggregation>(['count', ...info.declared.aggregations])
+  if (NUMERIC_KINDS.has(info.kind)) return new Set<Aggregation>(['count', 'count_distinct', 'sum', 'avg', 'min', 'max'])
+  if (ORDERED_KINDS.has(info.kind)) return new Set<Aggregation>(['count', 'count_distinct', 'min', 'max'])
+  return new Set<Aggregation>(['count', 'count_distinct'])
+}
+
+function assertMeasuresValid(definition: ReportDefinition, dataset: Dataset, joinedDatasets: Readonly<Record<string, Dataset>>): void {
+  const prefix = definition.type === 'pivot' ? () => 'value' : (index: number) => `measures.${index}`
+  measuresOf(definition).forEach((measure, index) => {
+    if (measure.aggregation === 'count' || !measure.field || measure.field === '*') return
+    const info = refKind(dataset, definition, joinedDatasets, measure.field)
+    if (!info) return
+    const numeric = NUMERIC_KINDS.has(info.kind)
+    if ((measure.aggregation === 'sum' || measure.aggregation === 'avg') && !numeric) {
+      throw new AuthoringError('field_not_aggregatable', `'${measure.aggregation}' needs a numeric field ('${measure.field}' is ${info.kind})`, `${prefix(index)}.aggregation`)
+    }
+    if (!allowedAggregations(info).has(measure.aggregation)) {
+      throw new AuthoringError('field_not_aggregatable', `'${measure.aggregation}' is not allowed on '${measure.field}'`, `${prefix(index)}.aggregation`)
+    }
+  })
+  if (definition.type !== 'grouped' && definition.type !== 'chart') return
+  const measureKinds = new Map<string, RefInfo>()
+  for (const measure of measuresOf(definition)) {
+    const counted = measure.aggregation === 'count' || measure.aggregation === 'count_distinct'
+    const source = counted ? undefined : refKind(dataset, definition, joinedDatasets, measure.field)
+    const kind: DatasetFieldKind | undefined = counted || measure.aggregation === 'sum' || measure.aggregation === 'avg' ? 'float' : source?.kind
+    if (kind) measureKinds.set(measureAlias(measure), { kind })
+  }
+  assertFilterValuesValid(definition.having ?? [], 'having', (alias) => measureKinds.get(alias))
+}
+
+const BOOLEAN_STRINGS = new Set(['true', 'false', 't', 'f', 'yes', 'no', '1', '0', 'on', 'off'])
+
+function isNumericValue(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value)
+  return typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+}
+
+function isDateValue(value: unknown): boolean {
+  if (value instanceof Date) return !Number.isNaN(value.getTime())
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value.trim()) && !Number.isNaN(Date.parse(value.trim()))
+}
+
+function isBooleanValue(value: unknown): boolean {
+  if (typeof value === 'boolean') return true
+  if (typeof value === 'number') return value === 0 || value === 1
+  return typeof value === 'string' && BOOLEAN_STRINGS.has(value.trim().toLowerCase())
+}
+
+/** Whether a scalar can be compared with a column of `kind` (null always can). */
+function valueFitsKind(value: unknown, kind: DatasetFieldKind): boolean {
+  if (value === null || value === undefined) return true
+  if (NUMERIC_KINDS.has(kind)) return isNumericValue(value)
+  if (TEMPORAL_KINDS.has(kind)) return isDateValue(value)
+  if (kind === 'boolean') return isBooleanValue(value)
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+}
+
+const VALUE_KIND_LABEL: Partial<Record<DatasetFieldKind, string>> = { integer: 'a number', float: 'a number', money: 'a number', date: 'a date', datetime: 'a date', boolean: 'true or false' }
+
+/**
+ * Literal filter values must fit the field type (a number for numeric
+ * fields, an ISO date for dates), and custom date ranges need valid dates:
+ * otherwise the statement fails in Postgres and the run would answer 500.
+ */
+function assertFilterValuesValid(filters: readonly FilterExpr[], basePath: string, kindOf: (ref: string) => RefInfo | undefined): void {
+  filters.forEach((filter, index) => {
+    const path = `${basePath}.${index}`
+    if (filter.kind === 'group') {
+      assertFilterValuesValid(filter.children, `${path}.children`, kindOf)
+      return
+    }
+    if (filter.kind === 'date_range') {
+      if (filter.token !== 'custom') return
+      if (!isDateValue(filter.from) || !isDateValue(filter.to)) {
+        throw new AuthoringError('invalid_filter_value', `A custom date range on '${filter.field}' needs valid from and to dates`, path)
+      }
+      return
+    }
+    if (filter.kind !== 'literal') return
+    const kind = kindOf(filter.field)?.kind
+    if (!kind) return
+    const fail = () => {
+      throw new AuthoringError('invalid_filter_value', `Filter on '${filter.field}' needs ${VALUE_KIND_LABEL[kind] ?? 'a scalar value'}`, `${path}.value`)
+    }
+    const value = filter.value
+    switch (filter.op) {
+      case 'eq':
+      case 'ne':
+      case 'gt':
+      case 'gte':
+      case 'lt':
+      case 'lte':
+        if (!valueFitsKind(value, kind)) fail()
+        return
+      case 'in':
+      case 'nin':
+        if (!(Array.isArray(value) ? value : [value]).every((entry) => valueFitsKind(entry, kind))) fail()
+        return
+      case 'between': {
+        const range = value as { from?: unknown; to?: unknown } | null
+        if (!range || typeof range !== 'object' || Array.isArray(range) || range.from === undefined || range.to === undefined) {
+          throw new AuthoringError('invalid_filter_value', `'between' on '${filter.field}' needs { from, to }`, `${path}.value`)
+        }
+        if (!valueFitsKind(range.from, kind) || !valueFitsKind(range.to, kind)) fail()
+        return
+      }
+      default:
+        return
     }
   })
 }

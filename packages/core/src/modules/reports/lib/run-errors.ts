@@ -33,6 +33,26 @@ export function runErrorStatus(err: unknown): number {
 }
 
 /**
+ * Postgres SQLSTATEs raised by a value or aggregation that does not fit the
+ * column type (invalid text representation, bad datetime, numeric overflow,
+ * no such function / operator). Authoring checks reject these up front; this
+ * is the safety net for values bound at run time (parameters, drill and
+ * dashboard filters).
+ */
+const USER_DATA_SQLSTATES = new Set(['22P02', '22007', '22008', '22003', '42883'])
+
+function sqlStateOf(err: unknown): string | null {
+  for (let current: unknown = err, depth = 0; current && typeof current === 'object' && depth < 3; depth += 1) {
+    const record = current as { code?: unknown; sqlState?: unknown; cause?: unknown }
+    for (const candidate of [record.sqlState, record.code]) {
+      if (typeof candidate === 'string' && USER_DATA_SQLSTATES.has(candidate)) return candidate
+    }
+    current = record.cause
+  }
+  return null
+}
+
+/**
  * Classify a user error raised while preparing or running a report.
  * Returns null for anything else (which stays a 500).
  */
@@ -69,6 +89,9 @@ export function classifyRunError(err: unknown): RunErrorBody | null {
     err instanceof ReportTimeoutError
   ) {
     return { error: { code: err.code, message: err.message } }
+  }
+  if (sqlStateOf(err)) {
+    return { error: { code: 'definition_invalid', message: 'A filter value or an aggregation does not fit the field type' } }
   }
   return null
 }

@@ -323,6 +323,14 @@ function resolveDatasetField(ctx: FieldContext, ref: string): ResolvedField {
 
 const NUMERIC_KINDS = new Set<DatasetFieldKind>(['integer', 'float', 'money'])
 
+function isNumericField(field: ResolvedField): boolean {
+  if (field.source === 'cf') {
+    if (field.valueKind) return field.valueKind === 'integer' || field.valueKind === 'float'
+    return field.kind === 'custom_field' || NUMERIC_KINDS.has(field.kind)
+  }
+  return NUMERIC_KINDS.has(field.kind)
+}
+
 function formulaResultKind(kind: FormulaDef['kind']): DatasetFieldKind {
   switch (kind) {
     case 'money':
@@ -865,6 +873,9 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
   const measures = req.measures.map((measure) => {
     const wantsField = measure.fn !== 'count' && typeof measure.field === 'string' && measure.field.length > 0 && measure.field !== '*'
     const field = wantsField ? resolveDatasetField(ctx, measure.field as string) : undefined
+    if (field && (measure.fn === 'sum' || measure.fn === 'avg') && !isNumericField(field)) {
+      throw new FieldNotAggregatableError([measure.field as string], `${measure.fn} needs a numeric field`)
+    }
     if (field) ctx.guarded.push({ field, use: 'measure' })
     return { fn: measure.fn, field, alias: measure.alias }
   })
