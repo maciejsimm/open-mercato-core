@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveReportsRequestAccess } from '../../../../lib/access'
 import { ReportMaterialization } from '../../../../data/entities'
 import { reportMaterializationUpdateSchema } from '../../../../data/validators'
@@ -53,13 +54,16 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   }
   const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   const viewerFingerprint = dataset ? visibilityFingerprint({ dataset, userFeatures: access.userFeatures, userId: access.userId }) : null
-  const rows = await em.find(
+  // `last_error` is encrypted at rest (reports encryption map): read decrypted.
+  const rows = await findWithDecryption(
+    em,
     ReportMaterialization,
     { tenantId: access.tenantId, organizationId: access.organizationId, reportId: report.id, deletedAt: null } as Record<string, unknown>,
     {
       orderBy: { createdAt: 'ASC' },
       fields: ['id', 'paramsJson', 'status', 'asOf', 'nextRefreshAt', 'lastError', 'rowCount', 'visibilityFingerprint'] as never,
     },
+    { tenantId: access.tenantId, organizationId: access.organizationId },
   )
   return NextResponse.json({
     reportId: report.id,
