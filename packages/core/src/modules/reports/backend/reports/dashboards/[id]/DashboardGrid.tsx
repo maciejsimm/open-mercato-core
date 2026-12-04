@@ -34,20 +34,26 @@ function parseDragId(raw: string | number): { kind: 'move' | 'resize'; tileId: s
   return null
 }
 
-/** Width of an element, tracked with `ResizeObserver` (0 until measured). */
-export function useElementWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
-  const ref = React.useRef<T | null>(null)
+/**
+ * Width of an element, tracked with `ResizeObserver` (0 until measured). A
+ * callback ref, so the observer attaches whenever the element mounts, also
+ * when it appears after the first render (e.g. behind a loading state).
+ */
+export function useElementWidth<T extends HTMLElement>(): [(node: T | null) => void, number] {
   const [width, setWidth] = React.useState(0)
-  React.useEffect(() => {
-    const node = ref.current
+  const observerRef = React.useRef<ResizeObserver | null>(null)
+  const ref = React.useCallback((node: T | null) => {
+    observerRef.current?.disconnect()
+    observerRef.current = null
     if (!node || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0]
       if (entry) setWidth(entry.contentRect.width)
     })
     observer.observe(node)
-    return () => observer.disconnect()
+    observerRef.current = observer
   }, [])
+  React.useEffect(() => () => observerRef.current?.disconnect(), [])
   return [ref, width]
 }
 
