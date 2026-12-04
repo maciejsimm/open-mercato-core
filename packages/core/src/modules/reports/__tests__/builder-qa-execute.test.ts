@@ -42,6 +42,81 @@ function run(definition: ReportDefinition) {
 
 beforeEach(() => runAggregateMock.mockReset())
 
+describe('BUILDER-04: chart top N ranks groups by the plotted measure', () => {
+  const chart = (over: Partial<Extract<ReportDefinition, { type: 'chart' }>> = {}): Extract<ReportDefinition, { type: 'chart' }> => ({
+    type: 'chart',
+    chart: { type: 'bar', xField: 'probability', yFields: ['v'] },
+    measures: [{ field: 'value_amount', aggregation: 'sum', alias: 'v' }],
+    filters: [],
+    ...over,
+  })
+
+  test('a limit ranks by the first Y measure, descending', () => {
+    expect(buildAggregateShape(chart({ limit: 3, otherBucket: true })).sort).toEqual([{ alias: 'v', dir: 'desc' }])
+  })
+
+  test('without a limit the chart keeps the dimension order', () => {
+    expect(buildAggregateShape(chart()).sort).toBeUndefined()
+  })
+
+  test('the kept groups are drawn in axis order, Other last', async () => {
+    runAggregateMock.mockResolvedValue({
+      mode: 'sync',
+      rows: [{ probability: 100, v: '50' }, { probability: 75, v: '40' }, { probability: 90, v: '30' }],
+      otherRow: { probability: null, v: '5', _other: true },
+      groupCount: 3,
+      truncatedGroups: false,
+    })
+    const out = await run(chart({ limit: 3, otherBucket: true }))
+    expect(runAggregateMock.mock.calls[0][1].sort).toEqual([{ alias: 'v', dir: 'desc' }])
+    expect(out.rows.map((row) => row.probability)).toEqual([75, 90, 100, null])
+    expect(out.rows[3]._other).toBe(true)
+  })
+})
+
+describe('BUILDER-06: pivot columns are sorted, NULL last', () => {
+  test('date bucket columns come out in chronological order', async () => {
+    runAggregateMock.mockResolvedValue({
+      mode: 'sync',
+      rows: [
+        { status: 'open', expected_close_at: '2026-04-01', v: 1 },
+        { status: 'open', expected_close_at: null, v: 1 },
+        { status: 'open', expected_close_at: '2026-01-01', v: 1 },
+        { status: 'won', expected_close_at: '2027-01-01', v: 1 },
+        { status: 'won', expected_close_at: '2026-10-01', v: 1 },
+      ],
+      groupCount: 5,
+      truncatedGroups: false,
+    })
+    const out = await run({
+      type: 'pivot',
+      rows: ['status'],
+      cols: ['expected_close_at'],
+      granularity: { expected_close_at: 'quarter' },
+      value: { field: 'id', aggregation: 'count', alias: 'v' },
+      filters: [],
+    })
+    const columns = (out.meta.fields ?? []).slice(1)
+    expect(columns.slice(0, 4)).toEqual(['2026-01-01', '2026-04-01', '2026-10-01', '2027-01-01'])
+    expect(columns).toHaveLength(5)
+  })
+
+  test('numeric columns sort by value, not as text', async () => {
+    runAggregateMock.mockResolvedValue({
+      mode: 'sync',
+      rows: [
+        { status: 'open', probability: '10', v: 1 },
+        { status: 'open', probability: '9', v: 1 },
+        { status: 'won', probability: '100', v: 1 },
+      ],
+      groupCount: 3,
+      truncatedGroups: false,
+    })
+    const out = await run({ type: 'pivot', rows: ['status'], cols: ['probability'], value: { field: 'id', aggregation: 'count', alias: 'v' }, filters: [] })
+    expect((out.meta.fields ?? []).slice(1)).toEqual(['9', '10', '100'])
+  })
+})
+
 describe('BUILDER-09: ROLLUP totals over a currency group key are flagged as mixed', () => {
   test('meta.mixedCurrencyColumns lists the money measure when a total adds currencies', async () => {
     runAggregateMock.mockResolvedValue({

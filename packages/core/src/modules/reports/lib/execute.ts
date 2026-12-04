@@ -719,13 +719,30 @@ function sortRows(
   return sorted
 }
 
+function comparable(value: unknown): number | string {
+  if (value instanceof Date) return value.getTime()
+  if (typeof value === 'number') return value
+  if (typeof value === 'boolean') return value ? 1 : 0
+  const text = String(value)
+  const numeric = text.trim() === '' ? NaN : Number(text)
+  return Number.isFinite(numeric) ? numeric : text
+}
+
+/** Ascending order of two display values: numbers and dates by value, text by locale, NULL last. */
 function compareValues(a: unknown, b: unknown): number {
   if (a === b) return 0
   if (a == null && b == null) return 0
-  if (a == null) return -1
-  if (b == null) return 1
-  if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : a > b ? 1 : 0
-  return String(a).localeCompare(String(b))
+  if (a == null) return 1
+  if (b == null) return -1
+  const av = comparable(a)
+  const bv = comparable(b)
+  if (typeof av === 'number' && typeof bv === 'number') return av < bv ? -1 : av > bv ? 1 : 0
+  return String(av).localeCompare(String(bv))
+}
+
+/** Every key ascending (enum keys in declared option order, NULL last). */
+function ascendingSort(keys: readonly string[]): DslSort[] {
+  return keys.map((field) => ({ field, dir: 'asc' as const }))
 }
 
 /**
@@ -795,14 +812,19 @@ export function buildAggregateShape(definition: AggregatedDefinition): Pick<
         limit: definition.limit,
         otherBucket: definition.otherBucket === true && typeof definition.limit === 'number',
       }
-    case 'chart':
+    case 'chart': {
+      const measures = buildAggregateMeasures(definition.measures ?? [])
+      // Top N (+ Other) keeps the largest groups by the first plotted measure.
+      const rankBy = definition.chart.yFields.find((alias) => measures.some((measure) => measure.alias === alias))
       return {
         dimensions,
-        measures: buildAggregateMeasures(definition.measures ?? []),
+        measures,
         having: definition.having,
+        ...(typeof definition.limit === 'number' && rankBy ? { sort: [{ alias: rankBy, dir: 'desc' as const }] } : {}),
         limit: definition.limit,
         otherBucket: definition.otherBucket === true && typeof definition.limit === 'number',
       }
+    }
     case 'pivot':
       return { dimensions, measures: definition.value ? buildAggregateMeasures([definition.value]) : [] }
     case 'summary':
@@ -901,7 +923,8 @@ async function executeReportRows(
       outFields = [...definition.groupBy, ...shape.measures.map((m) => m.alias)]
     } else if (definition.type === 'chart') {
       const keys = effectiveChartGroupBy(definition)
-      rows = sortRows(rows, naturalEnumSort(keys, enumOrder), enumOrder)
+      // Top N ranks by the plotted measure in SQL; the axis keeps the dimension order.
+      rows = shape.sort?.length ? sortRows(rows, ascendingSort(keys), enumOrder) : sortRows(rows, naturalEnumSort(keys, enumOrder), enumOrder)
       if (aggregate.otherRow) rows = [...rows, aggregate.otherRow]
       outFields = [...keys, ...shape.measures.map((m) => m.alias)]
     } else if (definition.type === 'summary') {
@@ -921,7 +944,7 @@ async function executeReportRows(
           aggregation: value.aggregation,
           maxCols: readPivotMaxCols(),
           sortRowHeaders: (headers) => sortRows(headers, naturalEnumSort(definition.rows, enumOrder), enumOrder),
-          sortColHeaders: (headers) => sortRows(headers, naturalEnumSort(definition.cols, enumOrder), enumOrder),
+          sortColHeaders: (headers) => sortRows(headers, ascendingSort(definition.cols), enumOrder),
         })
         rows = pivot.rows
         pivotHasOther = pivot.hasOtherColumn
