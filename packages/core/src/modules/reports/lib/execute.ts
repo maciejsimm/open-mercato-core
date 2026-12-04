@@ -36,6 +36,7 @@ import {
   summaryFormulasOf,
 } from './authoring'
 import { logicalFilters } from './filter-logic'
+import { assertEncryptedFiltersSupported } from './encrypted-filters'
 import { isSnapshotDatasetId } from './snapshots'
 import { listSnapshotRows, readSnapshotDatasetRows, runSnapshotAggregate } from './snapshot-query'
 import { UnsupportedFilterError } from './query-translator'
@@ -268,6 +269,7 @@ export async function executeFlatList(
     // Step 2: parameter resolution + filter binding.
     const now = input.now ?? new Date()
     const boundFilters = await profiler.measure('parameters', () => bindDefinitionFilters(input, now))
+    await assertEncryptedFiltersSupported({ dataset: input.dataset, tenantId: input.tenantId, filters: boundFilters, container: input.aggregateDeps?.container })
 
     // Step 3: query translation. `definition.limit` bounds both the page
     // size and the number of rows a paged run can reach.
@@ -474,6 +476,7 @@ export async function estimateReportRows(queryEngine: QueryEngine, input: Execut
   if (flatListNeedsSql(input.definition, input.dataset)) return 0
   const now = input.now ?? new Date()
   const boundFilters = bindDefinitionFilters(input, now)
+  await assertEncryptedFiltersSupported({ dataset: input.dataset, tenantId: input.tenantId, filters: boundFilters, container: input.aggregateDeps?.container })
   const opts = translateFlatList(input.definition, input.dataset, {
     tenantId: input.tenantId,
     organizationId: input.organizationId,
