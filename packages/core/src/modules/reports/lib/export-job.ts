@@ -199,6 +199,7 @@ async function buildReportFile(args: {
       translate: args.translate,
       onProgress: args.onProgress,
       isCancelled: args.isCancelled,
+      timeZone: args.timeZone,
     })
     return { ...file, meta: { definition } }
   }

@@ -113,11 +113,11 @@ function createRowWriter(
   plan: ExportColumnPlan,
   result: ExecutionResult,
   flat: boolean,
-  options: { sheetName?: string; sink?: ExportSink; maxRowsPerSheet?: number },
+  options: { sheetName?: string; sink?: ExportSink; maxRowsPerSheet?: number; timeZone?: string },
   definition?: ReportDefinition,
 ): RowFileWriter {
   if (format === 'xlsx') {
-    return createXlsxFileWriter(xlsxColumnsFor(plan.columns, result.meta.columns, definition?.conditionalFormats), {
+    return createXlsxFileWriter(xlsxColumnsFor(plan.columns, result.meta.columns, definition?.conditionalFormats, options.timeZone), {
       sheetName: options.sheetName,
       maxRowsPerSheet: options.maxRowsPerSheet,
     })
@@ -143,6 +143,8 @@ export async function buildReportRowsFile(
     isCancelled?: () => Promise<boolean> | boolean
     sink?: ExportSink
     maxRowsPerSheet?: number
+    /** IANA zone for date / datetime cells (spec 4 writers); UTC when omitted. */
+    timeZone?: string
   } = {},
 ): Promise<BuiltExportFile> {
   if (input.definition.type === 'flat_list') {
@@ -155,7 +157,7 @@ export async function buildReportRowsFile(
         async (page, readSoFar) => {
           if (!writer || !plan) {
             firstPage = page
-            plan = planExportColumns(pickExportColumns(input.definition, page), page.meta.columns, options.translate)
+            plan = planExportColumns(pickExportColumns(input.definition, page), page.meta.columns, options.translate, { timeZone: options.timeZone })
             writer = createRowWriter(format, plan, page, true, options, input.definition)
           }
           await writer.writeRows(page.rows.map(plan.mapRow))
@@ -165,7 +167,7 @@ export async function buildReportRowsFile(
       )
       if (!writer) {
         const empty: ExecutionResult = { mode: 'sync', rows: [], total: 0, meta: { duration_ms: 0, truncated: false, cap: 0 } }
-        plan = planExportColumns(pickExportColumns(input.definition, empty), undefined, options.translate)
+        plan = planExportColumns(pickExportColumns(input.definition, empty), undefined, options.translate, { timeZone: options.timeZone })
         writer = createRowWriter(format, plan, empty, true, options, input.definition)
       }
       const finished: RowFileWriter = writer
@@ -194,7 +196,7 @@ export async function buildReportRowsFile(
     signal: input.signal,
     resolveFkLabels: false,
   })
-  const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate)
+  const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate, { timeZone: options.timeZone })
   const writer = createRowWriter(format, plan, result, false, options, input.definition)
   try {
     await writer.writeRows(result.rows.map(plan.mapRow))

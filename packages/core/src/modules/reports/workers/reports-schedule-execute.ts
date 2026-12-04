@@ -259,7 +259,7 @@ export default async function handle(
       maxRows = Math.max(maxRows, result.rows.length)
       const rowFormats = formats.length || wantsPdf ? formats : (['csv'] as ReportExportFormat[])
       const artifacts: ReportSerializedExport[] = rowFormats.map((format) =>
-        serializeReportResult(definition, result, format, { sheetName: report.name, translate }),
+        serializeReportResult(definition, result, format, { sheetName: report.name, translate, timeZone }),
       )
       if (wantsPdf) {
         const pdf = await renderReportResultPdf({

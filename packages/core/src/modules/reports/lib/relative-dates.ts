@@ -57,7 +57,7 @@ function wallClock(instant: number, timezone: string): { year: number; month: nu
 }
 
 /** Offset (ms) of `timezone` from UTC at `instant`. */
-function zoneOffset(instant: number, timezone: string): number {
+export function zoneOffset(instant: number, timezone: string): number {
   const wall = wallClock(instant, timezone)
   const asUtc = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second)
   return asUtc - Math.floor(instant / 1000) * 1000

@@ -1,6 +1,7 @@
 import { cellTone, CONDITIONAL_FORMAT_TONES, TONE_FILE_COLORS } from './conditional-format'
 import type { ConditionalFormat, ConditionalFormatTone } from '@open-mercato/shared/modules/reports/dsl'
 import { createDeflateRaw, deflateRawSync, type DeflateRaw } from 'node:zlib'
+import { zoneOffset } from './relative-dates'
 
 /**
  * Dependency-free XLSX (Office Open XML spreadsheet) writer.
@@ -26,6 +27,11 @@ export type XlsxColumn = {
   precision?: number
   /** Conditional formatting: matching cells get the rule's tone as a cell fill. */
   conditionalFormat?: ConditionalFormat
+  /**
+   * IANA zone for `datetime` cells: Excel serials have no zone, so the serial
+   * carries the wall-clock time in this zone (the export's time zone).
+   */
+  timeZone?: string
 }
 
 export type XlsxSheetInput = {
@@ -192,6 +198,16 @@ function toNumeric(value: unknown): number | null {
   return null
 }
 
+/** `date` shifted so its UTC fields read as the wall-clock time in `timeZone` (unknown zone: unchanged). */
+function toWallClockDate(date: Date, timeZone: string | undefined): Date {
+  if (!timeZone || timeZone === 'UTC') return date
+  try {
+    return new Date(date.getTime() + zoneOffset(date.getTime(), timeZone))
+  } catch {
+    return date
+  }
+}
+
 function parseDateValue(value: unknown): Date | null {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
   if (typeof value === 'string' && value.length > 0) {
@@ -245,7 +261,7 @@ function renderCell(ref: string, value: unknown, column: XlsxColumn): string {
     case 'datetime': {
       const d = parseDateValue(value)
       if (d) {
-        const serial = toExcelSerial(d)
+        const serial = toExcelSerial(column.kind === 'datetime' ? toWallClockDate(d, column.timeZone) : d)
         const style = column.kind === 'date' ? STYLE.date : STYLE.datetime
         return `<c r="${ref}"${styleAttr(style)}><v>${column.kind === 'date' ? Math.floor(serial) : serial}</v></c>`
       }

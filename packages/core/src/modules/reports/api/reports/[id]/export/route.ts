@@ -132,6 +132,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
         format,
         sheetName: report.name,
         translate: createFallbackTranslator(await loadDictionary(locale)),
+        timeZone,
       })
       if (small) {
         await markArtifactExecuted(em, 'report', report.id, access)
@@ -199,6 +200,7 @@ async function trySmallSyncExport(input: {
   format: Exclude<ReportFileFormat, 'pdf'>
   sheetName: string
   translate: ExportTranslate
+  timeZone: string
 }): Promise<ReportSerializedExport | null> {
   const result = await executeReport(input.queryEngine, {
     dataset: input.dataset,
@@ -218,6 +220,7 @@ async function trySmallSyncExport(input: {
   const serialized = serializeReportResult(input.definition, result, input.format, {
     sheetName: input.sheetName,
     translate: input.translate,
+    timeZone: input.timeZone,
   })
   const size = typeof serialized.body === 'string' ? Buffer.byteLength(serialized.body, 'utf8') : serialized.body.length
   return size <= SYNC_EXPORT_MAX_BYTES ? serialized : null

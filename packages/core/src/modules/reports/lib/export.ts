@@ -14,6 +14,7 @@ import { buildXlsx, XLSX_CONTENT_TYPE, type XlsxCellKind, type XlsxColumn } from
 import { executeReport, type ExecutionResult } from './execute'
 import type { AggregateDeps } from './sql/aggregate'
 import { measureAlias } from './aggregator'
+import { zoneOffset } from './relative-dates'
 
 export type ReportExportInput = {
   dataset: Dataset
@@ -166,10 +167,53 @@ export type ExportColumnPlan = {
   mapRow: (row: Record<string, unknown>) => Record<string, unknown>
 }
 
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+
+function toInstant(value: unknown): Date | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
+  if (typeof value !== 'string' || !value.trim()) return null
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+/** Offset (ms) of `timeZone` at `date`; an unknown zone counts as UTC. */
+export function exportZoneOffsetMs(date: Date, timeZone: string | undefined): number {
+  if (!timeZone || timeZone === 'UTC') return 0
+  try {
+    return zoneOffset(date.getTime(), timeZone)
+  } catch {
+    return 0
+  }
+}
+
+/** ISO 8601 with the zone's offset, e.g. `2026-12-04T16:42:37.255+01:00`. */
+export function formatZonedIso(date: Date, timeZone: string | undefined): string {
+  const offset = exportZoneOffsetMs(date, timeZone)
+  const wall = new Date(date.getTime() + offset).toISOString().slice(0, 23)
+  const minutes = Math.round(Math.abs(offset) / 60_000)
+  const sign = offset < 0 ? '-' : '+'
+  return `${wall}${sign}${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
+/**
+ * Exported date / datetime cell value (spec 4, writers): datetimes as ISO 8601
+ * in the export time zone, dates as `YYYY-MM-DD` in that zone. The QueryEngine
+ * returns timestamps as Postgres text (`2026-12-04 15:42:37.255+00`), so both
+ * strings and `Date`s are normalised. Anything unparseable stays as it is.
+ */
+export function normalizeExportDateValue(value: unknown, kind: 'date' | 'datetime', timeZone: string | undefined): unknown {
+  if (kind === 'date' && typeof value === 'string' && DATE_ONLY.test(value)) return value
+  const instant = toInstant(value)
+  if (!instant) return value
+  const iso = formatZonedIso(instant, timeZone)
+  return kind === 'date' ? iso.slice(0, 10) : iso
+}
+
 export function planExportColumns(
   baseColumns: CrudExportColumn[],
   descriptors: readonly ReportColumnDescriptor[] | undefined,
   translate?: ExportTranslate,
+  options: { timeZone?: string } = {},
 ): ExportColumnPlan {
   const byKey = new Map((descriptors ?? []).map((descriptor) => [descriptor.key, descriptor]))
   const headerFor = (column: CrudExportColumn): string => {
@@ -198,12 +242,20 @@ export function planExportColumns(
     columns.push({ field: column.field, header })
     for (const e of extra) if (e.after === column.field) columns.push({ field: e.field, header: `${header} ${currencySuffix}` })
   }
-  if (!extra.length) return { columns, mapRow: (row) => row }
+  const dateFields: Array<{ field: string; kind: 'date' | 'datetime' }> = []
+  for (const column of baseColumns) {
+    const kind = byKey.get(column.field)?.kind
+    if (kind === 'date' || kind === 'datetime') dateFields.push({ field: column.field, kind })
+  }
+  if (!extra.length && !dateFields.length) return { columns, mapRow: (row) => row }
   return {
     columns,
     mapRow: (row) => {
       const copy: Record<string, unknown> = { ...row }
       for (const e of extra) copy[e.field] = e.value(row)
+      for (const { field, kind } of dateFields) {
+        if (copy[field] !== null && copy[field] !== undefined) copy[field] = normalizeExportDateValue(copy[field], kind, options.timeZone)
+      }
       return copy
     },
   }
@@ -214,8 +266,9 @@ function withCurrencyColumns(
   rows: Record<string, unknown>[],
   descriptors: readonly ReportColumnDescriptor[] | undefined,
   translate?: ExportTranslate,
+  timeZone?: string,
 ): { columns: CrudExportColumn[]; rows: Record<string, unknown>[] } {
-  const plan = planExportColumns(columns, descriptors, translate)
+  const plan = planExportColumns(columns, descriptors, translate, { timeZone })
   return { columns: plan.columns, rows: rows.map(plan.mapRow) }
 }
 
@@ -224,18 +277,21 @@ export function xlsxColumnsFor(
   columns: readonly CrudExportColumn[],
   descriptors: readonly ReportColumnDescriptor[] | undefined,
   conditionalFormats?: readonly ConditionalFormat[],
+  timeZone?: string,
 ): XlsxColumn[] {
   const byKey = new Map((descriptors ?? []).map((c) => [c.key, c]))
   const formats = conditionalFormatMap(conditionalFormats)
   return columns.map((column) => {
     const descriptor = byKey.get(column.field)
     const conditionalFormat = formats.get(column.field)
+    const kind = xlsxKind(descriptor?.kind)
     return {
       key: column.field,
       header: column.header,
-      kind: xlsxKind(descriptor?.kind),
+      kind,
       precision: descriptor?.format?.precision,
       ...(conditionalFormat ? { conditionalFormat } : {}),
+      ...(kind === 'datetime' && timeZone ? { timeZone } : {}),
     }
   })
 }
@@ -251,14 +307,14 @@ export function serializeReportResult(
   definition: ReportDefinition,
   result: ExecutionResult,
   format: ReportExportFormat,
-  options: { sheetName?: string; translate?: ExportTranslate } = {},
+  options: { sheetName?: string; translate?: ExportTranslate; timeZone?: string } = {},
 ): ReportSerializedExport {
   const baseColumns = pickExportColumns(definition, result)
-  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate)
+  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate, options.timeZone)
   if (format === 'xlsx') {
     const body = buildXlsx({
       sheetName: options.sheetName,
-      columns: xlsxColumnsFor(columns, result.meta.columns, definition.conditionalFormats),
+      columns: xlsxColumnsFor(columns, result.meta.columns, definition.conditionalFormats, options.timeZone),
       rows,
     })
     return { body, contentType: XLSX_CONTENT_TYPE, fileExtension: 'xlsx' }
