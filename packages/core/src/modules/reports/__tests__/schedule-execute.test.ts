@@ -14,6 +14,7 @@ jest.mock('../lib/report-access', () => ({
 }))
 jest.mock('../lib/datasets-registry', () => ({ loadDataset: (...a: unknown[]) => loadDatasetMock(...a) }))
 jest.mock('../lib/execute', () => ({
+  definitionGroupKeys: jest.requireActual('../lib/execute').definitionGroupKeys,
   executeReport: (...a: unknown[]) => executeReportMock(...a),
   readBackgroundAggregateTimeoutMs: () => 300_000,
 }))
@@ -25,7 +26,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ loadDictionary: jest.
 jest.mock('../emails/ScheduledReportEmail', () => ({ ScheduledReportEmail: () => null }))
 jest.mock('../data/entities', () => ({ ReportExecution: class ReportExecution {}, ReportSchedule: class ReportSchedule {} }))
 
-import handle, { MAX_SCHEDULE_FAILURES, SCHEDULE_RETRY_BASE_MS, computeRetryAt } from '../workers/reports-schedule-execute'
+import handle, { MAX_SCHEDULE_FAILURES, SCHEDULE_RETRY_BASE_MS, computeRetryAt, readScheduleCondition } from '../workers/reports-schedule-execute'
 
 type ScheduleRow = Record<string, unknown> & { failureCount: number; enabled: boolean; nextRunAt: Date | null }
 
@@ -50,7 +51,7 @@ function makeContext(schedule: ScheduleRow, claimRows = 1) {
       throw new Error(`unexpected resolve ${name}`)
     },
   }
-  return { ctx, created, em }
+  return { ctx: ctx as never, created, em }
 }
 
 function schedule(overrides: Partial<ScheduleRow> = {}): ScheduleRow {
@@ -256,5 +257,108 @@ describe('computeRetryAt', () => {
   test('never later than the next regular run', () => {
     const regular = new Date(now.getTime() + 60_000)
     expect(computeRetryAt(now, 2, regular)).toEqual(regular)
+  })
+})
+
+describe('spec 8 — conditional alerts', () => {
+  const groupedReport = {
+    id: 'rep_1',
+    name: 'Pipeline',
+    ownerUserId: 'author',
+    datasetId: 'customers.deals',
+    definitionJson: {
+      type: 'grouped',
+      fields: ['stage', 'value'],
+      groupBy: ['stage'],
+      measures: [{ field: 'value', aggregation: 'sum', alias: 'pipeline' }],
+      filters: [],
+      sort: [],
+    },
+  }
+  const result = (open: number) => ({
+    mode: 'sync',
+    rows: [{ stage: 'open', pipeline: open }, { stage: 'won', pipeline: 10 }],
+    total: 2,
+    meta: {
+      duration_ms: 1,
+      truncated: false,
+      cap: 100,
+      fields: ['stage', 'pipeline'],
+      columns: [{ key: 'stage', kind: 'text' }, { key: 'pipeline', kind: 'float' }],
+    },
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    loadScopedReportMock.mockResolvedValue(groupedReport)
+    const access = accessFor('u2', ['reports.view', 'customers.view'])
+    resolveAccessForUserMock.mockImplementation(async (_ctx: unknown, _em: unknown, userId: string) => ({ ...access, userId }))
+    loadDatasetMock.mockResolvedValue({ id: 'customers.deals' })
+    resolveScheduleRecipientsMock.mockResolvedValue({ users: [{ userId: 'u2', email: 'u2@example.com' }], externalEmails: [] })
+    sendEmailMock.mockResolvedValue(undefined)
+    canRunReportMock.mockResolvedValue(true)
+  })
+
+  test('condition not met → no email, no notification, execution skipped, state stored', async () => {
+    executeReportMock.mockResolvedValue(result(50))
+    const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100 } })
+    const { ctx, created } = makeContext(row)
+    await handle(job, ctx)
+    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(notifyMock).not.toHaveBeenCalled()
+    expect(created[0]).toMatchObject({ status: 'skipped' })
+    const state = row.lastConditionValue as Record<string, { values: Record<string, number>; met: boolean }>
+    const entries = Object.values(state)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ met: false, values: { __total: 60 } })
+  })
+
+  test('condition met → email and in-app notification per recipient', async () => {
+    executeReportMock.mockResolvedValue(result(150))
+    const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100 } })
+    const { ctx, created } = makeContext(row)
+    await handle(job, ctx)
+    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+    const alertCalls = notifyMock.mock.calls.filter((call) => call[1] === 'reports.alert_triggered')
+    expect(alertCalls).toHaveLength(1)
+    expect(alertCalls[0][2]).toMatchObject({ recipientUserId: 'u2', sourceEntityId: 'rep_1' })
+    expect(created[0]).toMatchObject({ status: 'completed' })
+  })
+
+  test('in-app only channel sends no email', async () => {
+    executeReportMock.mockResolvedValue(result(150))
+    const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100, channels: ['in_app'] } })
+    const { ctx } = makeContext(row)
+    await handle(job, ctx)
+    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(notifyMock.mock.calls.some((call) => call[1] === 'reports.alert_triggered')).toBe(true)
+  })
+
+  test('notify-once suppresses a repeat while the condition holds', async () => {
+    executeReportMock.mockResolvedValue(result(150))
+    const row = schedule({ conditionJson: { measure: 'pipeline', op: '>', value: 100, notifyOnce: true } })
+    const first = makeContext(row)
+    await handle(job, first.ctx)
+    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+    row.nextRunAt = new Date('2026-01-02T00:00:00Z')
+    const second = makeContext(row)
+    await handle(job, second.ctx)
+    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+    expect(second.created[0]).toMatchObject({ status: 'skipped' })
+  })
+
+  test('a condition on a measure the report no longer has disables the schedule', async () => {
+    executeReportMock.mockResolvedValue(result(150))
+    const row = schedule({ conditionJson: { measure: 'gone', op: '>', value: 1 } })
+    const { ctx, created } = makeContext(row)
+    await handle(job, ctx)
+    expect(sendEmailMock).not.toHaveBeenCalled()
+    expect(created[0]).toMatchObject({ status: 'failed', errorText: 'alert_measure_missing' })
+    expect(row.enabled).toBe(false)
+  })
+
+  test('readScheduleCondition rejects stored junk', () => {
+    expect(readScheduleCondition(null)).toBeNull()
+    expect(() => readScheduleCondition({ measure: 'x', op: 'between', value: 1 })).toThrow()
   })
 })

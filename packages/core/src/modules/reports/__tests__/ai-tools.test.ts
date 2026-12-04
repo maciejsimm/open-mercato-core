@@ -45,10 +45,12 @@ describe('reports AI tools', () => {
       'reports.list_record_embeds',
       'reports.create_record_embed',
       'reports.describe_dataset',
+      'reports.list_snapshots',
+      'reports.create_alert',
     ])
     expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
-    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution', 'reports.create_record_embed'])
+    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution', 'reports.create_record_embed', 'reports.create_alert'])
     expect(tool('reports.create_record_embed').requiredFeatures).toEqual(['reports.view', 'reports.embed.manage'])
     expect(tool('reports.cancel_execution').loadBeforeRecord).toBeDefined()
   })
@@ -243,5 +245,38 @@ describe('reports AI tools', () => {
       formulaFunctions: ['IF', 'ROUND'],
     })
     await expect(tool.handler({ datasetId: 'bad id; drop' }, ctx)).rejects.toThrow()
+  })
+
+  it('list_snapshots exposes the snapshot dataset ids for trend authoring', async () => {
+    const run = stubRunner([{
+      success: true,
+      statusCode: 200,
+      data: {
+        items: [{ id: 's1', datasetId: 'reports.snapshot_abc', reportId: REPORT_ID, reportName: 'Pipeline', name: 'Weekly', cadence: 'weekly:mon@09:00', timezone: 'UTC', retentionDays: 730, enabled: true, lastRunAt: '2026-12-01T09:00:00.000Z', lastRowCount: 4 }],
+        total: 1,
+      },
+    }])
+    const result = (await tool('reports.list_snapshots').handler({ reportId: REPORT_ID }, ctx)) as { total: number; snapshots: Array<Record<string, unknown>> }
+    expect(run).toHaveBeenCalledWith({ method: 'GET', path: '/reports/snapshots', query: { pageSize: '100', reportId: REPORT_ID } })
+    expect(result.total).toBe(1)
+    expect(result.snapshots[0]).toMatchObject({ datasetId: 'reports.snapshot_abc', lastCaptureAt: '2026-12-01T09:00:00.000Z', lastRowCount: 4, nextCaptureAt: null })
+    expect(tool('reports.list_snapshots').requiredFeatures).toEqual(['reports.view', 'reports.schedule'])
+  })
+
+  it('create_alert posts a conditional schedule, defaulting the recipient to the caller', async () => {
+    const run = stubRunner([{ success: true, statusCode: 201, data: { id: 'sch_1' } }])
+    const condition = { measure: 'sum_total', op: '<', value: 10000 }
+    const result = await tool('reports.create_alert').handler({ reportId: REPORT_ID, name: 'Low revenue', cadence: 'daily@08:00', timezone: 'UTC', condition }, ctx)
+    expect(run).toHaveBeenCalledWith({
+      method: 'POST',
+      path: '/reports/schedules',
+      body: { reportId: REPORT_ID, name: 'Low revenue', cadence: 'daily@08:00', timezone: 'UTC', recipients: [{ type: 'user', userId: 'u1' }], formats: ['csv'], condition },
+    })
+    expect(result).toEqual({ scheduleId: 'sch_1', recipients: 1 })
+  })
+
+  it('create_alert surfaces API validation errors', async () => {
+    stubRunner([{ success: false, statusCode: 400, error: 'Alert conditions need a grouped, chart or summary report' }])
+    await expect(tool('reports.create_alert').handler({ reportId: REPORT_ID, name: 'x', cadence: 'daily@08:00', timezone: 'UTC', condition: { measure: 'm', op: '>', value: 1 } }, ctx)).rejects.toThrow()
   })
 })
