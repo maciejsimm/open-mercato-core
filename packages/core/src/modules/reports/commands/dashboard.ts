@@ -9,14 +9,19 @@ import {
   dashboardCreateSchema,
   dashboardDeleteSchema,
   dashboardMoveSchema,
+  dashboardRunAsSchema,
   dashboardUpdateSchema,
   type DashboardCreateInput,
   type DashboardDeleteInput,
   type DashboardMoveInput,
+  type DashboardRunAsInput,
   type DashboardUpdateInput,
 } from '../data/validators'
 import { canEditFolder, resolveArtifactPermission } from '../lib/folder-acl'
-import { loadAclContext, requireTenant } from './shared'
+import { canRunReport, loadScopedReport } from '../lib/report-access'
+import { decideRunAsChange, loadRunAsCandidate, readRunAsDashboardsPerTenant } from '../lib/dashboard-run-as'
+import { emitReportsEvent } from '../events'
+import { assertRecordListTilesVisible, assertTileReportsViewable, loadAclContext, loadCommandAccess, requireTenant } from './shared'
 
 const dashboardIndexer: CrudIndexerConfig<ReportDashboard> = {
   entityType: 'reports:dashboard',
@@ -42,6 +47,8 @@ const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId
     if (!canEditFolder(folder, acl)) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
+    await assertTileReportsViewable(ctx, em, input.layout, { tenantId, organizationId })
+    await assertRecordListTilesVisible(ctx, em, input.layout, { tenantId, organizationId })
     const dashboard = em.create(ReportDashboard, {
       organizationId,
       tenantId,
@@ -51,6 +58,10 @@ const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId
       description: input.description ?? null,
       layoutJson: input.layout,
       parametersJson: input.parameters ?? [],
+      filtersJson: input.filters ?? null,
+      refreshIntervalMinutes: input.refreshIntervalMinutes ?? null,
+      runAsMode: 'viewer',
+      allowViewAs: false,
       version: 1,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -101,11 +112,17 @@ const updateDashboardCommand: CommandHandler<DashboardUpdateInput, { dashboardId
       ctx: acl,
     })
     if (perm !== 'edit') throw new CrudHttpError(403, { error: 'Forbidden' })
+    if (input.layout !== undefined) {
+      await assertTileReportsViewable(ctx, em, input.layout, { tenantId, organizationId }, dashboard.layoutJson)
+      await assertRecordListTilesVisible(ctx, em, input.layout, { tenantId, organizationId })
+    }
 
     if (input.name !== undefined) dashboard.name = input.name
     if (input.description !== undefined) dashboard.description = input.description ?? null
     if (input.layout !== undefined) dashboard.layoutJson = input.layout
     if (input.parameters !== undefined) dashboard.parametersJson = input.parameters
+    if (input.filters !== undefined) dashboard.filtersJson = input.filters
+    if (input.refreshIntervalMinutes !== undefined) dashboard.refreshIntervalMinutes = input.refreshIntervalMinutes
     if (input.folderId !== undefined && input.folderId !== dashboard.folderId) {
       const dest = await loadAclContext(ctx, em, input.folderId, tenantId, organizationId)
       if (!canEditFolder(dest.folder, dest.acl)) {
@@ -229,14 +246,99 @@ const moveDashboardCommand: CommandHandler<DashboardMoveInput, { dashboardId: st
   }),
 }
 
+type RunAsSnapshot = { runAsMode: 'viewer' | 'specified_user'; runAsUserId: string | null; allowViewAs: boolean }
+type RunAsResult = { dashboardId: string; tenantId: string; organizationId: string; before: RunAsSnapshot; after: RunAsSnapshot; changed: boolean }
+
+/**
+ * Set a dashboard's identity (spec 5 §7, D6). Requires edit permission on the
+ * dashboard plus `reports.dashboard.run_as`; the run-as user must be active in
+ * the tenant/organization; the setter must be able to view every tile report.
+ * Audited (action log with before/after) and emits `reports.dashboard.run_as_changed`.
+ */
+const setDashboardRunAsCommand: CommandHandler<DashboardRunAsInput, RunAsResult> = {
+  id: 'reports.dashboard.set_run_as',
+  async execute(rawInput, ctx) {
+    const input = dashboardRunAsSchema.parse(rawInput)
+    const { tenantId, organizationId, userId } = requireTenant(ctx)
+    const scope = { tenantId, organizationId }
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const dashboard = await em.findOne(ReportDashboard, { id: input.id, tenantId, organizationId, deletedAt: null } as Record<string, unknown>)
+    if (!dashboard) throw new CrudHttpError(404, { error: 'Dashboard not found' })
+    const { folder, acl } = await loadAclContext(ctx, em, dashboard.folderId, tenantId, organizationId)
+    if (resolveArtifactPermission({ folder, artifactOwnerUserId: dashboard.ownerUserId, ctx: acl }) !== 'edit') {
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
+    const next: RunAsSnapshot = input.mode === 'viewer'
+      ? { runAsMode: 'viewer', runAsUserId: null, allowViewAs: false }
+      : { runAsMode: 'specified_user', runAsUserId: input.runAsUserId ?? null, allowViewAs: input.allowViewAs === true }
+    const candidate = next.runAsUserId ? await loadRunAsCandidate(em, next.runAsUserId, scope) : null
+    const forbiddenTileIds: string[] = []
+    if (next.runAsMode === 'specified_user') {
+      const tiles = ((dashboard.layoutJson as { tiles?: Array<{ id?: unknown; reportId?: unknown }> } | null)?.tiles ?? [])
+      for (const tile of tiles) {
+        if (typeof tile.reportId !== 'string') continue
+        const report = await loadScopedReport(em, tile.reportId, scope)
+        if (!report || !(await canRunReport(em, report, access))) forbiddenTileIds.push(String(tile.id))
+      }
+    }
+    const otherRunAsDashboards = next.runAsMode === 'specified_user'
+      ? await em.count(ReportDashboard, { tenantId, runAsMode: 'specified_user', deletedAt: null, id: { $ne: dashboard.id } } as Record<string, unknown>)
+      : 0
+    const decision = decideRunAsChange({
+      setterFeatures: access.userFeatures,
+      next,
+      runAsUserValid: Boolean(candidate),
+      forbiddenTileIds,
+      otherRunAsDashboards,
+      limit: readRunAsDashboardsPerTenant(),
+    })
+    if (!decision.ok) {
+      const status = decision.code === 'run_as_feature_required' || decision.code === 'run_as_tile_forbidden' ? 403 : decision.code === 'run_as_limit_reached' ? 409 : 400
+      throw new CrudHttpError(status, { error: decision.code, code: decision.code, ...(decision.tileIds ? { tileIds: decision.tileIds } : {}) })
+    }
+    const before: RunAsSnapshot = { runAsMode: dashboard.runAsMode, runAsUserId: dashboard.runAsUserId ?? null, allowViewAs: dashboard.allowViewAs }
+    const changed = before.runAsMode !== next.runAsMode || before.runAsUserId !== next.runAsUserId || before.allowViewAs !== next.allowViewAs
+    if (changed) {
+      dashboard.runAsMode = next.runAsMode
+      dashboard.runAsUserId = next.runAsUserId
+      dashboard.allowViewAs = next.allowViewAs
+      dashboard.version = dashboard.version + 1
+      dashboard.updatedAt = new Date()
+      await em.flush()
+      await emitReportsEvent('reports.dashboard.run_as_changed', {
+        id: dashboard.id,
+        dashboardId: dashboard.id,
+        changedByUserId: userId,
+        before,
+        after: next,
+        tenantId,
+        organizationId,
+      }, { persistent: true })
+    }
+    return { dashboardId: dashboard.id, tenantId, organizationId, before, after: next, changed }
+  },
+  buildLog: ({ result }) => ({
+    actionLabel: 'Change dashboard run-as identity',
+    resourceKind: 'reports.dashboard',
+    resourceId: result.dashboardId,
+    tenantId: result.tenantId,
+    organizationId: result.organizationId,
+    snapshotBefore: result.before,
+    snapshotAfter: result.after,
+  }),
+}
+
 registerCommand(createDashboardCommand)
 registerCommand(updateDashboardCommand)
 registerCommand(deleteDashboardCommand)
 registerCommand(moveDashboardCommand)
+registerCommand(setDashboardRunAsCommand)
 
 export {
   createDashboardCommand,
   updateDashboardCommand,
   deleteDashboardCommand,
   moveDashboardCommand,
+  setDashboardRunAsCommand,
 }

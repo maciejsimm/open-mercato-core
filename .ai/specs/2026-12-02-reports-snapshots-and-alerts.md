@@ -1,0 +1,109 @@
+# Reports: Historical Snapshots & Conditional Alerts
+
+> **Status:** In progress (2026-12-04). Phases 1–3 implemented on PR #1 with unit tests; the Playwright integration test `TC-REPORTS-008` and UI QA with screenshots are still open (they need a running app, Postgres and the queue workers), so this spec is not yet Implemented. Drafted 2026-12-02. Spec 8 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 3 and 4.
+
+## TLDR
+
+- **Reporting snapshots:** store an aggregate result of a report on a schedule, so users can chart history ("open pipeline per week over the last year") even when source records only hold the current state. Equivalent of Salesforce Reporting Snapshots.
+- **Conditional alerts:** schedules that send only when a condition on a summary measure is met (threshold or change), as email or in-app notification. Equivalent of Salesforce report subscriptions with conditions.
+
+## Open Questions
+
+- **Q1 (resolved):** Snapshot retention default: (a) 2 years, (b) unlimited with per-tenant cap. **Decision: (a)** — `retention_days` defaults to 730 (max 3650), plus a per-organization cap on snapshot definitions.
+- **Q2 (resolved):** Alert channels in v1: (a) email + in-app, (b) also webhooks. **Decision: (a)** — email and in-app, chosen per schedule (default both).
+
+## Overview
+
+Source tables in Open Mercato hold current state (an order's current status). Trend questions need values as they were at points in time. Alerts turn reports into monitoring without users opening them.
+
+## Proposed Solution
+
+### Snapshots
+
+- A snapshot definition references a grouped or summary report, a cadence (reuses the schedule cadence picker and `lib/schedule-cadence.ts`), an identity (owner, live ACL) and retention.
+- The worker runs the report in the `async` tier (spec 3) and writes one row per group into `reports_snapshot_rows` with `snapshot_at`.
+- A synthetic dataset per snapshot (`reports.snapshot_<id without dashes>`, see As-built notes) exposes `snapshot_at` + the report's dimensions and measures, so users build trend charts with the normal builder (date bucketing on `snapshot_at`).
+- Snapshot datasets inherit the report's folder ACL and field ACL of the stored columns.
+
+### Conditional alerts
+
+- A schedule gains `condition_json`: `{ measure, op: '>' | '>=' | '<' | '<=' | '=' | 'changed_by_pct', value, compareTo?: 'previous_run' }`, evaluated on the summary row (or on any group row, configurable: `any_group | all_groups | total`).
+- When the condition is false, nothing is sent; the run is recorded as `skipped`.
+- Channels: email (existing pipeline, spec 4 formats) and in-app notification `reports.alert_triggered` with a link to the report.
+- Per-recipient execution (D8) applies; each recipient's condition is evaluated on their own result.
+
+## Data Models
+
+### ReportSnapshot (`reports_snapshots`), new
+- `id`, `tenant_id`, `organization_id`, `report_id`, `owner_user_id`, `name`, `cadence` (text, the schedule cadence string), `timezone`, `params_json`, `retention_days` (default 730), `enabled`, `next_run_at`, `last_run_at`, `last_row_count`, `last_error`, `failure_count`, `created_at`, `updated_at`, `deleted_at`. Index `(next_run_at) where enabled and deleted_at is null`.
+
+### ReportSnapshotRow (`reports_snapshot_rows`), new
+- `id`, `tenant_id`, `organization_id`, `snapshot_id`, `snapshot_at`, `row_json` (encrypted with the same map as executions), `created_at`. Index `(tenant_id, organization_id, snapshot_id, snapshot_at)`.
+
+### ReportSchedule (`reports_schedules`), changed
+- `condition_json` jsonb null, `last_condition_value` jsonb null.
+
+## API Contracts
+
+| Method & path | Change |
+|---|---|
+| `GET/POST/PUT/DELETE /api/reports/snapshots` | new; `reports.schedule` |
+| `POST/PUT /api/reports/schedules` | `condition` field |
+
+AI/MCP tools: `reports.list_snapshots`, `reports.create_alert` (write, approval).
+
+## Events & Notifications
+
+- `reports.snapshot.created` / `.updated` / `.deleted` (CRUD), `reports.snapshot.captured`, `reports.alert.triggered` (persistent).
+- Notification types `reports.alert_triggered` (link to the report) and `reports.snapshot_failed` (owner, after 3 failed captures; link to the snapshots page).
+
+## Implementation Plan
+
+1. Snapshot entity, worker, scheduler registration, retention prune.
+2. Synthetic snapshot datasets in the registry + ACL inheritance.
+3. Schedule conditions + evaluation + skipped runs + notification.
+
+## Risks & Impact Review
+
+#### Snapshot storage growth
+- **Severity:** Medium
+- **Mitigation:** retention, per-tenant cap on snapshot definitions, group cap (10 000 rows per capture).
+
+#### Alert storms
+- **Scenario:** a condition flaps every run.
+- **Severity:** Low
+- **Mitigation:** optional "notify once until the condition clears" flag.
+
+## Implementation Status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | `ReportSnapshot` / `ReportSnapshotRow` entities + migration `Migration20261208120000` (also adds `reports_schedules.condition_json` / `last_condition_value`), `row_json` encryption map, CRUD commands + `GET/POST/PUT/DELETE /api/reports/snapshots`, capture worker `reports:snapshot-capture` (queue `reports-snapshot-capture`) enqueued by the existing schedule runner tick, retry/backoff/disable + `reports.snapshot_failed` notification, retention prune in `reports-executions-prune` | Done |
+| 2 | Synthetic snapshot datasets in `datasets-registry` (`loadDataset` / `listVisibleDatasets` take a `{ em, access }` scope), field-ACL inheritance per stored column, report folder access + source dataset visibility checks, in-memory engine for grouped / chart / summary / flat-list runs over snapshot rows | Done |
+| 3 | `condition` on schedule create/update (validated against the report's measures), per-identity evaluation in `reports-schedule-execute`, `skipped` executions, email / in-app channels, notify-once, `reports.alert.triggered` event | Done |
+| UI | Snapshots list (`/backend/reports/snapshots`: build trend report, capture now, enable/disable, delete) and create page; alert condition editor on the schedule form; alert summary on the schedules list; builder accepts `?datasetId=` | Done (no edit page for snapshots yet: change cadence/retention by recreating; PUT supports it) |
+| AI | `reports.list_snapshots`, `reports.create_alert` (mutation, approval) | Done |
+| Tests | Unit: `snapshots.test.ts`, `alert-condition.test.ts`, `snapshot-capture.test.ts` (+ prune), `schedule-execute.test.ts` (conditional alerts), `ai-tools.test.ts`; integration `TC-REPORTS-008.spec.ts` (API) | Unit tests pass; `TC-REPORTS-008` written, not run (needs a live app) |
+| QA | UI QA with screenshots on a running app | Open |
+
+## As-built notes
+
+- **Dataset id `reports.snapshot_<32 hex>`** instead of `reports.snapshot.<id>`: dataset ids keep the `<module>.<entity>` shape (validators, AI `describe_dataset` regex, URLs), so the snapshot uuid is embedded without dashes after `snapshot_`.
+- **`cadence` text instead of `cadence_json`**, matching `reports_schedules.cadence` and reusing `lib/schedule-cadence.ts` and the cadence picker unchanged. Extra columns `name`, `params_json` (report parameters for the capture), `last_row_count` and `failure_count` (retry/backoff and disable after 3 failures, like schedules).
+- **Snapshot datasets run in memory, not through the SQL aggregation engine (deviation from D3).** `row_json` is encrypted, so SQL cannot group on it. The rows of one snapshot are bounded (retention × per-capture group cap) and a run reads at most `OM_REPORTS_SNAPSHOT_READ_CAP` rows (default 200 000) — beyond that the run is refused with `snapshot_too_large`, never silently truncated. Filters (incl. filter logic groups, date ranges, relative dates), date buckets on `snapshot_at`, GROUP BY, ROLLUP subtotals / grand total, HAVING, sort and limit are supported; buckets, row formulas, cross filters and the "Other" bucket are refused with `snapshot_unsupported`. Cost estimation returns no estimate for snapshot datasets.
+- **Capture runs as the snapshot owner with the background statement timeout** (`readBackgroundAggregateTimeoutMs`) inside the worker rather than through the tier dispatcher — the worker is already async; the same live ACL checks as schedules apply (report access, dataset visibility, field ACL).
+- **What is stored:** innermost groups only (ROLLUP subtotals, the grand total and the "Other" row are derivable / not real groups); fk group keys are stored as their display label (ids would be meaningless in history); at most `OM_REPORTS_SNAPSHOT_MAX_ROWS` (default 10 000) rows per capture, beyond that `last_error = 'truncated'`.
+- **ACL inheritance:** each stored column keeps the field ACL of its source field; a column derived from two differently-restricted fields cannot be expressed as one any-of list and is not stored; summary formulas are not stored when any measure is ACL-restricted. The dataset requires the source dataset's `requiredFeatures`, and the snapshot's report must still be runnable by the viewer (folder ACL).
+- **Limits:** per-organization cap of 50 snapshot definitions (`OM_REPORTS_SNAPSHOT_MAX_PER_ORG`); snapshots of reports over a snapshot dataset are refused; only grouped / chart / summary reports (pivot columns are data-driven) can be snapshotted.
+- **Alert condition shape** adds `scope` (`total` default, `any_group`, `all_groups`), `notifyOnce` and `channels` inside `condition_json` (no extra columns). The `total` scope uses the grand-total row when present, the single row of a one-row result, else sums `count`/`sum` and takes min/max of `min`/`max` measures; `avg`, `count_distinct` and formulas over several groups have no total, so such a condition never matches — use a group scope or a summary report.
+- **State per run identity:** `last_condition_value` stores, per identity (the owner for run-as-owner / organization-scoped datasets, each recipient otherwise), the observed values per row key and whether the condition held — used by `compareTo: 'previous_run'`, `changed_by_pct` (current vs previous; a previous value of 0 counts any non-zero value as changed) and notify-once. Changing the condition resets the state.
+- **Execution status `skipped`** added to `ReportExecution.status` for runs where no identity triggered; no "delivered" notification is sent to the owner for skipped runs. A condition whose measure no longer exists in the report disables the schedule (`alert_measure_missing`).
+- **`captureNow`** on `PUT /api/reports/snapshots` sets `next_run_at = now`, so the next runner tick (≤ 1 min) captures; the UI exposes it as "Capture now".
+
+## Changelog
+
+### 2026-12-02
+- Draft created (proposed).
+
+### 2026-12-04
+- Implemented Phases 1–3, the snapshots UI, alert condition editor, AI tools and unit tests on PR #1; Q1/Q2 resolved as recommended (730-day retention, email + in-app). `TC-REPORTS-008` written; live run and UI QA open. Deviations recorded in As-built notes.

@@ -1,3 +1,5 @@
+import { hasAnyReportFeature } from './feature-access'
+import { computedFieldPaths, expandFieldRef } from './authoring'
 import type {
   Dataset,
   DatasetField,
@@ -38,7 +40,7 @@ export function isFieldVisible(
 ): FieldAclDecision {
   const required = acl?.[fieldPath]
   if (!required?.length) return { field: fieldPath, allowed: true, missingFeatures: [] }
-  const hasAny = required.some((feat) => userFeatures.has(feat) || hasWildcardMatch(feat, userFeatures))
+  const hasAny = hasAnyReportFeature(userFeatures, required)
   return {
     field: fieldPath,
     allowed: hasAny,
@@ -46,15 +48,6 @@ export function isFieldVisible(
   }
 }
 
-function hasWildcardMatch(required: string, userFeatures: ReadonlySet<string>): boolean {
-  if (userFeatures.has(required)) return true
-  const parts = required.split('.')
-  for (let i = parts.length - 1; i > 0; i--) {
-    const candidate = parts.slice(0, i).join('.') + '.*'
-    if (userFeatures.has(candidate)) return true
-  }
-  return userFeatures.has('*')
-}
 
 /**
  * Step 1: builder-load enforcement.
@@ -135,7 +128,11 @@ export function collectReferencedFieldPaths(def: ReportDefinition): string[] {
       collectMeasureFieldRefs(def.measures, out)
       break
   }
-  return [...out]
+  // Computed columns (buckets, formulas) resolve to the dataset fields they read.
+  const expanded = new Set<string>()
+  for (const ref of out) expandFieldRef(def, ref).forEach((path) => expanded.add(path))
+  for (const path of computedFieldPaths(def)) expanded.add(path)
+  return [...expanded]
 }
 
 /**

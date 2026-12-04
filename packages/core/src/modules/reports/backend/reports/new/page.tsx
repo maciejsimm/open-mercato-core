@@ -43,6 +43,7 @@ export default function ReportsNewPage() {
   const searchParams = useSearchParams()
   const t = useT()
   const initialFolderId = searchParams?.get('folderId') ?? ''
+  const initialDatasetId = searchParams?.get('datasetId') ?? ''
 
   const loadDatasetOptions = React.useCallback(async () => {
     const call = await apiCall<{ items?: DatasetOption[] }>(
@@ -54,7 +55,7 @@ export default function ReportsNewPage() {
     const items = Array.isArray(call.result?.items) ? call.result!.items! : []
     return items.map((dataset) => ({
       value: dataset.id,
-      label: `${dataset.id} — ${t(dataset.labelKey, dataset.id)}`,
+      label: `${t(dataset.labelKey, dataset.id)} (${dataset.id})`,
     }))
   }, [t])
 
@@ -143,7 +144,12 @@ export default function ReportsNewPage() {
           title={t('reports.new.pageTitle', 'New Report')}
           schema={reportNewSchema}
           fields={fields}
-          initialValues={initialFolderId ? { folderId: initialFolderId } as Partial<ReportNewValues> : undefined}
+          initialValues={initialFolderId || initialDatasetId
+            ? {
+                ...(initialFolderId ? { folderId: initialFolderId } : {}),
+                ...(initialDatasetId ? { datasetId: initialDatasetId } : {}),
+              } as Partial<ReportNewValues>
+            : undefined}
           submitLabel={t('reports.new.actions.create', 'Create report')}
           cancelHref="/backend/reports"
           backHref="/backend/reports"

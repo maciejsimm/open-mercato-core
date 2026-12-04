@@ -1,7 +1,14 @@
-import { pickExportColumns, runReportExport } from '../lib/export'
+import { formatReportCsvCell, pickExportColumns, runReportExport, serializeReportCsv } from '../lib/export'
 import { defineDataset, type Dataset, type ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine, QueryOptions, QueryResult } from '@open-mercato/shared/lib/query/types'
 import type { ExecutionResult } from '../lib/execute'
+import { memoryDeps } from './support/memory-aggregate'
+
+jest.mock('../lib/sql/aggregate', () => {
+  const actual = jest.requireActual('../lib/sql/aggregate')
+  const memory = jest.requireActual('./support/memory-aggregate')
+  return { ...actual, runAggregate: memory.memoryRunAggregate }
+})
 
 const customersDataset: Dataset = defineDataset({
   id: 'customers.people',
@@ -120,7 +127,7 @@ describe('runReportExport (csv)', () => {
     )
     expect(artifact.contentType).toBe('text/csv; charset=utf-8')
     expect(artifact.fileExtension).toBe('csv')
-    expect(artifact.body.split('\n')).toEqual([
+    expect(artifact.body.replace(/^\uFEFF/, '').split('\n')).toEqual([
       'Id,Kind',
       'p1,person',
       'p2,company',
@@ -138,11 +145,12 @@ describe('runReportExport (csv)', () => {
       filters: [],
       sort: [{ field: 'total', dir: 'desc' }],
     }
-    const engine = mockEngine([
+    const rows = [
       { region: 'EU', amount: 100 },
       { region: 'EU', amount: 200 },
       { region: 'US', amount: 500 },
-    ])
+    ]
+    const engine = mockEngine(rows)
     const artifact = await runReportExport(
       engine,
       {
@@ -151,10 +159,11 @@ describe('runReportExport (csv)', () => {
         userFeatures: new Set(['*']),
         tenantId: 't1',
         organizationId: 'o1',
+        aggregateDeps: memoryDeps(rows),
       },
       'csv',
     )
-    const lines = artifact.body.split('\n')
+    const lines = artifact.body.replace(/^\uFEFF/, '').split('\n')
     expect(lines[0]).toBe('Region,Total')
     expect(lines).toContain('US,500')
     expect(lines).toContain('EU,300')
@@ -204,7 +213,7 @@ describe('runReportExport (other formats)', () => {
       },
       'markdown',
     )
-    const lines = artifact.body.split('\n')
+    const lines = artifact.body.replace(/^\uFEFF/, '').split('\n')
     expect(lines[0]).toBe('| Id |')
     expect(lines[1]).toBe('| --- |')
     expect(lines).toContain('| p1 |')
@@ -233,5 +242,19 @@ describe('runReportExport (other formats)', () => {
     expect(artifact.contentType).toBe('application/xml; charset=utf-8')
     expect(artifact.body).toContain('<record>')
     expect(artifact.body).toContain('<id>p1</id>')
+  })
+})
+
+describe('F-A13 — reports CSV', () => {
+  test('starts with a UTF-8 BOM', () => {
+    const { body } = serializeReportCsv([{ field: 'a', header: 'A' }], [{ a: 'x' }])
+    expect(String(body).charCodeAt(0)).toBe(0xfeff)
+  })
+  test('numeric strings are not prefixed; formulas still are', () => {
+    expect(formatReportCsvCell('-12.50')).toBe('-12.50')
+    expect(formatReportCsvCell('+3')).toBe('+3')
+    expect(formatReportCsvCell('=SUM(A1)')).toBe("'=SUM(A1)")
+    expect(formatReportCsvCell('-cmd')).toBe("'-cmd")
+    expect(formatReportCsvCell(-4)).toBe('-4')
   })
 })

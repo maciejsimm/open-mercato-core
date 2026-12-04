@@ -133,7 +133,7 @@ describe('bindFiltersToParameters', () => {
     }
   })
 
-  test('preserves group filters and strips empty branches', () => {
+  test('an unset parameter inside an OR group leaves the group unconstrained (spec 7)', () => {
     const filters: FilterExpr[] = [
       {
         kind: 'group',
@@ -144,12 +144,25 @@ describe('bindFiltersToParameters', () => {
         ],
       },
     ]
-    const bound = bindFiltersToParameters(filters, new Map(), NOW)
-    expect(bound).toHaveLength(1)
-    const group = bound[0]
-    expect(group.kind).toBe('group')
-    if (group.kind === 'group') {
-      expect(group.children).toEqual([{ kind: 'literal', field: 'b', op: 'eq', value: 1 }])
-    }
+    expect(bindFiltersToParameters(filters, new Map(), NOW)).toEqual([])
   })
+
+  test('an unset parameter inside an AND group is dropped, the rest stays', () => {
+    const filters: FilterExpr[] = [
+      {
+        kind: 'group',
+        op: 'and',
+        children: [
+          { kind: 'parameter', field: 'a', op: 'eq', parameter: 'missing' },
+          { kind: 'literal', field: 'b', op: 'eq', value: 1 },
+          { kind: 'literal', field: 'c', op: 'eq', value: 2 },
+        ],
+      },
+    ]
+    const bound = bindFiltersToParameters(filters, new Map(), NOW)
+    expect(bound).toEqual([
+      { kind: 'group', op: 'and', children: [{ kind: 'literal', field: 'b', op: 'eq', value: 1 }, { kind: 'literal', field: 'c', op: 'eq', value: 2 }] },
+    ])
+  })
+
 })

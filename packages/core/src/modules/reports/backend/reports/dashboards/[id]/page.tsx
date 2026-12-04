@@ -5,48 +5,56 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { Label } from '@open-mercato/ui/primitives/label'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { apiCall, apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { Skeleton } from '@open-mercato/ui/primitives/skeleton'
+import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
+import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
+import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical } from 'lucide-react'
-import { cn } from '@open-mercato/shared/lib/utils'
+import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
+import { ArrowLeft, Copy, Eye, FilterX, Pencil, Plus, RefreshCw, RotateCw, Save, Settings2, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { readParameterDefs } from '../../../../lib/embed-spots'
+import { findColumn, formatReportValue } from '../../../../lib/format'
+import { ReportResultView, readRunMeta } from '../../../../widgets/injection/record-embed-host/ReportResultView'
+import { ParameterValueInput, parameterLabel } from '../../../../widgets/injection/record-embed-host/ParameterValueInput'
+import { TooHeavyNotice } from '../../../../widgets/RunTierStatus'
+import { useReportsFeatures } from '../../../../widgets/useReportsFeatures'
 import {
-  DndContext,
-  PointerSensor,
-  KeyboardSensor,
-  useSensor,
-  useSensors,
-  closestCenter,
-  type DragEndEvent,
-} from '@dnd-kit/core'
-import {
-  SortableContext,
-  useSortable,
-  arrayMove,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable'
-import { CSS } from '@dnd-kit/utilities'
+  dashboardFiltersSchema,
+  dashboardLayoutSchema,
+  type DashboardFiltersInput,
+  type DashboardTileInput,
+  type DashboardTileKind,
+  type TileLayoutInput,
+} from '../../../../data/validators'
+import { EMPTY_DASHBOARD_FILTERS, effectiveFilterValues, parseDashboardFilters, tileFilterConditions } from '../../../../lib/dashboard-filters'
+import { BREAKPOINT_COLS, breakpointForWidth, resolveBreakpointLayout, type DashboardBreakpoint } from '../../../../lib/dashboard-layout'
+import { buildDrillHref, drillFiltersForRow, filterExprsToDrill, type DrillFilter } from '../../../../lib/drill'
+import { DashboardGrid, useElementWidth } from './DashboardGrid'
+import { TileBindingsDialog, type TileBindings } from './TileBindingsDialog'
+import { TileSettingsDialog } from './TileSettingsDialog'
+import { DashboardFiltersBar } from './DashboardFiltersBar'
+import { DashboardSettingsPanel, usePrincipalUsers, type RunAsState } from './DashboardSettingsPanel'
+import { GaugeTileView, MarkdownView, MetricTileView, RecordListTileView, type GaugeView, type MetricView } from './TileKinds'
+import { useDashboardTiles, type TileState } from './useDashboardTiles'
+import { DEFAULT_TILE_SIZE, findFreeSlot } from './grid'
 
-type TileMode = 'inline' | 'summary' | 'chart-only'
-
-type Tile = {
-  id: string
-  reportId: string
-  x: number
-  y: number
-  w: number
-  h: number
-  mode: TileMode
-  title?: string
-}
+type Tile = DashboardTileInput
 
 type DashboardLayout = {
   grid: { cols: number; rowHeight: number; gap: number }
   tiles: Tile[]
+  breakpoints?: { md?: TileLayoutInput[]; sm?: TileLayoutInput[] }
 }
 
 type DashboardDetail = {
@@ -57,6 +65,11 @@ type DashboardDetail = {
   permission: 'view' | 'edit'
   layout: unknown
   parameters: unknown
+  filters?: unknown
+  refreshIntervalMinutes?: number | null
+  runAsMode?: 'viewer' | 'specified_user'
+  runAsUserId?: string | null
+  allowViewAs?: boolean
   version: number
   lastExecutedAt: string | null
   updatedAt: string | null
@@ -67,83 +80,139 @@ type ReportOption = {
   name: string
   type: string
   datasetId: string
+  definition: ReportDefinition | null
+  parameters: ParameterDef[]
 }
 
-type TileRunResult = {
-  tileId: string
-  reportId: string
-  mode: string
-  rows?: Record<string, unknown>[]
-  total?: number
-  meta?: Record<string, unknown>
-  error?: { code?: string; message?: string }
+type ReportListItem = {
+  id: string
+  name: string
+  type: string
+  datasetId: string
+  definition?: ReportDefinition | null
+  parameters?: unknown
 }
 
-const DEFAULT_LAYOUT: DashboardLayout = {
-  grid: { cols: 12, rowHeight: 80, gap: 8 },
-  tiles: [],
-}
+type ViewMode = 'view' | 'edit'
 
-const TILE_MODES: TileMode[] = ['inline', 'summary', 'chart-only']
+const DEFAULT_GRID = { cols: 12, rowHeight: 80, gap: 8 }
+const TILE_MODES: Tile['mode'][] = ['inline', 'summary', 'chart-only']
+const TILE_KINDS: DashboardTileKind[] = ['report', 'metric', 'gauge', 'text', 'record_list']
+const REPORT_KINDS = new Set<DashboardTileKind>(['report', 'metric', 'gauge'])
+const EMPTY_BINDINGS: TileBindings = {}
+const EMPTY_MAPPING: Record<string, string> = {}
+const DEFAULT_RUN_AS = '__run_as__'
 
 function parseLayout(raw: unknown): DashboardLayout {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_LAYOUT, tiles: [] }
-  const obj = raw as Record<string, unknown>
-  const gridRaw = obj.grid && typeof obj.grid === 'object' ? (obj.grid as Record<string, unknown>) : {}
-  const grid = {
-    cols: typeof gridRaw.cols === 'number' ? gridRaw.cols : 12,
-    rowHeight: typeof gridRaw.rowHeight === 'number' ? gridRaw.rowHeight : 80,
-    gap: typeof gridRaw.gap === 'number' ? gridRaw.gap : 8,
-  }
-  const tilesRaw = Array.isArray(obj.tiles) ? obj.tiles : []
-  const tiles: Tile[] = []
-  for (const entry of tilesRaw) {
-    if (!entry || typeof entry !== 'object') continue
-    const ti = entry as Record<string, unknown>
-    if (typeof ti.id !== 'string' || typeof ti.reportId !== 'string') continue
-    const mode = TILE_MODES.includes(ti.mode as TileMode) ? (ti.mode as TileMode) : 'inline'
-    tiles.push({
-      id: ti.id,
-      reportId: ti.reportId,
-      x: typeof ti.x === 'number' ? ti.x : 0,
-      y: typeof ti.y === 'number' ? ti.y : 0,
-      w: typeof ti.w === 'number' && ti.w > 0 ? ti.w : 6,
-      h: typeof ti.h === 'number' && ti.h > 0 ? ti.h : 4,
-      mode,
-      title: typeof ti.title === 'string' ? ti.title : undefined,
-    })
-  }
-  return { grid, tiles }
+  const parsed = dashboardLayoutSchema.safeParse(raw ?? { tiles: [] })
+  if (!parsed.success) return { grid: { ...DEFAULT_GRID }, tiles: [] }
+  return { grid: parsed.data.grid, tiles: parsed.data.tiles, breakpoints: parsed.data.breakpoints }
 }
 
 function nextTileId(layout: DashboardLayout): string {
   let counter = 1
-  const used = new Set(layout.tiles.map((t) => t.id))
+  const used = new Set(layout.tiles.map((tile) => tile.id))
   while (used.has(`tile_${counter}`)) counter += 1
   return `tile_${counter}`
 }
 
-export default function DashboardComposerPage({ params }: { params?: { id?: string } }) {
+function initialParamValues(params: readonly ParameterDef[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const param of params) {
+    if (param.defaultValue !== undefined) out[param.key] = param.defaultValue
+  }
+  return out
+}
+
+/** Drop filters an editor left incomplete (no dataset / field, empty static list) so the dashboard still saves. */
+function cleanFiltersForSave(config: DashboardFiltersInput): DashboardFiltersInput {
+  const filters = config.filters
+    .map((filter) => (filter.source.type === 'static'
+      ? { ...filter, source: { type: 'static' as const, options: filter.source.options.filter((option) => option.value !== '') } }
+      : filter))
+    .filter((filter) => filter.label.trim() && (filter.mode === 'date_range' || (filter.source.type === 'field' ? filter.source.datasetId && filter.source.field : filter.source.options.length > 0)))
+    .map((filter) => (filter.mode === 'date_range' && filter.source.type === 'field' && (!filter.source.datasetId || !filter.source.field)
+      ? { ...filter, source: { type: 'static' as const, options: [{ value: 'date_range' }] } }
+      : filter))
+  const ids = new Set(filters.map((filter) => filter.id))
+  const mappings: DashboardFiltersInput['mappings'] = {}
+  for (const [tileId, mapping] of Object.entries(config.mappings)) {
+    const kept = Object.fromEntries(Object.entries(mapping).filter(([filterId, field]) => ids.has(filterId) && field))
+    if (Object.keys(kept).length) mappings[tileId] = kept
+  }
+  const parsed = dashboardFiltersSchema.safeParse({ filters, mappings })
+  return parsed.success ? parsed.data : EMPTY_DASHBOARD_FILTERS
+}
+
+function defaultTileFor(kind: DashboardTileKind, id: string, slot: { x: number; y: number; w: number; h: number }, report?: ReportOption): Tile {
+  const base = { id, kind, ...slot, mode: 'inline' as const, title: report?.name }
+  switch (kind) {
+    case 'metric':
+      return { ...base, reportId: report?.id, w: 3, h: 2, metric: { measure: '', comparison: 'none' } }
+    case 'gauge':
+      return { ...base, reportId: report?.id, w: 3, h: 3, gauge: { measure: '', min: 0, max: 100 } }
+    case 'text':
+      return { ...base, title: undefined, h: 2, text: { markdown: '' } }
+    case 'record_list':
+      return { ...base, title: undefined, recordList: { datasetId: '', filters: [], columns: [], sort: [], limit: 10 } }
+    default:
+      return { ...base, reportId: report?.id }
+  }
+}
+
+export default function DashboardPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
   const t = useT()
+  const locale = useOptionalLocale() ?? 'en'
   const tRef = React.useRef(t)
   React.useEffect(() => { tRef.current = t }, [t])
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { runMutation } = useGuardedMutation<Record<string, unknown>>({ contextId: 'reports.dashboard.composer' })
+  const features = useReportsFeatures()
 
   const dashboardId = params?.id ?? ''
 
   const [dashboard, setDashboard] = React.useState<DashboardDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [viewMode, setViewMode] = React.useState<ViewMode>('view')
 
   const [name, setName] = React.useState('')
   const [description, setDescription] = React.useState('')
-  const [layout, setLayout] = React.useState<DashboardLayout>(DEFAULT_LAYOUT)
+  const [layout, setLayout] = React.useState<DashboardLayout>({ grid: { ...DEFAULT_GRID }, tiles: [] })
+  const [dashboardParams, setDashboardParams] = React.useState<ParameterDef[]>([])
+  const [paramValues, setParamValues] = React.useState<Record<string, unknown>>({})
+  const [filtersConfig, setFiltersConfig] = React.useState<DashboardFiltersInput>(EMPTY_DASHBOARD_FILTERS)
+  const [filterValues, setFilterValues] = React.useState<Record<string, unknown>>({})
+  const [refreshInterval, setRefreshInterval] = React.useState<number | null>(null)
+  const [runAs, setRunAs] = React.useState<RunAsState>({ mode: 'viewer', runAsUserId: null, allowViewAs: false })
+  const [runAsUserName, setRunAsUserName] = React.useState<string | null>(null)
+  const [runAsSaving, setRunAsSaving] = React.useState(false)
+  const [viewAsUserId, setViewAsUserId] = React.useState<string | null>(null)
   const [isSaving, setIsSaving] = React.useState(false)
-  const [isRunning, setIsRunning] = React.useState(false)
   const [isDirty, setIsDirty] = React.useState(false)
-  const [runResults, setRunResults] = React.useState<Map<string, TileRunResult>>(new Map())
   const [availableReports, setAvailableReports] = React.useState<ReportOption[]>([])
+  const [librarySearch, setLibrarySearch] = React.useState('')
+  const [newTileKind, setNewTileKind] = React.useState<DashboardTileKind>('report')
+  const [bindingsTileId, setBindingsTileId] = React.useState<string | null>(null)
+  const [settingsTileId, setSettingsTileId] = React.useState<string | null>(null)
+  const [editBreakpoint, setEditBreakpoint] = React.useState<DashboardBreakpoint>('lg')
+  const [gridRef, gridWidth] = useElementWidth<HTMLDivElement>()
+
+  const applyDetail = React.useCallback((found: DashboardDetail) => {
+    const storedParams = readParameterDefs(found.parameters)
+    const storedFilters = parseDashboardFilters(found.filters)
+    setDashboard(found)
+    setName(found.name)
+    setDescription(found.description ?? '')
+    setLayout(parseLayout(found.layout))
+    setDashboardParams(storedParams)
+    setParamValues(initialParamValues(storedParams))
+    setFiltersConfig(storedFilters)
+    setFilterValues(effectiveFilterValues(storedFilters.filters, undefined))
+    setRefreshInterval(found.refreshIntervalMinutes ?? null)
+    setRunAs({ mode: found.runAsMode ?? 'viewer', runAsUserId: found.runAsUserId ?? null, allowViewAs: found.allowViewAs === true })
+  }, [])
 
   React.useEffect(() => {
     if (!dashboardId) return
@@ -153,83 +222,107 @@ export default function DashboardComposerPage({ params }: { params?: { id?: stri
       setLoadError(null)
       try {
         const search = new URLSearchParams({ id: dashboardId, pageSize: '1' })
-        const call = await apiCall<{ items?: DashboardDetail[] }>(
-          `/api/reports/dashboards?${search.toString()}`,
-          undefined,
-          { fallback: { items: [] } },
-        )
+        const [call, reportsCall] = await Promise.all([
+          apiCall<{ items?: DashboardDetail[] }>(`/api/reports/dashboards?${search.toString()}`, undefined, { fallback: { items: [] } }),
+          apiCall<{ items?: ReportListItem[] }>('/api/reports/reports?pageSize=100', undefined, { fallback: { items: [] } }),
+        ])
         if (!active) return
         if (!call.ok) {
-          setLoadError(tRef.current('reports.dashboards.detail.error.load', `Failed to load dashboard (HTTP ${call.status}).`))
+          setLoadError(tRef.current('reports.dashboards.detail.error.load', 'Failed to load dashboard.'))
           return
         }
-        const items = Array.isArray(call.result?.items) ? call.result!.items! : []
-        const found = items[0]
+        const found = Array.isArray(call.result?.items) ? call.result!.items![0] : undefined
         if (!found) {
           setLoadError(tRef.current('reports.dashboards.detail.error.notFound', 'Dashboard not found or not visible.'))
           return
         }
-        setDashboard(found)
-        setName(found.name)
-        setDescription(found.description ?? '')
-        setLayout(parseLayout(found.layout))
-
-        const reportsCall = await apiCall<{ items?: ReportOption[] }>('/api/reports/reports?pageSize=100', undefined, { fallback: { items: [] } })
-        if (!active) return
+        applyDetail(found)
         if (reportsCall.ok && Array.isArray(reportsCall.result?.items)) {
-          setAvailableReports(reportsCall.result!.items!.map((r) => ({ id: r.id, name: r.name, type: r.type, datasetId: r.datasetId })))
+          setAvailableReports(reportsCall.result!.items!.map((report) => ({
+            id: report.id,
+            name: report.name,
+            type: report.type,
+            datasetId: report.datasetId,
+            definition: report.definition ?? null,
+            parameters: readParameterDefs(report.parameters),
+          })))
         }
       } catch (err) {
-        if (active) {
-          const message = err instanceof Error ? err.message : tRef.current('reports.dashboards.detail.error.load', 'Failed to load dashboard.')
-          setLoadError(message)
-        }
+        if (active) setLoadError(err instanceof Error ? err.message : tRef.current('reports.dashboards.detail.error.load', 'Failed to load dashboard.'))
       } finally {
-        setIsLoading(false)
+        if (active) setIsLoading(false)
       }
     }
     load()
     return () => { active = false }
-  }, [dashboardId])
+  }, [applyDetail, dashboardId])
 
   React.useEffect(() => {
-    if (!isLoading) return
-    const handle = window.setTimeout(() => {
-      setIsLoading(false)
-      setLoadError(tRef.current('reports.dashboards.detail.error.loadTimeout', 'Loading timed out after 15 s. Check the network tab and reload the page.'))
-    }, 15_000)
-    return () => window.clearTimeout(handle)
-  }, [isLoading])
+    if (!dashboard || runAs.mode !== 'specified_user') {
+      setRunAsUserName(null)
+      return
+    }
+    let active = true
+    apiCall<{ runAsUserName?: string | null }>(`/api/reports/dashboards/${encodeURIComponent(dashboard.id)}/run-as`).then((call) => {
+      if (active) setRunAsUserName(call.ok ? call.result?.runAsUserName ?? null : null)
+    })
+    return () => { active = false }
+  }, [dashboard, runAs.mode, runAs.runAsUserId])
 
   const canEdit = dashboard?.permission === 'edit'
+  const editing = canEdit && viewMode === 'edit'
   const markDirty = React.useCallback(() => setIsDirty(true), [])
+  const reportsById = React.useMemo(() => new Map(availableReports.map((report) => [report.id, report])), [availableReports])
 
-  const dndSensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor),
-  )
+  const runParams = React.useMemo(() => {
+    const out: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(paramValues)) {
+      if (value !== undefined && value !== '') out[key] = value
+    }
+    return out
+  }, [paramValues])
 
-  const handleDragEnd = React.useCallback((event: DragEndEvent) => {
-    if (!canEdit) return
-    const { active, over } = event
-    if (!over || active.id === over.id) return
-    setLayout((prev) => {
-      const oldIndex = prev.tiles.findIndex((tile) => tile.id === active.id)
-      const newIndex = prev.tiles.findIndex((tile) => tile.id === over.id)
-      if (oldIndex < 0 || newIndex < 0) return prev
-      return { ...prev, tiles: arrayMove(prev.tiles, oldIndex, newIndex) }
+  const savedTileIds = React.useMemo(() => parseLayout(dashboard?.layout).tiles.map((tile) => tile.id), [dashboard?.layout])
+  const tiles = useDashboardTiles({
+    dashboardId: dashboard?.id ?? null,
+    tileIds: savedTileIds,
+    run: { params: runParams, filters: filterValues, viewAsUserId },
+    refreshIntervalMinutes: viewMode === 'view' ? refreshInterval : null,
+  })
+
+  const viewBreakpoint = breakpointForWidth(gridWidth)
+  const activeBreakpoint: DashboardBreakpoint = editing ? editBreakpoint : viewBreakpoint
+  const displayTiles = React.useMemo(() => {
+    const rects = resolveBreakpointLayout(layout.tiles, activeBreakpoint, layout.breakpoints)
+    const byId = new Map(layout.tiles.map((tile) => [tile.id, tile]))
+    return rects.map((rect) => ({ ...byId.get(rect.id)!, ...rect }))
+  }, [activeBreakpoint, layout.breakpoints, layout.tiles])
+  const activeGrid = { ...layout.grid, cols: activeBreakpoint === 'lg' ? layout.grid.cols : BREAKPOINT_COLS[activeBreakpoint] }
+
+  const updateParamValue = React.useCallback((key: string, value: unknown) => {
+    setParamValues((prev) => ({ ...prev, [key]: value }))
+  }, [])
+
+  const updateFilterValue = React.useCallback((filterId: string, value: unknown) => {
+    setFilterValues((prev) => {
+      const next = { ...prev }
+      if (value === undefined) delete next[filterId]
+      else next[filterId] = value
+      return next
     })
-    markDirty()
-  }, [canEdit, markDirty])
+  }, [])
 
-  const addTile = React.useCallback((report: ReportOption) => {
+  const addTile = React.useCallback((kind: DashboardTileKind, report?: ReportOption) => {
+    let createdId: string | null = null
     setLayout((prev) => {
       const id = nextTileId(prev)
-      const yMax = prev.tiles.reduce((max, t) => Math.max(max, t.y + t.h), 0)
-      const next: Tile = { id, reportId: report.id, x: 0, y: yMax, w: 12, h: 4, mode: 'inline', title: report.name }
-      return { ...prev, tiles: [...prev.tiles, next] }
+      createdId = id
+      const draft = defaultTileFor(kind, id, { x: 0, y: 0, ...DEFAULT_TILE_SIZE }, report)
+      const slot = findFreeSlot(prev.tiles, { w: draft.w, h: draft.h }, prev.grid.cols)
+      return { ...prev, tiles: [...prev.tiles, { ...draft, ...slot }] }
     })
     markDirty()
+    if (kind !== 'report') window.setTimeout(() => { if (createdId) setSettingsTileId(createdId) }, 0)
   }, [markDirty])
 
   const updateTile = React.useCallback((id: string, patch: Partial<Tile>) => {
@@ -238,102 +331,197 @@ export default function DashboardComposerPage({ params }: { params?: { id?: stri
   }, [markDirty])
 
   const removeTile = React.useCallback((id: string) => {
-    setLayout((prev) => ({ ...prev, tiles: prev.tiles.filter((tile) => tile.id !== id) }))
-    setRunResults((prev) => { const next = new Map(prev); next.delete(id); return next })
+    setLayout((prev) => ({
+      ...prev,
+      tiles: prev.tiles.filter((tile) => tile.id !== id),
+      breakpoints: prev.breakpoints
+        ? { md: prev.breakpoints.md?.filter((rect) => rect.id !== id), sm: prev.breakpoints.sm?.filter((rect) => rect.id !== id) }
+        : undefined,
+    }))
+    setFiltersConfig((prev) => {
+      if (!prev.mappings[id]) return prev
+      const mappings = { ...prev.mappings }
+      delete mappings[id]
+      return { ...prev, mappings }
+    })
+    markDirty()
+  }, [markDirty])
+
+  const duplicateTile = React.useCallback((id: string) => {
+    let copyId: string | null = null
+    setLayout((prev) => {
+      const source = prev.tiles.find((tile) => tile.id === id)
+      if (!source) return prev
+      copyId = nextTileId(prev)
+      const slot = findFreeSlot(prev.tiles, { w: source.w, h: source.h }, prev.grid.cols)
+      return { ...prev, tiles: [...prev.tiles, { ...source, id: copyId, ...slot }] }
+    })
+    setFiltersConfig((prev) => (prev.mappings[id] && copyId ? { ...prev, mappings: { ...prev.mappings, [copyId]: { ...prev.mappings[id] } } } : prev))
+    markDirty()
+  }, [markDirty])
+
+  const handleLayoutChange = React.useCallback((next: Array<Tile & { x: number; y: number; w: number; h: number }>) => {
+    setLayout((prev) => {
+      if (activeBreakpoint === 'lg') {
+        const byId = new Map(next.map((tile) => [tile.id, tile]))
+        return { ...prev, tiles: prev.tiles.map((tile) => {
+          const moved = byId.get(tile.id)
+          return moved ? { ...tile, x: moved.x, y: moved.y, w: moved.w, h: moved.h } : tile
+        }) }
+      }
+      const rects = next.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }))
+      return { ...prev, breakpoints: { ...(prev.breakpoints ?? {}), [activeBreakpoint]: rects } }
+    })
+    markDirty()
+  }, [activeBreakpoint, markDirty])
+
+  const resetBreakpoint = React.useCallback(() => {
+    if (editBreakpoint === 'lg') return
+    setLayout((prev) => ({ ...prev, breakpoints: { ...(prev.breakpoints ?? {}), [editBreakpoint]: undefined } }))
+    markDirty()
+  }, [editBreakpoint, markDirty])
+
+  const parameterCandidates = React.useMemo(() => {
+    const seen = new Map<string, ParameterDef>()
+    for (const param of dashboardParams) seen.set(param.key, param)
+    for (const tile of layout.tiles) {
+      for (const param of (tile.reportId ? reportsById.get(tile.reportId)?.parameters : undefined) ?? []) {
+        if (!seen.has(param.key)) seen.set(param.key, param)
+      }
+    }
+    return Array.from(seen.values())
+  }, [dashboardParams, layout.tiles, reportsById])
+
+  const toggleDashboardParam = React.useCallback((param: ParameterDef, include: boolean) => {
+    setDashboardParams((prev) => (include ? [...prev.filter((p) => p.key !== param.key), { ...param }] : prev.filter((p) => p.key !== param.key)))
+    if (!include) setParamValues((prev) => { const next = { ...prev }; delete next[param.key]; return next })
+    markDirty()
+  }, [markDirty])
+
+  const setDashboardParamDefault = React.useCallback((key: string, value: unknown) => {
+    setDashboardParams((prev) => prev.map((param) => (param.key === key ? { ...param, defaultValue: value } : param)))
     markDirty()
   }, [markDirty])
 
   const handleSave = React.useCallback(async () => {
-    if (!dashboard || !canEdit) return
+    if (!dashboard || !canEdit || isSaving) return
     setIsSaving(true)
+    const filters = cleanFiltersForSave(filtersConfig)
+    const payload = {
+      id: dashboard.id,
+      name: name.trim() || dashboard.name,
+      description: description.trim() ? description.trim() : null,
+      layout,
+      parameters: dashboardParams,
+      filters,
+      refreshIntervalMinutes: refreshInterval,
+      version: dashboard.version,
+    }
     try {
-      await apiCallOrThrow('/api/reports/dashboards', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          id: dashboard.id,
-          name: name.trim() || dashboard.name,
-          description: description.trim() ? description.trim() : null,
-          layout,
-          version: dashboard.version,
+      await runMutation({
+        operation: () => apiCallOrThrow('/api/reports/dashboards', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
         }),
+        context: { formId: 'reports.dashboard.composer', resourceKind: 'reports.dashboard', resourceId: dashboard.id },
+        mutationPayload: payload,
       })
       flash(t('reports.dashboards.detail.success.save', 'Dashboard saved.'), 'success')
       setIsDirty(false)
-      setDashboard((prev) => prev ? {
-        ...prev,
-        name: name.trim() || prev.name,
-        description: description.trim() || null,
-        layout,
-        version: prev.version + 1,
-      } : prev)
+      setFiltersConfig(filters)
+      setDashboard((prev) => prev ? { ...prev, name: payload.name, description: payload.description, layout, parameters: dashboardParams, filters, refreshIntervalMinutes: refreshInterval, version: prev.version + 1 } : prev)
     } catch (err) {
-      const message = err instanceof Error ? err.message : t('reports.dashboards.detail.error.save', 'Failed to save dashboard.')
-      flash(message, 'error')
+      flash(err instanceof Error ? err.message : t('reports.dashboards.detail.error.save', 'Failed to save dashboard.'), 'error')
     } finally {
       setIsSaving(false)
     }
-  }, [canEdit, dashboard, description, layout, name, t])
+  }, [canEdit, dashboard, dashboardParams, description, filtersConfig, isSaving, layout, name, refreshInterval, runMutation, t])
 
-  const handleRun = React.useCallback(async () => {
+  const handleRunAsSave = React.useCallback(async (next: RunAsState) => {
     if (!dashboard) return
-    if (isDirty) {
-      const confirmed = await confirm({
-        title: t('reports.dashboards.detail.run.unsavedConfirm', 'You have unsaved changes. Run the saved version anyway?'),
-        variant: 'destructive',
-      })
-      if (!confirmed) return
-    }
-    setIsRunning(true)
-    setRunResults(new Map())
+    setRunAsSaving(true)
+    const payload = { mode: next.mode, runAsUserId: next.mode === 'specified_user' ? next.runAsUserId : null, allowViewAs: next.mode === 'specified_user' && next.allowViewAs }
     try {
-      const result = await readApiResultOrThrow<{ tiles?: TileRunResult[] }>(
-        `/api/reports/dashboards/${encodeURIComponent(dashboard.id)}/run`,
-        {
-          method: 'POST',
+      await runMutation({
+        operation: () => apiCallOrThrow(`/api/reports/dashboards/${encodeURIComponent(dashboard.id)}/run-as`, {
+          method: 'PUT',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ params: {} }),
-        },
-      )
-      const tiles = Array.isArray(result?.tiles) ? result!.tiles! : []
-      const map = new Map<string, TileRunResult>()
-      for (const tile of tiles) map.set(tile.tileId, tile)
-      setRunResults(map)
+          body: JSON.stringify(payload),
+        }),
+        context: { formId: 'reports.dashboard.run-as', resourceKind: 'reports.dashboard', resourceId: dashboard.id },
+        mutationPayload: payload,
+      })
+      setRunAs({ mode: payload.mode, runAsUserId: payload.runAsUserId ?? null, allowViewAs: payload.allowViewAs })
+      setDashboard((prev) => prev ? { ...prev, runAsMode: payload.mode, runAsUserId: payload.runAsUserId ?? null, allowViewAs: payload.allowViewAs, version: prev.version + 1 } : prev)
+      setViewAsUserId(null)
+      flash(t('reports.dashboard.runAs.saved', 'Dashboard identity updated.'), 'success')
+      tiles.refresh()
     } catch (err) {
-      const message = err instanceof Error ? err.message : t('reports.dashboards.detail.error.run', 'Failed to run dashboard.')
-      flash(message, 'error')
+      flash(err instanceof Error ? err.message : t('reports.dashboard.runAs.error', 'Failed to change the dashboard identity.'), 'error')
     } finally {
-      setIsRunning(false)
+      setRunAsSaving(false)
     }
-  }, [confirm, dashboard, isDirty, t])
+  }, [dashboard, runMutation, t, tiles])
 
   const handleDelete = React.useCallback(async () => {
     if (!dashboard || !canEdit) return
     const confirmed = await confirm({
-      title: t('reports.dashboards.detail.delete.confirm', 'Delete dashboard "{name}"?').replace('{name}', dashboard.name),
+      title: t('reports.dashboards.detail.delete.confirm', 'Delete dashboard "{name}"?', { name: dashboard.name }),
       variant: 'destructive',
     })
     if (!confirmed) return
     try {
-      await apiCallOrThrow(`/api/reports/dashboards?id=${encodeURIComponent(dashboard.id)}`, {
-        method: 'DELETE',
-        headers: { 'content-type': 'application/json' },
+      await runMutation({
+        operation: () => apiCallOrThrow(`/api/reports/dashboards?id=${encodeURIComponent(dashboard.id)}`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+        }),
+        context: { formId: 'reports.dashboard.composer', resourceKind: 'reports.dashboard', resourceId: dashboard.id },
+        mutationPayload: { id: dashboard.id },
       })
       flash(t('reports.dashboards.detail.success.delete', 'Dashboard deleted.'), 'success')
       router.push('/backend/reports/dashboards')
     } catch (err) {
-      const message = err instanceof Error ? err.message : t('reports.dashboards.detail.error.delete', 'Failed to delete dashboard.')
-      flash(message, 'error')
+      flash(err instanceof Error ? err.message : t('reports.dashboards.detail.error.delete', 'Failed to delete dashboard.'), 'error')
     }
-  }, [canEdit, confirm, dashboard, router, t])
+  }, [canEdit, confirm, dashboard, router, runMutation, t])
+
+  const handleLeaveEdit = React.useCallback(async () => {
+    if (isDirty) {
+      const confirmed = await confirm({
+        title: t('reports.dashboards.detail.edit.discardConfirm', 'Discard unsaved changes?'),
+        variant: 'destructive',
+      })
+      if (!confirmed) return
+      if (dashboard) {
+        setName(dashboard.name)
+        setDescription(dashboard.description ?? '')
+        setLayout(parseLayout(dashboard.layout))
+        setDashboardParams(readParameterDefs(dashboard.parameters))
+        setFiltersConfig(parseDashboardFilters(dashboard.filters))
+        setRefreshInterval(dashboard.refreshIntervalMinutes ?? null)
+      }
+      setIsDirty(false)
+    }
+    setViewMode('view')
+  }, [confirm, dashboard, isDirty, t])
+
+  const viewAsUsers = usePrincipalUsers(Boolean(runAs.mode === 'specified_user' && runAs.allowViewAs && features.canViewDashboardAs && features.isAdmin))
+
+  const drillTo = React.useCallback((tile: Tile, clicked: DrillFilter[]) => {
+    if (!tile.reportId) return
+    const applied = tileFilterConditions(parseDashboardFilters(dashboard?.filters), tile.id, filterValues)
+    const filters = [...filterExprsToDrill(applied.filters), ...clicked]
+    const href = buildDrillHref(tile.reportId, filters, runParams)
+    router.push(runAs.mode === 'specified_user' ? `${href}${href.includes('?') ? '&' : '?'}drillFrom=run_as` : href)
+  }, [dashboard?.filters, filterValues, router, runAs.mode, runParams])
 
   if (isLoading) {
     return (
       <Page>
         <PageBody>
-          <div className="flex items-center justify-center py-16">
-            <Spinner />
-          </div>
+          <LoadingMessage label={t('reports.dashboards.detail.loading', 'Loading dashboard…')} />
         </PageBody>
       </Page>
     )
@@ -343,22 +531,210 @@ export default function DashboardComposerPage({ params }: { params?: { id?: stri
     return (
       <Page>
         <PageBody>
-          <div className="rounded-md border border-status-error-border bg-status-error-bg px-4 py-6">
-            <p className="text-sm text-status-error-text">{loadError ?? t('reports.dashboards.detail.error.notFound', 'Dashboard not found.')}</p>
-            <Button asChild variant="outline" size="sm" className="mt-3">
-              <Link href="/backend/reports/dashboards">
-                <ArrowLeft className="size-4" aria-hidden />
-                <span>{t('reports.dashboards.detail.actions.backToList', 'Back to dashboards')}</span>
-              </Link>
-            </Button>
-          </div>
+          <ErrorMessage
+            label={loadError ?? t('reports.dashboards.detail.error.notFound', 'Dashboard not found.')}
+            action={(
+              <Button asChild variant="outline" size="sm">
+                <Link href="/backend/reports/dashboards">
+                  <ArrowLeft className="size-4" aria-hidden />
+                  <span>{t('reports.dashboards.detail.actions.backToList', 'Back to dashboards')}</span>
+                </Link>
+              </Button>
+            )}
+          />
         </PageBody>
       </Page>
     )
   }
 
-  const usedReportIds = new Set(layout.tiles.map((tile) => tile.reportId))
-  const addableReports = availableReports.filter((report) => !usedReportIds.has(report.id))
+  const query = librarySearch.trim().toLowerCase()
+  const libraryReports = query
+    ? availableReports.filter((report) => report.name.toLowerCase().includes(query))
+    : availableReports
+  const bindingsTile = bindingsTileId ? layout.tiles.find((tile) => tile.id === bindingsTileId) : undefined
+  const settingsTile = settingsTileId ? layout.tiles.find((tile) => tile.id === settingsTileId) : undefined
+  const savedFilters = parseDashboardFilters(dashboard.filters)
+  const filterLabel = (filterId: string) => savedFilters.filters.find((filter) => filter.id === filterId)?.label ?? filterId
+  const formatDateTime = (iso: string) => new Date(iso).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+
+  const renderTileBody = (tile: Tile, state: TileState | undefined) => {
+    const report = tile.reportId ? reportsById.get(tile.reportId) : undefined
+    const result = state?.result ?? null
+    if (tile.kind === 'text') {
+      return tile.text?.markdown
+        ? <MarkdownView source={tile.text.markdown} />
+        : <p className="text-xs text-muted-foreground">{t('reports.dashboard.tile.emptyText', 'Add text in the tile settings.')}</p>
+    }
+    if (state?.unsaved || (editing && !result && !state?.loading)) {
+      return <p className="text-xs text-muted-foreground">{t('reports.dashboards.detail.tiles.saveToRender', 'Save the dashboard to render this tile.')}</p>
+    }
+    if (!result || (state?.loading && !result)) {
+      return (
+        <div className="flex h-full flex-col gap-2 py-2" aria-busy="true">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-full min-h-12 w-full" />
+        </div>
+      )
+    }
+    if (result.status === 'too_heavy') {
+      return <TooHeavyNotice estimateRows={typeof result.error?.estimateRows === 'number' ? result.error.estimateRows : null} />
+    }
+    if (result.status === 'forbidden') {
+      return (
+        <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
+          {t('reports.run.errors.forbidden', 'You do not have access to this report.')}
+        </div>
+      )
+    }
+    if (result.status === 'error') {
+      return (
+        <div className="flex flex-col items-start gap-2 rounded-md border border-status-error-border bg-status-error-bg px-3 py-2 text-sm text-status-error-text">
+          <span>{result.error?.message ?? t('reports.dashboards.detail.tiles.error', 'Failed to render tile.')}</span>
+          <Button type="button" size="sm" variant="outline" onClick={() => tiles.retry(tile.id)}>
+            <RotateCw className="size-3.5" aria-hidden />
+            <span>{t('reports.dashboard.tile.retry', 'Retry')}</span>
+          </Button>
+        </div>
+      )
+    }
+    if (tile.kind === 'metric' && result.metric) {
+      return <MetricTileView metric={result.metric as MetricView} onDrill={tile.reportId ? () => drillTo(tile, []) : undefined} />
+    }
+    if (tile.kind === 'gauge' && result.gauge) {
+      return <GaugeTileView gauge={result.gauge as GaugeView} />
+    }
+    const meta = readRunMeta(result.meta)
+    if (tile.kind === 'record_list') {
+      const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+      return (
+        <RecordListTileView
+          rows={result.rows ?? []}
+          columns={result.recordList?.columns ?? []}
+          recordHref={result.recordList?.recordHref ?? null}
+          columnLabel={(column) => {
+            const descriptor = findColumn(meta.columns, column)
+            return descriptor?.labelKey ? t(descriptor.labelKey, column) : column
+          }}
+          formatValue={(value, column, row) => formatReportValue(value, findColumn(meta.columns, column), {
+            locale,
+            timeZone,
+            translate: (key, fallback) => t(key, fallback),
+            row,
+            fkLabels: meta.fkLabels,
+          })}
+        />
+      )
+    }
+    const definition = report?.definition ?? null
+    const groupKeys = definition?.type === 'grouped' ? definition.groupBy : []
+    const granularity = definition && (definition.type === 'grouped' || definition.type === 'chart') ? definition.granularity : undefined
+    const chartX = definition?.type === 'chart' ? definition.chart?.xField : undefined
+    return (
+      <ReportResultView
+        rows={result.rows ?? []}
+        meta={meta}
+        definition={tile.mode === 'summary' && definition?.type === 'chart' ? null : definition}
+        preferTable={tile.mode === 'summary'}
+        maxRows={tile.mode === 'summary' ? 10 : 25}
+        onDrillRow={groupKeys.length ? (row) => {
+          const drill = drillFiltersForRow(row, groupKeys, granularity)
+          if (drill) drillTo(tile, drill)
+        } : undefined}
+        onDrillPoint={chartX ? (value) => {
+          const drill = drillFiltersForRow({ [chartX]: value }, [chartX], granularity)
+          if (drill) drillTo(tile, drill)
+        } : undefined}
+      />
+    )
+  }
+
+  const renderTile = (tile: Tile, handles: { moveHandle: React.ReactNode }) => {
+    const report = tile.reportId ? reportsById.get(tile.reportId) : undefined
+    const state = tiles.states.get(tile.id)
+    const result = state?.result
+    const title = tile.title || report?.name || t(`reports.dashboard.tile.kind.${tile.kind}`, t('reports.dashboards.detail.tiles.untitled', 'Untitled tile'))
+    const overrideCount = Object.keys(tile.paramBindings ?? {}).length
+    const ignored = result?.filters?.ignored ?? []
+    const chartOnly = tile.kind === 'report' && tile.mode === 'chart-only'
+    return (
+      <article ref={tiles.registerTile(tile.id)} className="flex h-full flex-col overflow-hidden rounded-md border border-border bg-card" data-testid={`dashboard-tile-${tile.id}`}>
+        {chartOnly && !editing ? null : (
+          <header className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+            {handles.moveHandle}
+            {editing ? (
+              <Input
+                value={tile.title ?? ''}
+                onChange={(event) => updateTile(tile.id, { title: event.target.value || undefined })}
+                placeholder={report?.name ?? t(`reports.dashboard.tile.kind.${tile.kind}`, tile.kind)}
+                aria-label={t('reports.dashboards.detail.tiles.title', 'Tile title')}
+                className="h-8 min-w-0 flex-1 text-sm"
+              />
+            ) : (
+              <SimpleTooltip content={result?.asOf ? t('reports.dashboard.asOf', 'As of {time}', { time: formatDateTime(result.asOf) }) : null}>
+                <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</h3>
+              </SimpleTooltip>
+            )}
+            {!editing && ignored.length ? (
+              <SimpleTooltip content={t('reports.dashboard.filters.ignoredTooltip', 'Not filtered by: {filters}', { filters: ignored.map(filterLabel).join(', ') })}>
+                <span className="text-muted-foreground" aria-label={t('reports.dashboard.filters.ignored', 'Some dashboard filters do not apply to this tile')}>
+                  <FilterX className="size-3.5" aria-hidden />
+                </span>
+              </SimpleTooltip>
+            ) : null}
+            {!editing && state?.loading && result ? <Spinner className="size-3.5" /> : null}
+            {editing ? (
+              <>
+                {tile.kind === 'report' ? (
+                  <Select value={tile.mode} onValueChange={(value) => updateTile(tile.id, { mode: value as Tile['mode'] })}>
+                    <SelectTrigger className="h-8 w-32" aria-label={t('reports.dashboards.detail.tiles.modeLabel', 'Display')}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TILE_MODES.map((mode) => (
+                        <SelectItem key={mode} value={mode}>{t(`reports.dashboards.detail.tiles.mode.${mode}`, mode)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : null}
+                {tile.kind !== 'report' || savedFilters.filters.length || filtersConfig.filters.length ? (
+                  <IconButton variant="ghost" size="sm" aria-label={t('reports.dashboard.tile.settings', 'Tile settings')} onClick={() => setSettingsTileId(tile.id)}>
+                    <Settings2 className="size-3.5" aria-hidden />
+                  </IconButton>
+                ) : null}
+                {REPORT_KINDS.has(tile.kind) ? (
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    aria-label={t('reports.dashboards.detail.tiles.bindings', 'Tile parameters')}
+                    aria-pressed={overrideCount > 0}
+                    onClick={() => setBindingsTileId(tile.id)}
+                  >
+                    <SlidersHorizontal className="size-3.5" aria-hidden />
+                  </IconButton>
+                ) : null}
+                <IconButton variant="ghost" size="sm" aria-label={t('reports.dashboard.tile.duplicate', 'Duplicate tile')} onClick={() => duplicateTile(tile.id)}>
+                  <Copy className="size-3.5" aria-hidden />
+                </IconButton>
+                <IconButton variant="ghost" size="sm" aria-label={t('reports.dashboards.detail.tiles.remove', 'Remove tile')} onClick={() => removeTile(tile.id)}>
+                  <X className="size-3.5" aria-hidden />
+                </IconButton>
+              </>
+            ) : report ? (
+              <Link
+                href={`/backend/reports/${encodeURIComponent(report.id)}`}
+                className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline"
+              >
+                {t('reports.dashboards.detail.tiles.openReport', 'Open report')}
+              </Link>
+            ) : null}
+          </header>
+        )}
+        <div className="min-h-0 flex-1 overflow-auto px-3 py-2">{renderTileBody(tile, state)}</div>
+      </article>
+    )
+  }
+
+  const runAsLabel = runAsUserName ?? t('reports.dashboard.runAs.unknownUser', 'another user')
 
   return (
     <Page>
@@ -373,215 +749,284 @@ export default function DashboardComposerPage({ params }: { params?: { id?: stri
                 </Link>
               </Button>
               <div>
-                <h1 className="text-xl font-semibold text-foreground">{dashboard.name}</h1>
-                <p className="text-xs text-muted-foreground">
-                  {t('reports.dashboards.detail.metaLine', '{count} tiles').replace('{count}', String(layout.tiles.length))}
-                </p>
+                <h1 className="text-xl font-semibold text-foreground">{editing ? name || dashboard.name : dashboard.name}</h1>
+                {!editing && dashboard.description ? (
+                  <p className="text-sm text-muted-foreground">{dashboard.description}</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {t('reports.dashboards.detail.metaLine', '{count} tiles', { count: layout.tiles.length })}
+                  </p>
+                )}
+                {!editing && tiles.asOf ? (
+                  <p className="text-xs text-muted-foreground" data-testid="dashboard-as-of">
+                    {t('reports.dashboard.asOf', 'As of {time}', { time: formatDateTime(tiles.asOf) })}
+                    {refreshInterval ? ` · ${t('reports.dashboard.refresh.auto', 'Refreshes every {minutes} min', { minutes: refreshInterval })}` : ''}
+                  </p>
+                ) : null}
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" onClick={handleRun} disabled={isRunning || layout.tiles.length === 0}>
-                <Play className="size-4" aria-hidden />
-                <span>{isRunning ? t('reports.dashboards.detail.actions.running', 'Running…') : t('reports.dashboards.detail.actions.run', 'Run')}</span>
+              <Button type="button" variant="outline" onClick={tiles.refresh} disabled={tiles.anyLoading || layout.tiles.length === 0}>
+                {tiles.anyLoading ? <Spinner className="size-4" /> : <RefreshCw className="size-4" aria-hidden />}
+                <span>{t('reports.dashboards.detail.actions.refresh', 'Refresh')}</span>
               </Button>
-              {canEdit ? (
-                <Button type="button" onClick={handleSave} disabled={isSaving || !isDirty}>
-                  <Save className="size-4" aria-hidden />
-                  <span>{isSaving ? t('reports.dashboards.detail.actions.saving', 'Saving…') : t('reports.dashboards.detail.actions.save', 'Save')}</span>
+              {canEdit && !editing ? (
+                <Button type="button" variant="outline" onClick={() => setViewMode('edit')}>
+                  <Pencil className="size-4" aria-hidden />
+                  <span>{t('reports.dashboards.detail.actions.edit', 'Edit')}</span>
                 </Button>
               ) : null}
-              {canEdit ? (
-                <Button type="button" variant="destructive" onClick={handleDelete}>
-                  <Trash2 className="size-4" aria-hidden />
-                  <span>{t('reports.dashboards.detail.actions.delete', 'Delete')}</span>
-                </Button>
+              {editing ? (
+                <>
+                  <Button type="button" variant="outline" onClick={() => void handleLeaveEdit()}>
+                    <Eye className="size-4" aria-hidden />
+                    <span>{t('reports.dashboards.detail.actions.view', 'View')}</span>
+                  </Button>
+                  <Button type="button" onClick={() => void handleSave()} disabled={isSaving || !isDirty}>
+                    <Save className="size-4" aria-hidden />
+                    <span>{isSaving ? t('reports.dashboards.detail.actions.saving', 'Saving…') : t('reports.dashboards.detail.actions.save', 'Save')}</span>
+                  </Button>
+                  <Button type="button" variant="destructive" onClick={() => void handleDelete()}>
+                    <Trash2 className="size-4" aria-hidden />
+                    <span>{t('reports.dashboards.detail.actions.delete', 'Delete')}</span>
+                  </Button>
+                </>
               ) : null}
             </div>
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-3">
-            <section className="space-y-3 rounded-md border border-border bg-card p-4 lg:col-span-1">
-              <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.metadata', 'Metadata')}</h2>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('reports.dashboards.detail.fields.name', 'Name')}</span>
-                <Input value={name} onChange={(e) => { setName(e.target.value); markDirty() }} disabled={!canEdit || isSaving} />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-muted-foreground">{t('reports.dashboards.detail.fields.description', 'Description')}</span>
-                <Textarea value={description} onChange={(e) => { setDescription(e.target.value); markDirty() }} disabled={!canEdit || isSaving} rows={3} />
-              </label>
+          {runAs.mode === 'specified_user' ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-status-info-border bg-status-info-bg px-4 py-2 text-sm text-status-info-text" data-testid="dashboard-run-as-banner">
+              <span>
+                {viewAsUserId
+                  ? t('reports.dashboard.runAs.bannerViewAs', 'Data shown as {user}', { user: viewAsUsers.find((user) => user.id === viewAsUserId)?.label ?? t('reports.dashboard.runAs.you', 'you') })
+                  : t('reports.dashboard.runAs.banner', 'Data shown as {user}', { user: runAsLabel })}
+              </span>
+              {runAs.allowViewAs && features.canViewDashboardAs ? (
+                <Select
+                  value={viewAsUserId ?? DEFAULT_RUN_AS}
+                  onValueChange={(value) => setViewAsUserId(value === DEFAULT_RUN_AS ? null : value)}
+                >
+                  <SelectTrigger className="h-8 w-56" aria-label={t('reports.dashboard.runAs.viewAs', 'View as')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={DEFAULT_RUN_AS}>{t('reports.dashboard.runAs.viewAsDefault', 'Dashboard user ({user})', { user: runAsLabel })}</SelectItem>
+                    {viewAsUsers.map((user) => <SelectItem key={user.id} value={user.id}>{user.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              ) : null}
+            </div>
+          ) : null}
 
-              <h2 className="text-overline text-muted-foreground pt-2">{t('reports.dashboards.detail.sections.addTile', 'Add tile')}</h2>
-              {addableReports.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  {availableReports.length === 0
-                    ? t('reports.dashboards.detail.add.noReports', 'No reports available — create some first.')
-                    : t('reports.dashboards.detail.add.allAdded', 'Every visible report is already a tile.')}
-                </p>
-              ) : (
-                <ul className="space-y-1 max-h-96 overflow-y-auto">
-                  {addableReports.map((report) => (
-                    <li key={report.id}>
-                      <button
-                        type="button"
-                        className="flex w-full items-center justify-between rounded-md border border-border/60 bg-background px-3 py-2 text-left text-sm hover:bg-muted disabled:opacity-50"
-                        disabled={!canEdit}
-                        onClick={() => addTile(report)}
-                      >
-                        <span className="flex flex-col items-start gap-0.5">
-                          <span className="font-medium">{report.name}</span>
-                          <span className="font-mono text-xs text-muted-foreground">{report.type} · {report.datasetId}</span>
-                        </span>
-                        <Plus className="size-4 text-muted-foreground" aria-hidden />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+          {dashboardParams.length > 0 ? (
+            <section
+              className="flex flex-wrap items-end gap-4 rounded-md border border-border bg-card px-4 py-3"
+              aria-label={t('reports.dashboards.detail.parameters.bar', 'Dashboard parameters')}
+            >
+              {dashboardParams.map((param) => (
+                <div key={param.key} className="flex min-w-48 flex-col gap-1">
+                  <Label htmlFor={`dashboard-param-${param.key}`} className="text-xs text-muted-foreground">
+                    {parameterLabel(param, t)}
+                  </Label>
+                  <ParameterValueInput
+                    id={`dashboard-param-${param.key}`}
+                    param={param}
+                    value={paramValues[param.key]}
+                    onChange={(value) => updateParamValue(param.key, value)}
+                  />
+                </div>
+              ))}
             </section>
+          ) : null}
 
-            <section className="space-y-3 rounded-md border border-border bg-card p-4 lg:col-span-2">
-              <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.tiles', 'Tiles')}</h2>
-              {layout.tiles.length === 0 ? (
-                <p className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/30 px-4 py-6 text-center text-sm text-muted-foreground">
-                  {t('reports.dashboards.detail.tiles.empty', 'Drop reports from the left sidebar to add tiles.')}
-                </p>
-              ) : (
-                <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                  <SortableContext items={layout.tiles.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+          <DashboardFiltersBar filters={savedFilters.filters} values={filterValues} onChange={updateFilterValue} />
+
+          <div className={editing ? 'grid gap-4 lg:grid-cols-4' : ''}>
+            {editing ? (
+              <aside className="space-y-4 rounded-md border border-border bg-card p-4 lg:col-span-1">
+                <section className="space-y-2">
+                  <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.metadata', 'Metadata')}</h2>
+                  <div className="space-y-1">
+                    <Label htmlFor="dashboard-name">{t('reports.dashboards.detail.fields.name', 'Name')}</Label>
+                    <Input id="dashboard-name" value={name} onChange={(event) => { setName(event.target.value); markDirty() }} disabled={isSaving} />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="dashboard-description">{t('reports.dashboards.detail.fields.description', 'Description')}</Label>
+                    <Textarea id="dashboard-description" value={description} onChange={(event) => { setDescription(event.target.value); markDirty() }} disabled={isSaving} rows={3} />
+                  </div>
+                </section>
+
+                <section className="space-y-2">
+                  <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.parameters', 'Dashboard parameters')}</h2>
+                  {parameterCandidates.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      {t('reports.dashboards.detail.parameters.none', 'Tile reports declare no parameters.')}
+                    </p>
+                  ) : (
                     <ul className="space-y-2">
-                      {layout.tiles.map((tile) => (
-                        <SortableTile
-                          key={tile.id}
-                          tile={tile}
-                          report={availableReports.find((r) => r.id === tile.reportId)}
-                          canEdit={canEdit}
-                          isRunning={isRunning}
-                          result={runResults.get(tile.id) ?? null}
-                          onPatch={(patch) => updateTile(tile.id, patch)}
-                          onRemove={() => removeTile(tile.id)}
-                          t={t}
-                        />
-                      ))}
+                      {parameterCandidates.map((param) => {
+                        const included = dashboardParams.find((p) => p.key === param.key)
+                        return (
+                          <li key={param.key} className="space-y-1">
+                            <CheckboxField
+                              label={parameterLabel(param, t)}
+                              sublabel={param.key}
+                              checked={Boolean(included)}
+                              onCheckedChange={(checked) => toggleDashboardParam(param, checked === true)}
+                            />
+                            {included ? (
+                              <ParameterValueInput
+                                param={included}
+                                value={included.defaultValue}
+                                onChange={(value) => setDashboardParamDefault(param.key, value)}
+                              />
+                            ) : null}
+                          </li>
+                        )
+                      })}
                     </ul>
-                  </SortableContext>
-                </DndContext>
-              )}
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    {t('reports.dashboards.detail.parameters.hint', 'Selected parameters appear in the bar above and apply to every tile whose report declares them.')}
+                  </p>
+                </section>
+
+                <DashboardSettingsPanel
+                  filters={filtersConfig}
+                  onFiltersChange={(next) => { setFiltersConfig(next); markDirty() }}
+                  refreshIntervalMinutes={refreshInterval}
+                  onRefreshIntervalChange={(minutes) => { setRefreshInterval(minutes); markDirty() }}
+                  runAs={runAs}
+                  canSetRunAs={features.canSetDashboardRunAs}
+                  onRunAsSave={(next) => void handleRunAsSave(next)}
+                  runAsSaving={runAsSaving}
+                />
+
+                <section className="space-y-2">
+                  <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.addTile', 'Add tile')}</h2>
+                  <Select value={newTileKind} onValueChange={(value) => setNewTileKind(value as DashboardTileKind)}>
+                    <SelectTrigger className="h-8" aria-label={t('reports.dashboard.tile.kindLabel', 'Tile kind')}><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {TILE_KINDS.map((kind) => <SelectItem key={kind} value={kind}>{t(`reports.dashboard.tile.kind.${kind}`, kind)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  {REPORT_KINDS.has(newTileKind) ? (
+                    <>
+                      <Input
+                        value={librarySearch}
+                        onChange={(event) => setLibrarySearch(event.target.value)}
+                        placeholder={t('reports.dashboards.detail.add.search', 'Search reports')}
+                        aria-label={t('reports.dashboards.detail.add.search', 'Search reports')}
+                      />
+                      {libraryReports.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {availableReports.length === 0
+                            ? t('reports.dashboards.detail.add.noReports', 'No reports available — create some first.')
+                            : t('reports.dashboards.detail.add.noMatch', 'No reports match.')}
+                        </p>
+                      ) : (
+                        <ul className="max-h-96 space-y-1 overflow-y-auto">
+                          {libraryReports
+                            .filter((report) => newTileKind === 'report' || report.type !== 'flat_list')
+                            .map((report) => (
+                              <li key={report.id}>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  className="h-auto w-full justify-between px-3 py-2 text-left"
+                                  onClick={() => addTile(newTileKind, report)}
+                                >
+                                  <span className="flex min-w-0 flex-col items-start gap-0.5">
+                                    <span className="truncate font-medium">{report.name}</span>
+                                    <span className="text-xs text-muted-foreground">{t(`reports.list.types.${report.type}`, report.type)}</span>
+                                  </span>
+                                  <Plus className="size-4 text-muted-foreground" aria-hidden />
+                                </Button>
+                              </li>
+                            ))}
+                        </ul>
+                      )}
+                    </>
+                  ) : (
+                    <Button type="button" variant="outline" className="w-full" onClick={() => addTile(newTileKind)}>
+                      <Plus className="size-4" aria-hidden />
+                      <span>{t('reports.dashboard.tile.add', 'Add {kind} tile', { kind: t(`reports.dashboard.tile.kind.${newTileKind}`, newTileKind) })}</span>
+                    </Button>
+                  )}
+                </section>
+              </aside>
+            ) : null}
+
+            <section className={editing ? 'space-y-3 lg:col-span-3' : ''}>
+              {editing ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <SegmentedControl value={editBreakpoint} onValueChange={(value) => setEditBreakpoint(value as DashboardBreakpoint)} aria-label={t('reports.dashboard.layout.breakpoint', 'Layout')}>
+                    <SegmentedControlItem value="lg">{t('reports.dashboard.layout.lg', 'Desktop')}</SegmentedControlItem>
+                    <SegmentedControlItem value="md">{t('reports.dashboard.layout.md', 'Tablet')}</SegmentedControlItem>
+                    <SegmentedControlItem value="sm">{t('reports.dashboard.layout.sm', 'Phone')}</SegmentedControlItem>
+                  </SegmentedControl>
+                  {editBreakpoint !== 'lg' ? (
+                    <Button type="button" variant="ghost" size="sm" onClick={resetBreakpoint} disabled={!layout.breakpoints?.[editBreakpoint]?.length}>
+                      {t('reports.dashboard.layout.reset', 'Reset to automatic layout')}
+                    </Button>
+                  ) : null}
+                  <span className="text-xs text-muted-foreground">{t('reports.dashboard.layout.keyboardHint', 'Arrow keys move, Shift + arrow keys resize')}</span>
+                </div>
+              ) : null}
+              <div ref={gridRef} className={editing && editBreakpoint === 'md' ? 'max-w-3xl' : editing && editBreakpoint === 'sm' ? 'max-w-sm' : ''}>
+                {layout.tiles.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-border bg-muted/30 px-4 py-10 text-center text-sm text-muted-foreground">
+                    {editing
+                      ? t('reports.dashboards.detail.tiles.emptyComposer', 'Add reports from the library to place tiles.')
+                      : canEdit
+                        ? t('reports.dashboards.detail.tiles.emptyEditable', 'This dashboard has no tiles yet. Click Edit to add some.')
+                        : t('reports.dashboards.detail.tiles.emptyReadOnly', 'This dashboard has no tiles yet.')}
+                  </div>
+                ) : (
+                  <DashboardGrid
+                    tiles={displayTiles}
+                    grid={activeGrid}
+                    editing={editing}
+                    onLayoutChange={handleLayoutChange}
+                    renderTile={renderTile}
+                  />
+                )}
+              </div>
             </section>
           </div>
         </div>
+        {bindingsTile && bindingsTile.reportId ? (
+          <TileBindingsDialog
+            open={Boolean(bindingsTile)}
+            onOpenChange={(open) => { if (!open) setBindingsTileId(null) }}
+            tileTitle={bindingsTile.title || reportsById.get(bindingsTile.reportId)?.name || bindingsTile.id}
+            reportParameters={reportsById.get(bindingsTile.reportId)?.parameters ?? []}
+            dashboardParameters={dashboardParams}
+            value={bindingsTile.paramBindings ?? EMPTY_BINDINGS}
+            onApply={(next) => updateTile(bindingsTile.id, { paramBindings: Object.keys(next).length > 0 ? next : undefined })}
+          />
+        ) : null}
+        {settingsTile ? (
+          <TileSettingsDialog
+            open={Boolean(settingsTile)}
+            onOpenChange={(open) => { if (!open) setSettingsTileId(null) }}
+            tile={settingsTile}
+            reportDefinition={settingsTile.reportId ? reportsById.get(settingsTile.reportId)?.definition ?? null : null}
+            reportDatasetId={settingsTile.reportId ? reportsById.get(settingsTile.reportId)?.datasetId ?? null : null}
+            filters={cleanFiltersForSave(filtersConfig).filters}
+            mapping={filtersConfig.mappings[settingsTile.id] ?? EMPTY_MAPPING}
+            onApply={(next, mapping) => {
+              updateTile(settingsTile.id, next)
+              setFiltersConfig((prev) => {
+                const mappings = { ...prev.mappings }
+                if (Object.keys(mapping).length) mappings[settingsTile.id] = mapping
+                else delete mappings[settingsTile.id]
+                return { ...prev, mappings }
+              })
+            }}
+          />
+        ) : null}
         {ConfirmDialogElement}
       </PageBody>
     </Page>
-  )
-}
-
-type SortableTileProps = {
-  tile: Tile
-  report: ReportOption | undefined
-  canEdit: boolean
-  isRunning: boolean
-  result: TileRunResult | null
-  onPatch: (patch: Partial<Tile>) => void
-  onRemove: () => void
-  t: ReturnType<typeof useT>
-}
-
-function SortableTile({ tile, report, canEdit, isRunning, result, onPatch, onRemove, t }: SortableTileProps) {
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: tile.id, disabled: !canEdit })
-  const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.6 : 1,
-  }
-
-  const rows = result?.rows ?? []
-  const fields = Array.isArray(result?.meta?.fields) ? (result!.meta!.fields as string[]) : (rows[0] ? Object.keys(rows[0]) : [])
-
-  return (
-    <li ref={setNodeRef} style={style} className="rounded-md border border-border bg-background">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2">
-        {canEdit ? (
-          <button
-            ref={setActivatorNodeRef}
-            type="button"
-            aria-label={t('reports.dashboards.detail.tiles.dragHandle', 'Drag to reorder')}
-            className="cursor-grab touch-none rounded-sm p-1 hover:bg-muted active:cursor-grabbing"
-            {...attributes}
-            {...listeners}
-          >
-            <GripVertical className="size-4 text-muted-foreground" aria-hidden />
-          </button>
-        ) : null}
-        <Input
-          value={tile.title ?? ''}
-          onChange={(e) => onPatch({ title: e.target.value || undefined })}
-          disabled={!canEdit}
-          placeholder={report?.name ?? tile.reportId}
-          className="h-8 max-w-md text-sm"
-        />
-        <span className="font-mono text-xs text-muted-foreground">{report ? `${report.type} · ${report.datasetId}` : tile.reportId}</span>
-        <select
-          value={tile.mode}
-          onChange={(e) => onPatch({ mode: e.target.value as TileMode })}
-          disabled={!canEdit}
-          className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-        >
-          {TILE_MODES.map((mode) => (
-            <option key={mode} value={mode}>{t(`reports.dashboards.detail.tiles.mode.${mode}`, mode)}</option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className={cn('ml-auto rounded-sm p-1 hover:bg-muted disabled:opacity-50')}
-          disabled={!canEdit}
-          onClick={onRemove}
-          aria-label={t('reports.dashboards.detail.tiles.remove', 'Remove tile')}
-        >
-          <X className="size-3.5" aria-hidden />
-        </button>
-      </div>
-      <div className="px-3 py-2">
-        {isRunning ? (
-          <div className="flex items-center justify-center py-6">
-            <Spinner className="size-5" />
-          </div>
-        ) : result?.error ? (
-          <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
-            {result.error.message ?? t('reports.dashboards.detail.tiles.error', 'Failed to render tile.')}
-          </div>
-        ) : rows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {result ? t('reports.dashboards.detail.tiles.emptyRows', 'No rows.') : t('reports.dashboards.detail.tiles.notRun', 'Click Run to render this tile.')}
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border">
-                  {fields.map((col) => (
-                    <th key={col} className="px-3 py-1.5 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">{col}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.slice(0, 25).map((row, idx) => (
-                  <tr key={idx} className="border-b border-border/60 last:border-b-0">
-                    {fields.map((col) => {
-                      const value = row[col]
-                      let display: string
-                      if (value == null) display = '—'
-                      else if (typeof value === 'object') display = JSON.stringify(value)
-                      else display = String(value)
-                      return <td key={col} className="px-3 py-1.5 align-top">{display}</td>
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-    </li>
   )
 }

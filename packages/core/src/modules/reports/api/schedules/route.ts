@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server'
+import { resolveReportsRequestAccess } from '../../lib/access'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { ReportSchedule } from '../../data/entities'
+import { Report, ReportSchedule } from '../../data/entities'
+import { isReportsAdmin } from '../../lib/folder-acl'
+import { canRunReport } from '../../lib/report-access'
+import type { ReportsAccess } from '../../lib/access'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 const listQuerySchema = z
@@ -19,8 +21,8 @@ const listQuerySchema = z
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['reports.schedule'] },
-  POST: { requireAuth: true, requireFeatures: ['reports.schedule'] },
-  PUT: { requireAuth: true, requireFeatures: ['reports.schedule'] },
+  POST: { requireAuth: true, requireFeatures: ['reports.schedule', 'reports.export'] },
+  PUT: { requireAuth: true, requireFeatures: ['reports.schedule', 'reports.export'] },
   DELETE: { requireAuth: true, requireFeatures: ['reports.schedule'] },
 }
 
@@ -61,13 +63,10 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
 })
 
 export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
-    return NextResponse.json(
-      { items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 },
-      { status: 401 },
-    )
-  }
+  const resolved = await resolveReportsRequestAccess(req)
+  if (!resolved.ok) return resolved.response
+  const { auth, access, container, em } = resolved
+  const organizationId = access.organizationId
 
   const url = new URL(req.url)
   const parsed = listQuerySchema.safeParse({
@@ -84,24 +83,31 @@ export async function GET(req: Request) {
     )
   }
 
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
 
   const where: Record<string, unknown> = {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? undefined,
+    tenantId: access.tenantId,
+    organizationId,
     deletedAt: null,
   }
   if (parsed.data.id) where.id = parsed.data.id
   if (parsed.data.reportId) where.reportId = parsed.data.reportId
   if (parsed.data.enabledOnly) where.enabled = true
 
-  const all = await em.find(ReportSchedule, where as any, {
-    orderBy: { createdAt: 'DESC' },
-    limit: parsed.data.pageSize,
-    offset: (parsed.data.page - 1) * parsed.data.pageSize,
-  })
-  const total = await em.count(ReportSchedule, where as any)
+  const { pageSize, page } = parsed.data
+  let all: ReportSchedule[]
+  let total: number
+  if (isReportsAdmin(access.userFeatures)) {
+    all = await em.find(ReportSchedule, where, {
+      orderBy: { createdAt: 'DESC' },
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
+    })
+    total = await em.count(ReportSchedule, where)
+  } else {
+    const visible = await listVisibleOwnSchedules(em, where, access)
+    total = visible.length
+    all = visible.slice((page - 1) * pageSize, page * pageSize)
+  }
 
   const items = all.map((s) => ({
     id: s.id,
@@ -112,6 +118,8 @@ export async function GET(req: Request) {
     recipients: s.recipientsJson ?? [],
     params: s.paramsJson ?? {},
     formats: s.formatsJson ?? ['csv'],
+    runAs: s.runAs ?? 'recipient',
+    condition: s.conditionJson ?? null,
     enabled: s.enabled,
     lastRunAt: s.lastRunAt?.toISOString() ?? null,
     nextRunAt: s.nextRunAt?.toISOString() ?? null,
@@ -129,6 +137,43 @@ export async function GET(req: Request) {
   })
 }
 
+const OWN_SCHEDULES_SCAN_LIMIT = 500
+
+/**
+ * Non-admin listing (F-A6): only schedules the caller owns (legacy rows
+ * without an owner belong to the report owner) whose report the caller can
+ * still view. Owner-scoped sets are small, so paging happens in memory.
+ */
+async function listVisibleOwnSchedules(
+  em: EntityManager,
+  where: Record<string, unknown>,
+  access: ReportsAccess,
+): Promise<ReportSchedule[]> {
+  const scope = { tenantId: access.tenantId, organizationId: access.organizationId }
+  const ownedReports = await em.find(
+    Report,
+    { ...scope, ownerUserId: access.userId, deletedAt: null } as Record<string, unknown>,
+    { fields: ['id'] as never },
+  )
+  const ownedReportIds = ownedReports.map((report) => report.id)
+  const ownerFilter: Record<string, unknown>[] = [{ ownerUserId: access.userId }]
+  if (ownedReportIds.length) ownerFilter.push({ ownerUserId: null, reportId: { $in: ownedReportIds } })
+  const candidates = await em.find(
+    ReportSchedule,
+    { ...where, $or: ownerFilter } as Record<string, unknown>,
+    { orderBy: { createdAt: 'DESC' }, limit: OWN_SCHEDULES_SCAN_LIMIT },
+  )
+  const reportIds = Array.from(new Set(candidates.map((schedule) => schedule.reportId)))
+  const reports = reportIds.length
+    ? await em.find(Report, { ...scope, id: { $in: reportIds }, deletedAt: null } as Record<string, unknown>)
+    : []
+  const viewable = new Set<string>()
+  for (const report of reports) {
+    if (await canRunReport(em, report, access)) viewable.add(report.id)
+  }
+  return candidates.filter((schedule) => viewable.has(schedule.reportId))
+}
+
 export const POST = crud.POST
 export const PUT = crud.PUT
 export const DELETE = crud.DELETE
@@ -137,7 +182,7 @@ export const openApi = {
   tag: reportsTag,
   summary: 'Manage report schedules',
   methods: {
-    GET: { summary: 'List schedules', tags: [reportsTag], query: listQuerySchema, responses: [{ status: 200, description: 'Schedules (paged)' }], errors: [{ status: 401, description: 'Authentication required', schema: reportsErrorSchema }] },
+    GET: { summary: 'List schedules', description: 'Owner-scoped: callers see their own schedules whose report they can still view; reports.admin sees all schedules of the organization.', tags: [reportsTag], query: listQuerySchema, responses: [{ status: 200, description: 'Schedules (paged)' }], errors: [{ status: 401, description: 'Authentication required', schema: reportsErrorSchema }] },
     POST: { summary: 'Create a schedule', tags: [reportsTag], responses: [{ status: 201, description: 'Schedule created' }] },
     PUT: { summary: 'Update a schedule', tags: [reportsTag], responses: [{ status: 200, description: 'Schedule updated' }] },
     DELETE: { summary: 'Delete a schedule', tags: [reportsTag], responses: [{ status: 200, description: 'Schedule deleted' }] },

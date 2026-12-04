@@ -9,10 +9,12 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Plus } from 'lucide-react'
+import { describeRawCadence, formatLabel, isScheduleFormat } from './components/cadence-text'
+import { useReportsFeatures } from '../../../widgets/useReportsFeatures'
 
 type ScheduleRow = {
   id: string
@@ -27,6 +29,7 @@ type ScheduleRow = {
   lastRunAt: string | null
   nextRunAt: string | null
   failureCount: number
+  condition?: { measure: string; op: string; value: number; compareTo?: string } | null
 }
 
 type SchedulesResponse = { items?: ScheduleRow[]; total?: number; page?: number; totalPages?: number }
@@ -51,6 +54,8 @@ function summarizeRecipients(recipients: ScheduleRow['recipients'], t: ReturnTyp
 
 export default function SchedulesListPage() {
   const t = useT()
+  const { canExport } = useReportsFeatures()
+  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
@@ -144,17 +149,34 @@ export default function SchedulesListPage() {
       {
         accessorKey: 'name',
         header: t('reports.schedules.list.columns.name', 'Name'),
-        cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+        cell: ({ row }) => (
+          <div className="flex flex-col">
+            <span className="font-medium">{row.original.name}</span>
+            {row.original.condition ? (
+              <span className="text-xs text-muted-foreground" data-testid="reports-schedule-alert-summary">
+                {t('reports.schedules.list.alertSummary', 'Alert: {measure} {op} {value}')
+                  .replace('{measure}', row.original.condition.measure)
+                  .replace('{op}', t(`reports.schedules.alert.ops.${row.original.condition.op}`, row.original.condition.op))
+                  .replace('{value}', row.original.condition.compareTo === 'previous_run' && row.original.condition.op !== 'changed_by_pct'
+                    ? t('reports.schedules.alert.previousRun', 'previous run')
+                    : String(row.original.condition.value))}
+              </span>
+            ) : null}
+          </div>
+        ),
       },
       {
         accessorKey: 'cadence',
         header: t('reports.schedules.list.columns.cadence', 'Cadence'),
-        cell: ({ row }) => (
-          <div className="flex flex-col">
-            <span className="font-mono text-xs">{row.original.cadence}</span>
-            <span className="text-xs text-muted-foreground">{row.original.timezone}</span>
-          </div>
-        ),
+        cell: ({ row }) => {
+          const summary = describeRawCadence(row.original.cadence, row.original.timezone, t, locale)
+          return (
+            <div className="flex flex-col">
+              <span className="text-sm">{summary ?? row.original.cadence}</span>
+              <span className="font-mono text-xs text-muted-foreground">{row.original.cadence}</span>
+            </div>
+          )
+        },
       },
       {
         accessorKey: 'recipients',
@@ -164,7 +186,11 @@ export default function SchedulesListPage() {
       {
         accessorKey: 'formats',
         header: t('reports.schedules.list.columns.formats', 'Formats'),
-        cell: ({ row }) => <span className="font-mono text-xs uppercase">{row.original.formats.join(', ')}</span>,
+        cell: ({ row }) => (
+          <span className="text-sm">
+            {row.original.formats.map((format) => (isScheduleFormat(format) ? formatLabel(format, t) : format)).join(', ')}
+          </span>
+        ),
       },
       {
         accessorKey: 'nextRunAt',
@@ -183,16 +209,16 @@ export default function SchedulesListPage() {
         ),
       },
     ]
-  }, [t])
+  }, [locale, t])
 
-  const newScheduleButton = (
+  const newScheduleButton = canExport ? (
     <Button asChild>
       <Link href="/backend/reports/schedules/new">
         <Plus className="size-4" aria-hidden />
         <span>{t('reports.schedules.list.actions.new', 'New schedule')}</span>
       </Link>
     </Button>
-  )
+  ) : null
 
   const emptyState = (
     <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-muted-foreground/40 bg-muted/30 px-6 py-12 text-center">
@@ -205,14 +231,16 @@ export default function SchedulesListPage() {
           'Schedule a report to email it on a cadence (weekly, monthly, or custom cron).',
         )}
       </p>
-      <div className="mt-4">
-        <Button asChild size="sm" variant="outline">
-          <Link href="/backend/reports/schedules/new">
-            <Plus className="size-4" aria-hidden />
-            <span>{t('reports.schedules.list.actions.new', 'New schedule')}</span>
-          </Link>
-        </Button>
-      </div>
+      {canExport ? (
+        <div className="mt-4">
+          <Button asChild size="sm" variant="outline">
+            <Link href="/backend/reports/schedules/new">
+              <Plus className="size-4" aria-hidden />
+              <span>{t('reports.schedules.list.actions.new', 'New schedule')}</span>
+            </Link>
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 

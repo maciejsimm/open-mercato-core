@@ -1,9 +1,18 @@
 import type {
+  DatasetFieldKind,
   DateRangeToken,
   FilterExpr,
   ParameterDef,
 } from '@open-mercato/shared/modules/reports/dsl'
 import { isDateRangeToken, resolveDateRange, type DateRange } from './date-ranges'
+import { bindRelativeDate } from './relative-dates'
+
+export type BindOptions = {
+  /** IANA timezone for relative dates (default `UTC`). */
+  timezone?: string
+  /** Kind of a filter field; `date` fields bind relative dates as local `YYYY-MM-DD`. */
+  fieldKind?: (field: string) => DatasetFieldKind | undefined
+}
 
 export type ResolvedParameters = Map<string, ParameterValue>
 
@@ -130,27 +139,34 @@ export function resolveParameters(
 }
 
 /**
- * Replace `kind: 'parameter'` and `kind: 'date_range'` filter nodes in a
- * report definition with `kind: 'literal'` filters bound to resolved
- * parameter values. Filters that reference a missing parameter are dropped.
+ * Replace `kind: 'parameter'`, `kind: 'date_range'` and `kind: 'relative_date'`
+ * filter nodes in a report definition with `kind: 'literal'` filters bound to
+ * resolved parameter values. Filters that reference a missing parameter are
+ * dropped (no constraint): inside an OR group that makes the whole group
+ * unconstrained, so the group is dropped too.
  */
 export function bindFiltersToParameters(
   filters: FilterExpr[],
   resolved: ResolvedParameters,
   now: Date = new Date(),
+  options: BindOptions = {},
 ): FilterExpr[] {
   return filters
-    .map((filter) => bindFilter(filter, resolved, now))
+    .map((filter) => bindFilter(filter, resolved, now, options))
     .filter((f): f is FilterExpr => f !== null)
 }
 
-function bindFilter(filter: FilterExpr, resolved: ResolvedParameters, now: Date): FilterExpr | null {
+function bindFilter(filter: FilterExpr, resolved: ResolvedParameters, now: Date, options: BindOptions): FilterExpr | null {
   if (filter.kind === 'group') {
-    const children = filter.children
-      .map((c) => bindFilter(c, resolved, now))
-      .filter((c): c is FilterExpr => c !== null)
+    const bound = filter.children.map((c) => bindFilter(c, resolved, now, options))
+    if (filter.op === 'or' && bound.some((c) => c === null)) return null
+    const children = bound.filter((c): c is FilterExpr => c !== null)
     if (children.length === 0) return null
+    if (children.length === 1) return children[0]
     return { kind: 'group', op: filter.op, children }
+  }
+  if (filter.kind === 'relative_date') {
+    return bindRelativeDate(filter, { now, timezone: options.timezone, fieldKind: options.fieldKind?.(filter.field) })
   }
   if (filter.kind === 'literal') return filter
   if (filter.kind === 'parameter') {

@@ -208,6 +208,11 @@ export type ModuleSubscriber = {
   persistent?: boolean
   sync?: boolean
   priority?: number
+  /**
+   * Sync `*.queried` subscribers only: the subscriber never drops or hides rows
+   * (it only enriches), so SQL aggregates over the entity stay row-safe.
+   */
+  aggregateSafe?: boolean
   handler: ModuleSubscriberHandler
 }
 

@@ -17,8 +17,10 @@ import {
   type FolderShareDeleteInput,
   type FolderUpdateInput,
 } from '../data/validators'
-import { canEditFolder, canShareFolder, canViewFolder } from '../lib/folder-acl'
-import { loadAclContext, loadFolderRecord, requireTenant } from './shared'
+import { canEditFolder, canManageShare, canShareFolder, canViewFolder, isReportsAdmin } from '../lib/folder-acl'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
+import { loadAclContext, loadCommandAccess, loadFolderRecord, requireTenant } from './shared'
 
 const folderIndexer: CrudIndexerConfig<ReportFolder> = {
   entityType: 'reports:folder',
@@ -57,10 +59,8 @@ const createFolderCommand: CommandHandler<FolderCreateInput, { folderId: string 
       // private folder always owned by the creator
     } else {
       // creating public top-level folders requires reports.admin
-      const features = new Set<string>((ctx.auth as { features?: string[] } | null)?.features ?? [])
-      const isAdmin =
-        features.has('reports.admin') || features.has('reports.*') || features.has('*')
-      if (!isAdmin) {
+      const access = await loadCommandAccess(ctx, (ctx.container.resolve('em') as EntityManager).fork(), tenantId, organizationId)
+      if (!isReportsAdmin(access.userFeatures)) {
         throw new CrudHttpError(403, { error: 'Only reports.admin can create public folders' })
       }
     }
@@ -182,6 +182,35 @@ const deleteFolderCommand: CommandHandler<FolderDeleteInput, { folderId: string 
   }),
 }
 
+/** The share principal must be a live user or role of the same tenant (users: same organization or tenant-wide). */
+async function principalExistsInTenant(
+  em: EntityManager,
+  principalType: 'user' | 'role',
+  principalId: string,
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (principalType === 'role') {
+    const role = await findOneWithDecryption(
+      em,
+      Role,
+      { id: principalId, tenantId: scope.tenantId, deletedAt: null } as Record<string, unknown>,
+      {},
+      scope,
+    )
+    return Boolean(role)
+  }
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: principalId, tenantId: scope.tenantId, deletedAt: null } as Record<string, unknown>,
+    {},
+    scope,
+  )
+  if (!user) return false
+  const home = (user as { organizationId?: string | null }).organizationId ?? null
+  return !home || home === scope.organizationId
+}
+
 const createFolderShareCommand: CommandHandler<FolderShareCreateInput, { shareId: string }> = {
   id: 'reports.folder.share',
   async execute(rawInput, ctx) {
@@ -196,6 +225,17 @@ const createFolderShareCommand: CommandHandler<FolderShareCreateInput, { shareId
     const { acl } = await loadAclContext(ctx, em, folder.id, tenantId, organizationId)
     if (!canShareFolder(folder, acl)) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    if (!(await principalExistsInTenant(em, input.principalType, input.principalId, { tenantId, organizationId }))) {
+      throw new CrudHttpError(400, { error: 'Unknown share principal', code: 'share_principal_not_found' })
+    }
+    const duplicate = await em.findOne(ReportFolderShare, {
+      folderId: folder.id,
+      principalType: input.principalType,
+      principalId: input.principalId,
+    } as Record<string, unknown>)
+    if (duplicate) {
+      throw new CrudHttpError(409, { error: 'This principal already has a share on the folder', code: 'share_exists' })
     }
     const share = em.create(ReportFolderShare, {
       organizationId,
@@ -242,7 +282,7 @@ const deleteFolderShareCommand: CommandHandler<FolderShareDeleteInput, { shareId
     } as Record<string, unknown>)
     if (!share) throw new CrudHttpError(404, { error: 'Share not found' })
     const { acl, folder } = await loadAclContext(ctx, em, share.folderId, tenantId, organizationId)
-    if (!canShareFolder(folder, acl)) {
+    if (!canManageShare(folder, acl, share)) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
     await em.remove(share).flush()

@@ -1,4 +1,14 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { hasAnyReportFeature } from './feature-access'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
+import type { ReportsAccess } from './access'
+import { isSnapshotDatasetId } from './snapshots'
+
+/**
+ * Request scope for datasets that live in the database rather than in code
+ * (snapshot datasets, spec 8). Without it only registered datasets resolve.
+ */
+export type DatasetScope = { em: EntityManager; access: ReportsAccess }
 
 export type DatasetSource = {
   list(): Dataset[]
@@ -30,14 +40,23 @@ async function resolveSource(): Promise<DatasetSource> {
   }
 }
 
+/** Every registered dataset, unfiltered (system paths: cache invalidation, validation). */
+export async function listAllDatasets(): Promise<Dataset[]> {
+  const src = await resolveSource()
+  return src.list()
+}
+
 /**
  * Load every dataset visible to a user with `userFeatures`.
  * Filters by `dataset.requiredFeatures` (any-of). Datasets with no
  * required features are visible to everyone.
  */
-export async function listVisibleDatasets(userFeatures: ReadonlySet<string>): Promise<Dataset[]> {
+export async function listVisibleDatasets(userFeatures: ReadonlySet<string>, scope?: DatasetScope): Promise<Dataset[]> {
   const src = await resolveSource()
-  return src.list().filter((d) => isDatasetVisible(d, userFeatures))
+  const registered = src.list().filter((d) => isDatasetVisible(d, userFeatures))
+  if (!scope) return registered
+  const { listSnapshotDatasets } = await import('./snapshot-datasets')
+  return [...registered, ...(await listSnapshotDatasets(userFeatures, scope))]
 }
 
 /**
@@ -47,7 +66,13 @@ export async function listVisibleDatasets(userFeatures: ReadonlySet<string>): Pr
 export async function loadDataset(
   id: string,
   userFeatures: ReadonlySet<string>,
+  scope?: DatasetScope,
 ): Promise<Dataset | undefined> {
+  if (isSnapshotDatasetId(id)) {
+    if (!scope) return undefined
+    const { resolveSnapshotDataset } = await import('./snapshot-datasets')
+    return resolveSnapshotDataset(id, userFeatures, scope)
+  }
   const src = await resolveSource()
   const ds = src.get(id)
   if (!ds) return undefined
@@ -57,14 +82,5 @@ export async function loadDataset(
 export function isDatasetVisible(dataset: Dataset, userFeatures: ReadonlySet<string>): boolean {
   const required = dataset.requiredFeatures
   if (!required?.length) return true
-  return required.some((feat) => userFeatures.has(feat) || hasWildcard(feat, userFeatures))
-}
-
-function hasWildcard(required: string, userFeatures: ReadonlySet<string>): boolean {
-  if (userFeatures.has(required)) return true
-  const parts = required.split('.')
-  for (let i = parts.length - 1; i > 0; i--) {
-    if (userFeatures.has(parts.slice(0, i).join('.') + '.*')) return true
-  }
-  return userFeatures.has('*')
+  return hasAnyReportFeature(userFeatures, required)
 }

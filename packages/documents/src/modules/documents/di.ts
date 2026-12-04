@@ -14,6 +14,7 @@ import {
   DocumentVersion,
   DocumentWatcher,
 } from './data/entities'
+import { pdfRendererService } from './lib/pdfRenderer'
 
 export function register(container: AppContainer) {
   container.register({
@@ -28,6 +29,7 @@ export function register(container: AppContainer) {
     DocumentTemplate: asValue(DocumentTemplate),
     DocumentVersion: asValue(DocumentVersion),
     DocumentWatcher: asValue(DocumentWatcher),
+    pdfRenderer: asValue(pdfRendererService),
   })
 }
 

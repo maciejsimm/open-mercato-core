@@ -1,4 +1,11 @@
 import { executeFlatList, executeReport, shouldDispatchAsync } from '../lib/execute'
+import { memoryAggregateCalls, memoryDeps } from './support/memory-aggregate'
+
+jest.mock('../lib/sql/aggregate', () => {
+  const actual = jest.requireActual('../lib/sql/aggregate')
+  const memory = jest.requireActual('./support/memory-aggregate')
+  return { ...actual, runAggregate: memory.memoryRunAggregate }
+})
 import { FieldAclDeniedError } from '../lib/field-redact'
 import { defineDataset, type Dataset, type ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine, QueryOptions, QueryResult } from '@open-mercato/shared/lib/query/types'
@@ -59,7 +66,12 @@ describe('executeFlatList', () => {
     expect(calls[0].entity).toBe('customers:person')
     expect(calls[0].opts?.tenantId).toBe('t1')
     expect(calls[0].opts?.organizationId).toBe('o1')
-    expect(calls[0].opts?.sort).toEqual([{ field: 'created_at', dir: SortDir.Desc }])
+    expect(calls[0].opts?.sort).toEqual([
+      { field: 'created_at', dir: SortDir.Desc },
+      { field: 'id', dir: SortDir.Asc },
+    ])
+    expect(calls[0].opts?.fields).toEqual(['id', 'status', 'created_at'])
+    expect(out.meta.nextCursor).toBeUndefined()
   })
 
   test('refuses when the running user cannot see a referenced field', async () => {
@@ -125,25 +137,71 @@ describe('executeFlatList', () => {
     ])
   })
 
-  test('marks the result truncated when row count hits the cap', async () => {
+  test('pages with a keyset cursor (id tiebreaker) instead of OFFSET', async () => {
     const def: ReportDefinition = {
       type: 'flat_list',
-      fields: ['id'],
+      fields: ['status'],
       filters: [],
       sort: [],
     }
-    const items = Array.from({ length: 3 }, (_, i) => ({ id: `p_${i}` }))
-    const { engine } = mockEngine(items, 1_000_000)
+    const items = Array.from({ length: 3 }, (_, i) => ({ id: `p_${i}`, status: 'active', created_at: `2026-01-0${3 - i}` }))
+    const { engine, calls } = mockEngine(items, 1_000_000)
+    const first = await executeFlatList(engine, {
+      dataset,
+      definition: def,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      pageSize: 3,
+    })
+    expect(first.meta.truncated).toBe(false)
+    expect(first.meta.pageSize).toBe(3)
+    expect(first.rows).toEqual([{ status: 'active' }, { status: 'active' }, { status: 'active' }])
+    expect(first.meta.nextCursor).toEqual(expect.any(String))
+    const second = await executeFlatList(engine, {
+      dataset,
+      definition: def,
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      pageSize: 3,
+      cursor: first.meta.nextCursor,
+    })
+    expect(calls[1].opts?.page).toEqual({ page: 1, pageSize: 3 })
+    expect(calls[1].opts?.filters).toEqual([
+      { field: 'created_at', op: 'lt', value: '2026-01-01', orGroup: 'keyset_0' },
+      { field: 'created_at', op: 'eq', value: '2026-01-01', orGroup: 'keyset_1' },
+      { field: 'id', op: 'gt', value: 'p_2', orGroup: 'keyset_1' },
+    ])
+    expect(second.total).toBe(1_000_003)
+  })
+
+  test('falls back to offset paging when the last row has a null sort value', async () => {
+    const def: ReportDefinition = { type: 'flat_list', fields: ['status'], filters: [], sort: [] }
+    const items = Array.from({ length: 2 }, (_, i) => ({ id: `p_${i}`, status: 'active', created_at: null }))
+    const { engine, calls } = mockEngine(items, 50)
+    const input = { dataset, definition: def, userFeatures: new Set(['customers.view']), tenantId: 't1', organizationId: 'o1', pageSize: 2 }
+    const first = await executeFlatList(engine, input)
+    await executeFlatList(engine, { ...input, cursor: first.meta.nextCursor })
+    expect(calls[1].opts?.page).toEqual({ page: 2, pageSize: 2 })
+    expect(calls[1].opts?.filters).toEqual([])
+  })
+
+  test('flags a capped total as a floor (Count all)', async () => {
+    const def: ReportDefinition = { type: 'flat_list', fields: ['id'], filters: [], sort: [] }
+    const engine = {
+      async query() {
+        return { items: [{ id: 'a' }], total: 10_000, meta: { listCountCapWarning: { entity: 'x', cap: 10_000 } } }
+      },
+    } as unknown as QueryEngine
     const out = await executeFlatList(engine, {
       dataset,
       definition: def,
       userFeatures: new Set(['customers.view']),
       tenantId: 't1',
       organizationId: 'o1',
-      inMemoryCap: 3,
     })
-    expect(out.meta.truncated).toBe(true)
-    expect(out.meta.cap).toBe(3)
+    expect(out.meta.totalIsFloor).toBe(true)
   })
 
   test('passes tenantId + organizationId straight through to the engine', async () => {
@@ -230,6 +288,7 @@ describe('executeReport — grouped', () => {
       userFeatures: new Set(['*']),
       tenantId: 't1',
       organizationId: 'o1',
+      aggregateDeps: memoryDeps(SALES_ROWS),
     })
     expect(out.mode).toBe('sync')
     expect(out.rows).toEqual([
@@ -256,6 +315,7 @@ describe('executeReport — grouped', () => {
       userFeatures: new Set(['*']),
       tenantId: 't1',
       organizationId: 'o1',
+      aggregateDeps: memoryDeps(SALES_ROWS),
     })
     expect(out.rows).toHaveLength(2)
     expect(out.rows[0]).toMatchObject({ region: 'US', segment: 'enterprise', total: 500 })
@@ -278,6 +338,7 @@ describe('executeReport — pivot', () => {
       userFeatures: new Set(['*']),
       tenantId: 't1',
       organizationId: 'o1',
+      aggregateDeps: memoryDeps(SALES_ROWS),
     })
     expect(out.rows).toEqual([
       { region: 'EU', enterprise: 300, smb: 30 },
@@ -305,6 +366,7 @@ describe('executeReport — summary', () => {
       userFeatures: new Set(['*']),
       tenantId: 't1',
       organizationId: 'o1',
+      aggregateDeps: memoryDeps(SALES_ROWS),
     })
     expect(out.rows).toHaveLength(1)
     expect(out.rows[0]).toEqual({
@@ -331,15 +393,18 @@ describe('executeReport — chart', () => {
       userFeatures: new Set(['*']),
       tenantId: 't1',
       organizationId: 'o1',
+      aggregateDeps: memoryDeps(SALES_ROWS),
     })
     expect(out.rows).toEqual([
       { region: 'EU', total: 330 },
       { region: 'US', total: 620 },
     ])
     expect(out.meta.fields).toEqual(['region', 'total'])
-    // Sanity: the query projection includes the X field and the measure field.
-    const projection = (calls[0].opts?.fields ?? []) as string[]
-    expect(projection).toEqual(expect.arrayContaining(['region', 'amount']))
+    // Aggregates run in SQL: the query engine is never paged.
+    expect(calls).toHaveLength(0)
+    const request = memoryAggregateCalls[memoryAggregateCalls.length - 1]
+    expect(request.dimensions).toEqual([{ field: 'region', alias: 'region' }])
+    expect(request.measures).toEqual([{ fn: 'sum', field: 'amount', alias: 'total' }])
   })
 })
 
@@ -361,5 +426,120 @@ describe('executeReport — flat_list passthrough', () => {
     })
     expect(out.meta.fields).toEqual(['id', 'region'])
     expect(out.rows).toEqual([{ id: 'a', region: 'EU' }])
+  })
+})
+
+describe('SQL aggregation — executor contract', () => {
+  const grouped: ReportDefinition = {
+    type: 'grouped',
+    fields: ['status', 'id'],
+    groupBy: ['status'],
+    measures: [{ field: 'id', aggregation: 'count' }],
+    filters: [{ kind: 'literal', field: 'status', op: 'ne', value: 'archived' }],
+    sort: [],
+    limit: 1,
+  }
+
+  test('aggregated runs never page the query engine and report group truncation', async () => {
+    const { engine, calls } = mockEngine([], 0)
+    const rows = [{ status: 'active', id: 'a' }, { status: 'lead', id: 'b' }]
+    const out = await executeReport(engine, {
+      dataset,
+      definition: grouped,
+      userFeatures: new Set(['customers.view']),
+      userId: 'u1',
+      tenantId: 't1',
+      organizationId: 'o1',
+      aggregateDeps: memoryDeps(rows),
+      timezone: 'Europe/Warsaw',
+    })
+    expect(calls).toHaveLength(0)
+    expect(out.rows).toHaveLength(1)
+    expect(out.meta.truncated).toBe(true)
+    expect(out.meta.groupCount).toBe(1)
+    const request = memoryAggregateCalls[memoryAggregateCalls.length - 1]
+    expect(request.tenantId).toBe('t1')
+    expect(request.organizationId).toBe('o1')
+    expect(request.userId).toBe('u1')
+    expect(request.userFeatures).toEqual(['customers.view'])
+    expect(request.timezone).toBe('Europe/Warsaw')
+    expect(request.filters).toEqual([{ kind: 'literal', field: 'status', op: 'ne', value: 'archived' }])
+    expect(request.limit).toBe(1)
+  })
+
+  test('aggregated definitions without aggregateDeps fail loudly (no in-memory fallback)', async () => {
+    const { engine } = mockEngine([], 0)
+    await expect(
+      executeReport(engine, {
+        dataset,
+        definition: grouped,
+        userFeatures: new Set(['customers.view']),
+        tenantId: 't1',
+        organizationId: 'o1',
+      }),
+    ).rejects.toThrow('aggregateDeps')
+  })
+
+  test('granularity, rollup, having and otherBucket reach the aggregate request', async () => {
+    const { engine } = mockEngine([], 0)
+    await executeReport(engine, {
+      dataset,
+      definition: {
+        type: 'grouped',
+        fields: ['created_at'],
+        groupBy: ['created_at'],
+        granularity: { created_at: 'month' },
+        measures: [{ field: 'id', aggregation: 'count' }],
+        filters: [],
+        sort: [{ field: 'count_id', dir: 'desc' }],
+        limit: 5,
+        rollup: true,
+        having: [{ kind: 'literal', field: 'count_id', op: 'gt', value: 2 }],
+        otherBucket: true,
+      },
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      aggregateDeps: memoryDeps([]),
+    })
+    const request = memoryAggregateCalls[memoryAggregateCalls.length - 1]
+    expect(request.dimensions).toEqual([{ field: 'created_at', alias: 'created_at', granularity: 'month' }])
+    expect(request.rollup).toBe(true)
+    expect(request.having).toEqual([{ kind: 'literal', field: 'count_id', op: 'gt', value: 2 }])
+    expect(request.sort).toEqual([{ alias: 'count_id', dir: 'desc' }])
+    expect(request.otherBucket).toBe(true)
+  })
+
+  test('date-bucket group keys are described as dates with their granularity', async () => {
+    const { engine } = mockEngine([], 0)
+    const out = await executeReport(engine, {
+      dataset,
+      definition: {
+        type: 'chart',
+        chart: { type: 'line', xField: 'created_at', yFields: ['count'] },
+        granularity: { created_at: 'week' },
+        measures: [{ field: '', aggregation: 'count' }],
+        filters: [],
+      },
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      aggregateDeps: memoryDeps([{ created_at: '2026-01-05' }]),
+    })
+    const column = out.meta.columns?.find((c) => c.key === 'created_at')
+    expect(column).toMatchObject({ kind: 'date', granularity: 'week' })
+  })
+
+  test('the Other row is appended after the top-N groups', async () => {
+    const { engine } = mockEngine([], 0)
+    const out = await executeReport(engine, {
+      dataset,
+      definition: { ...grouped, filters: [], limit: 1, otherBucket: true, sort: [{ field: 'count_id', dir: 'desc' }] },
+      userFeatures: new Set(['customers.view']),
+      tenantId: 't1',
+      organizationId: 'o1',
+      aggregateDeps: memoryDeps([{ status: 'a', id: '1' }, { status: 'a', id: '2' }, { status: 'b', id: '3' }, { status: 'c', id: '4' }]),
+    })
+    expect(out.rows).toEqual([{ status: 'a', count_id: 2 }, { status: null, count_id: 2, _other: true }])
   })
 })

@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveReportsRequestAccess } from '../../../lib/access'
 import { loadDataset } from '../../../lib/datasets-registry'
 import { redactDatasetFields } from '../../../lib/field-redact'
+import { describeDatasetAggregation } from '../../../lib/sql/aggregate'
+import { FORMULA_FUNCTIONS } from '../../../lib/formula'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['reports.author'] },
@@ -18,17 +18,14 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     )
   }
 
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
-    return NextResponse.json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }, { status: 401 })
-  }
+  const resolved = await resolveReportsRequestAccess(req)
+  if (!resolved.ok) return resolved.response
+  const { auth, access, container, em } = resolved
+  const organizationId = access.organizationId
 
-  const container = await createRequestContainer()
-  const rbac = container.resolve('rbacService') as RbacService
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId, organizationId: auth.orgId ?? null })
-  const userFeatures = new Set<string>(acl.isSuperAdmin ? ['*'] : acl.features)
+  const userFeatures = access.userFeatures
 
-  const dataset = await loadDataset(id, userFeatures)
+  const dataset = await loadDataset(id, userFeatures, { em, access })
   if (!dataset) {
     return NextResponse.json(
       { error: { code: 'REPORT_DATASET_NOT_FOUND', message: `Dataset '${id}' not found or not visible` } },
@@ -37,6 +34,28 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const redacted = redactDatasetFields(dataset, userFeatures)
+  const aggregation = await describeDatasetAggregation({ container }, dataset, access.tenantId)
+
+  // Joined (many-to-one) datasets feed "<joinId>.<field>" columns; relations
+  // (one-to-many) feed cross filters. Both list only datasets and fields the
+  // caller may see.
+  const joins = []
+  for (const join of redacted.joins ?? []) {
+    const target = join.cardinality === 'many-to-one' ? await loadDataset(join.dataset, userFeatures) : null
+    const visible = target ? redactDatasetFields(target, userFeatures).visibleFields : []
+    joins.push({ ...join, labelKey: target?.labelKey ?? null, available: Boolean(target), fields: visible.filter((field) => field.kind !== 'json') })
+  }
+  const relations = []
+  for (const relation of redacted.relations ?? []) {
+    const target = await loadDataset(relation.dataset, userFeatures)
+    if (!target) continue
+    relations.push({
+      id: relation.id,
+      dataset: relation.dataset,
+      labelKey: relation.labelKey ?? target.labelKey,
+      fields: redactDatasetFields(target, userFeatures).visibleFields.filter((field) => field.kind !== 'json' && field.kind !== 'custom_field'),
+    })
+  }
 
   return NextResponse.json({
     id: redacted.id,
@@ -44,8 +63,13 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     labelKey: redacted.labelKey,
     descriptionKey: redacted.descriptionKey ?? null,
     entityType: redacted.entityType,
-    fields: redacted.visibleFields,
-    joins: redacted.joins ?? [],
+    fields: redacted.visibleFields.map((field) => ({ ...field, ...(aggregation.fields[field.key] ?? {}) })),
+    aggregatable: aggregation.aggregatable,
+    large: redacted.large === true,
+    indexedFields: redacted.indexedFields ?? [],
+    joins,
+    relations,
+    formulaFunctions: [...FORMULA_FUNCTIONS],
     defaultSort: redacted.defaultSort ?? [],
     defaultPageSize: redacted.defaultPageSize ?? null,
     parameters: redacted.parameters ?? [],
@@ -57,7 +81,7 @@ export const openApi = {
   GET: {
     summary: 'Get a reports dataset',
     description:
-      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature.',
+      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation. `joins[]` carry the visible fields of each many-to-one joined dataset (`<joinId>.<field>` columns), `relations[]` the one-to-many relations usable in cross filters with the related dataset\'s visible fields, and `formulaFunctions` the functions formulas may call.',
     tags: ['Reports'],
     responses: {
       200: { description: 'Dataset detail (fields ACL-filtered)' },

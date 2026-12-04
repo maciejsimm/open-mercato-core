@@ -15,6 +15,12 @@ export type TranslateContext = {
   pageSize?: number
   /** Optional starting page. Default 1. */
   page?: number
+  /**
+   * Running user identity forwarded to the QueryEngine as UMES `extensions`
+   * so row-level RBAC (sync `*.querying` subscribers + query enrichers)
+   * applies to report reads.
+   */
+  rbac?: { userId?: string; userFeatures?: readonly string[] }
 }
 
 const SUPPORTED_OPS: Record<string, Filter['op']> = {
@@ -66,9 +72,9 @@ function translateFilter(filter: FilterExpr): Filter[] {
       `Unresolved parameter '${filter.parameter}' for field '${filter.field}' — bindFiltersToParameters must run before translation`,
     )
   }
-  if (filter.kind === 'date_range') {
+  if (filter.kind === 'date_range' || filter.kind === 'relative_date') {
     throw new UnsupportedFilterError(
-      `Unresolved date_range filter on '${filter.field}' — bindFiltersToParameters must run before translation`,
+      `Unresolved ${filter.kind} filter on '${filter.field}' — bindFiltersToParameters must run before translation`,
     )
   }
   const op = SUPPORTED_OPS[filter.op]
@@ -97,6 +103,46 @@ function translateFilter(filter: FilterExpr): Filter[] {
     default:
       return [{ field: filter.field, op, value: filter.value }]
   }
+}
+
+/**
+ * Translate bound DSL filters into engine `Filter[]` (AND semantics; OR
+ * groups are rejected). Shared by the flat-list translator and the SQL
+ * aggregation builder.
+ */
+export function translateFilterExprs(filters: FilterExpr[] | undefined): Filter[] {
+  const out: Filter[] = []
+  for (const f of flattenFilters(filters)) out.push(...translateFilter(f))
+  return out
+}
+
+/** Engine-format condition tree (custom filter logic). */
+export type FilterCondition =
+  | { kind: 'filter'; filter: Filter }
+  | { kind: 'and' | 'or'; children: FilterCondition[] }
+
+/**
+ * Split bound filters into AND-able leaves (engine `Filter[]`, which pass
+ * through `*.querying` subscribers like any list read) and OR trees (custom
+ * filter logic), which the SQL builder compiles as condition trees.
+ */
+export function splitFilterExprs(filters: FilterExpr[] | undefined): { flat: FilterExpr[]; trees: FilterExpr[] } {
+  const flat: FilterExpr[] = []
+  const trees: FilterExpr[] = []
+  for (const filter of flattenFilters(filters)) {
+    if (filter.kind === 'group') trees.push(filter)
+    else flat.push(filter)
+  }
+  return { flat, trees }
+}
+
+export function translateFilterTree(filter: FilterExpr): FilterCondition {
+  if (filter.kind === 'group') {
+    return { kind: filter.op, children: filter.children.map(translateFilterTree) }
+  }
+  const leaves = translateFilter(filter)
+  if (leaves.length === 1) return { kind: 'filter', filter: leaves[0] }
+  return { kind: 'and', children: leaves.map((leaf) => ({ kind: 'filter' as const, filter: leaf })) }
 }
 
 function translateSort(sort: DslSort[] | undefined): Sort[] | undefined {
@@ -135,10 +181,7 @@ export function translateFlatList(
       throw new Error(`translateFlatList: field '${field}' is not declared in dataset '${dataset.id}'`)
     }
   }
-  const filtersIn = ctx.filters ?? definition.filters
-  const flatFilters = flattenFilters(filtersIn)
-  const filters: Filter[] = []
-  for (const f of flatFilters) filters.push(...translateFilter(f))
+  const filters = translateFilterExprs(ctx.filters ?? definition.filters)
 
   const sort = translateSort(definition.sort) ?? translateSort(dataset.defaultSort)
   const pageSize = Math.min(
@@ -154,6 +197,14 @@ export function translateFlatList(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     includeCustomFields: hasCustomFieldFields(definition.fields),
+    ...(ctx.rbac && (ctx.rbac.userId || ctx.rbac.userFeatures)
+      ? {
+          extensions: {
+            ...(ctx.rbac.userId ? { userId: ctx.rbac.userId } : {}),
+            ...(ctx.rbac.userFeatures ? { userFeatures: [...ctx.rbac.userFeatures] } : {}),
+          },
+        }
+      : {}),
   }
 }
 

@@ -1,12 +1,18 @@
+import { conditionalFormatMap } from './conditional-format'
 import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import type { ConditionalFormat, ReportColumnDescriptor } from '@open-mercato/shared/modules/reports/dsl'
 import {
+  defaultExportFilename,
+  formatCsvCell,
+  normalizeExportFormat,
   serializeExport,
   type CrudExportColumn,
   type CrudExportFormat,
-  type SerializedExport,
 } from '@open-mercato/shared/lib/crud/exporters'
+import { buildXlsx, XLSX_CONTENT_TYPE, type XlsxCellKind, type XlsxColumn } from './xlsx'
 import { executeReport, type ExecutionResult } from './execute'
+import type { AggregateDeps } from './sql/aggregate'
 import { measureAlias } from './aggregator'
 
 export type ReportExportInput = {
@@ -22,11 +28,17 @@ export type ReportExportInput = {
   parameterDefs?: ParameterDef[]
   /** Pin the clock when resolving relative date-range tokens. */
   now?: Date
-  /** Optional override for the in-memory row cap. */
+  /** Optional override for the flat-list multi-page read cap. */
   inMemoryCap?: number
+  /** Request `em` + DI container; required for aggregated definitions. */
+  aggregateDeps?: AggregateDeps
+  /** Aggregate statement timeout (ms). */
+  timeoutMs?: number
+  /** Running user id (row-level RBAC pass-through). */
+  userId?: string
 }
 
-export type ReportExportArtifact = SerializedExport & {
+export type ReportExportArtifact = ReportSerializedExport & {
   total: number
   cap: number
   truncated: boolean
@@ -72,36 +84,235 @@ export function pickExportColumns(
   return [{ field: 'id', header: 'ID' }]
 }
 
-function humanizeHeader(key: string): string {
+export function humanizeHeader(key: string): string {
   const cleaned = key.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (!cleaned) return key
   return cleaned.replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
+export type ReportExportFormat = CrudExportFormat | 'xlsx'
+
+export const REPORT_EXPORT_FORMATS: readonly ReportExportFormat[] = ['csv', 'xlsx', 'json', 'xml', 'markdown']
+
+export function isReportExportFormat(value: unknown): value is ReportExportFormat {
+  return typeof value === 'string' && (REPORT_EXPORT_FORMATS as readonly string[]).includes(value)
+}
+
+export function normalizeReportExportFormat(raw: unknown): ReportExportFormat | null {
+  if (typeof raw === 'string' && ['xlsx', 'excel', 'xls'].includes(raw.trim().toLowerCase())) return 'xlsx'
+  return normalizeExportFormat(raw)
+}
+
+export function reportExportFilename(base: string | undefined | null, format: ReportExportFormat | ReportFileFormat, extension?: string): string {
+  if (format !== 'xlsx' && format !== 'pdf' && !extension) return defaultExportFilename(base, format)
+  const safeBase = (base && base.trim().length > 0 ? base.trim() : 'export').replace(/[^a-z0-9_\-]/gi, '_')
+  return `${safeBase}.${extension ?? format}`
+}
+
+/** Formats of the file-producing export pipeline (`POST /api/reports/reports/:id/export`, schedules). */
+export type ReportFileFormat = 'csv' | 'xlsx' | 'json' | 'pdf'
+
+export const REPORT_FILE_FORMATS: readonly ReportFileFormat[] = ['csv', 'xlsx', 'json', 'pdf']
+
+export function isReportFileFormat(value: unknown): value is ReportFileFormat {
+  return typeof value === 'string' && (REPORT_FILE_FORMATS as readonly string[]).includes(value)
+}
+
+export function normalizeReportFileFormat(raw: unknown): ReportFileFormat | null {
+  if (typeof raw !== 'string') return null
+  const value = raw.trim().toLowerCase()
+  if (value === 'pdf') return 'pdf'
+  const normalized = normalizeReportExportFormat(value)
+  return normalized && isReportFileFormat(normalized) ? normalized : null
+}
+
+export const PDF_CONTENT_TYPE = 'application/pdf'
+export const NDJSON_CONTENT_TYPE = 'application/x-ndjson'
+
+function xlsxKind(kind: ReportColumnDescriptor['kind'] | undefined): XlsxCellKind {
+  switch (kind) {
+    case 'integer':
+    case 'float':
+    case 'pivot_cell':
+      return 'number'
+    case 'money':
+      return 'money'
+    case 'date':
+      return 'date'
+    case 'datetime':
+      return 'datetime'
+    case 'boolean':
+      return 'boolean'
+    default:
+      return 'string'
+  }
+}
+
 /**
- * Run a report and serialize it to one of the formats supported by the shared
- * CRUD exporter (csv / json / xml / markdown). XLSX support lands in Step 3.6b
- * once `exceljs` is added as a dependency.
+ * Exports stay machine-readable: raw typed values (ISO dates, plain
+ * decimals) plus, for money columns, a currency column next to the amount
+ * so spreadsheets and downstream tools never lose the unit.
+ */
+export type ExportTranslate = (key: string, fallback: string) => string
+
+/**
+ * Output columns + row mapper for an export: the base columns, a currency
+ * column after every money column, and headers from column labels in the
+ * requester's locale (`labelKey` through `translate`) with a humanized key
+ * as fallback. Planned once and applied page by page by streaming writers.
+ */
+export type ExportColumnPlan = {
+  columns: CrudExportColumn[]
+  mapRow: (row: Record<string, unknown>) => Record<string, unknown>
+}
+
+export function planExportColumns(
+  baseColumns: CrudExportColumn[],
+  descriptors: readonly ReportColumnDescriptor[] | undefined,
+  translate?: ExportTranslate,
+): ExportColumnPlan {
+  const byKey = new Map((descriptors ?? []).map((descriptor) => [descriptor.key, descriptor]))
+  const headerFor = (column: CrudExportColumn): string => {
+    const descriptor = byKey.get(column.field)
+    const labelKey = descriptor?.labelKey
+    if (translate && labelKey) return translate(labelKey, column.header)
+    return descriptor?.label ?? column.header
+  }
+  const present = new Set(baseColumns.map((c) => c.field))
+  const extra: Array<{ after: string; field: string; value: (row: Record<string, unknown>) => unknown }> = []
+  for (const descriptor of descriptors ?? []) {
+    if (descriptor.kind !== 'money') continue
+    if (descriptor.currencyField) {
+      if (present.has(descriptor.currencyField)) continue
+      const source = descriptor.currencyField
+      extra.push({ after: descriptor.key, field: `${descriptor.key}__currency`, value: (row) => row[source] ?? null })
+    } else if (descriptor.currency) {
+      const code = descriptor.currency
+      extra.push({ after: descriptor.key, field: `${descriptor.key}__currency`, value: () => code })
+    }
+  }
+  const currencySuffix = translate ? translate('reports.export.currencyColumn', 'Currency') : 'Currency'
+  const columns: CrudExportColumn[] = []
+  for (const column of baseColumns) {
+    const header = headerFor(column)
+    columns.push({ field: column.field, header })
+    for (const e of extra) if (e.after === column.field) columns.push({ field: e.field, header: `${header} ${currencySuffix}` })
+  }
+  if (!extra.length) return { columns, mapRow: (row) => row }
+  return {
+    columns,
+    mapRow: (row) => {
+      const copy: Record<string, unknown> = { ...row }
+      for (const e of extra) copy[e.field] = e.value(row)
+      return copy
+    },
+  }
+}
+
+function withCurrencyColumns(
+  columns: CrudExportColumn[],
+  rows: Record<string, unknown>[],
+  descriptors: readonly ReportColumnDescriptor[] | undefined,
+  translate?: ExportTranslate,
+): { columns: CrudExportColumn[]; rows: Record<string, unknown>[] } {
+  const plan = planExportColumns(columns, descriptors, translate)
+  return { columns: plan.columns, rows: rows.map(plan.mapRow) }
+}
+
+/** XLSX column descriptors for planned export columns (typed cells, money precision). */
+export function xlsxColumnsFor(
+  columns: readonly CrudExportColumn[],
+  descriptors: readonly ReportColumnDescriptor[] | undefined,
+  conditionalFormats?: readonly ConditionalFormat[],
+): XlsxColumn[] {
+  const byKey = new Map((descriptors ?? []).map((c) => [c.key, c]))
+  const formats = conditionalFormatMap(conditionalFormats)
+  return columns.map((column) => {
+    const descriptor = byKey.get(column.field)
+    const conditionalFormat = formats.get(column.field)
+    return {
+      key: column.field,
+      header: column.header,
+      kind: xlsxKind(descriptor?.kind),
+      precision: descriptor?.format?.precision,
+      ...(conditionalFormat ? { conditionalFormat } : {}),
+    }
+  })
+}
+
+export type ReportSerializedExport = {
+  body: string | Buffer
+  contentType: string
+  fileExtension: string
+}
+
+/** Serialize an already-computed result (no re-execution). */
+export function serializeReportResult(
+  definition: ReportDefinition,
+  result: ExecutionResult,
+  format: ReportExportFormat,
+  options: { sheetName?: string; translate?: ExportTranslate } = {},
+): ReportSerializedExport {
+  const baseColumns = pickExportColumns(definition, result)
+  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate)
+  if (format === 'xlsx') {
+    const body = buildXlsx({
+      sheetName: options.sheetName,
+      columns: xlsxColumnsFor(columns, result.meta.columns, definition.conditionalFormats),
+      rows,
+    })
+    return { body, contentType: XLSX_CONTENT_TYPE, fileExtension: 'xlsx' }
+  }
+  if (format === 'csv') return serializeReportCsv(columns, rows)
+  return serializeExport({ columns, rows }, format)
+}
+
+const NUMERIC_STRING = /^[-+]?(\d+([.,]\d+)?|[.,]\d+)([eE][-+]?\d+)?$/
+const CSV_BOM = '\uFEFF'
+
+/**
+ * One CSV cell. Numeric strings such as `-12.50` (decimals arrive as
+ * strings) stay unprefixed so spreadsheets read them as numbers; every
+ * other string keeps the platform formula-injection guard.
+ */
+export function formatReportCsvCell(value: unknown): string {
+  if (typeof value === 'string' && NUMERIC_STRING.test(value.trim())) {
+    return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+  }
+  return formatCsvCell(value)
+}
+
+/** Reports CSV: UTF-8 BOM (Excel opens non-ASCII correctly) + numeric-aware cells. */
+export function serializeReportCsv(columns: CrudExportColumn[], rows: Record<string, unknown>[]): ReportSerializedExport {
+  const lines = [columns.map((column) => formatCsvCell(column.header)).join(',')]
+  for (const row of rows) lines.push(columns.map((column) => formatReportCsvCell(row[column.field])).join(','))
+  return { body: CSV_BOM + lines.join('\n'), contentType: 'text/csv; charset=utf-8', fileExtension: 'csv' }
+}
+
+/**
+ * Run a report and serialize it to csv / xlsx / json / xml / markdown.
  */
 export async function runReportExport(
   queryEngine: QueryEngine,
   input: ReportExportInput,
-  format: CrudExportFormat,
+  format: ReportExportFormat,
 ): Promise<ReportExportArtifact> {
   const result = await executeReport(queryEngine, {
     dataset: input.dataset,
     definition: input.definition,
     userFeatures: input.userFeatures,
+    userId: input.userId,
     tenantId: input.tenantId,
     organizationId: input.organizationId,
     params: input.params,
     parameterDefs: input.parameterDefs,
     now: input.now,
     inMemoryCap: input.inMemoryCap,
+    readAllPages: true,
+    aggregateDeps: input.aggregateDeps,
+    timeoutMs: input.timeoutMs,
   })
-
-  const columns = pickExportColumns(input.definition, result)
-  const serialized = serializeExport({ columns, rows: result.rows }, format)
+  const serialized = serializeReportResult(input.definition, result, format)
   return {
     ...serialized,
     total: result.total,

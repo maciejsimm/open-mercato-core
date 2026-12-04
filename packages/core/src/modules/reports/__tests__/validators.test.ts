@@ -1,5 +1,9 @@
 import {
   dashboardCreateSchema,
+  dashboardFiltersSchema,
+  dashboardRunAsSchema,
+  dashboardTileRunSchema,
+  datasetValuesQuerySchema,
   dashboardLayoutSchema,
   dashboardUpdateSchema,
   folderCreateSchema,
@@ -62,6 +66,31 @@ describe('reportDefinitionSchema (flat_list)', () => {
   })
 
   test('accepts nested filter groups', () => {
+    const parsed = reportDefinitionSchema.safeParse({
+      type: 'flat_list',
+      fields: ['id'],
+      filters: [
+        {
+          kind: 'group',
+          op: 'and',
+          children: [
+            { kind: 'literal', field: 'status', op: 'eq', value: 'paid' },
+            {
+              kind: 'group',
+              op: 'and',
+              children: [
+                { kind: 'parameter', field: 'priority', op: 'eq', parameter: 'pri' },
+                { kind: 'date_range', field: 'created_at', token: 'last_30_days' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    expect(parsed.success).toBe(true)
+  })
+
+  test('accepts OR filter groups (custom filter logic, spec 7)', () => {
     const parsed = reportDefinitionSchema.safeParse({
       type: 'flat_list',
       fields: ['id'],
@@ -465,5 +494,66 @@ describe('reportRunSchema', () => {
   })
   test('rejects bogus mode', () => {
     expect(reportRunSchema.safeParse({ mode: 'streaming' }).success).toBe(false)
+  })
+})
+
+describe('dashboards v2 validators', () => {
+  const ID = '11111111-1111-4111-8111-111111111111'
+  const FOLDER = '22222222-2222-4222-8222-222222222222'
+  const tile = (extra: Record<string, unknown>) => ({ id: 't1', x: 0, y: 0, w: 4, h: 2, ...extra })
+
+  test('tiles default to the report kind and keep v1 layouts valid', () => {
+    const parsed = dashboardLayoutSchema.parse({ tiles: [tile({ reportId: ID })] })
+    expect(parsed.tiles[0].kind).toBe('report')
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({})] }).success).toBe(false)
+  })
+
+  test('each tile kind requires its config', () => {
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'metric', reportId: ID })] }).success).toBe(false)
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'metric', reportId: ID, metric: { measure: 'revenue' } })] }).success).toBe(true)
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'gauge', reportId: ID, gauge: { measure: 'x', min: 10, max: 5 } })] }).success).toBe(false)
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'text', text: { markdown: '# Hi' } })] }).success).toBe(true)
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'text' })] }).success).toBe(false)
+    const list = { datasetId: 'sales.orders', columns: ['a', 'b', 'c', 'd', 'e'], limit: 20 }
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'record_list', recordList: list })] }).success).toBe(true)
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'record_list', recordList: { ...list, columns: [...list.columns, 'f'] } })] }).success).toBe(false)
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ kind: 'record_list', recordList: { ...list, limit: 21 } })] }).success).toBe(false)
+  })
+
+  test('layouts accept edited breakpoint layouts', () => {
+    expect(dashboardLayoutSchema.safeParse({ tiles: [tile({ reportId: ID })], breakpoints: { sm: [{ id: 't1', x: 0, y: 0, w: 1, h: 2 }] } }).success).toBe(true)
+  })
+
+  test('dashboard filters cap at five and reject unknown mappings and duplicate ids', () => {
+    const filter = (id: string) => ({ id, label: id, mode: 'single', source: { type: 'static', options: [{ value: 'a' }] } })
+    expect(dashboardFiltersSchema.safeParse({ filters: ['a', 'b', 'c', 'd', 'e'].map(filter) }).success).toBe(true)
+    expect(dashboardFiltersSchema.safeParse({ filters: ['a', 'b', 'c', 'd', 'e', 'f'].map(filter) }).success).toBe(false)
+    expect(dashboardFiltersSchema.safeParse({ filters: [filter('a'), filter('a')] }).success).toBe(false)
+    expect(dashboardFiltersSchema.safeParse({ filters: [filter('a')], mappings: { t1: { b: 'status' } } }).success).toBe(false)
+    expect(dashboardFiltersSchema.safeParse({ filters: [filter('a')], mappings: { t1: { a: 'status' } } }).success).toBe(true)
+  })
+
+  test('refresh interval is 5, 15, 60 or off', () => {
+    const base = { folderId: FOLDER, name: 'D', layout: { tiles: [] } }
+    expect(dashboardCreateSchema.safeParse({ ...base, refreshIntervalMinutes: 15 }).success).toBe(true)
+    expect(dashboardCreateSchema.safeParse({ ...base, refreshIntervalMinutes: null }).success).toBe(true)
+    expect(dashboardCreateSchema.safeParse({ ...base, refreshIntervalMinutes: 1 }).success).toBe(false)
+  })
+
+  test('tile run, run-as and values bodies', () => {
+    expect(dashboardTileRunSchema.safeParse({ filters: { region: ['EU'] }, viewAsUserId: ID, tier: 'run', refresh: true }).success).toBe(true)
+    expect(dashboardTileRunSchema.safeParse({ viewAsUserId: 'not-a-uuid' }).success).toBe(false)
+    expect(dashboardRunAsSchema.safeParse({ id: ID, mode: 'specified_user' }).success).toBe(false)
+    expect(dashboardRunAsSchema.safeParse({ id: ID, mode: 'specified_user', runAsUserId: ID, allowViewAs: true }).success).toBe(true)
+    expect(dashboardRunAsSchema.safeParse({ id: ID, mode: 'viewer' }).success).toBe(true)
+    expect(datasetValuesQuerySchema.parse({ field: 'status' }).limit).toBe(50)
+    expect(datasetValuesQuerySchema.safeParse({ field: 'status', limit: '201' }).success).toBe(false)
+  })
+
+  test('report runs accept at most ten drill filters', () => {
+    const drill = (count: number) => Array.from({ length: count }, (_, index) => ({ field: `f${index}`, op: 'eq', value: index }))
+    expect(reportRunSchema.safeParse({ drill: drill(10) }).success).toBe(true)
+    expect(reportRunSchema.safeParse({ drill: drill(11) }).success).toBe(false)
+    expect(reportRunSchema.safeParse({ drill: [{ field: 'x', op: 'contains', value: 'a' }] }).success).toBe(false)
   })
 })

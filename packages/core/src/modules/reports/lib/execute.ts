@@ -1,25 +1,56 @@
-import type {
-  Dataset,
-  FilterExpr,
-  ParameterDef,
-  ReportDefinition,
-  Sort as DslSort,
+import {
+  effectiveChartGroupBy,
+  measureAlias,
+  type Dataset,
+  type DateGranularity,
+  type MeasureExpr,
+  type FilterExpr,
+  type ParameterDef,
+  type ReportColumnDescriptor,
+  type ReportDefinition,
+  type Sort as DslSort,
 } from '@open-mercato/shared/modules/reports/dsl'
-import { SortDir, type Filter, type QueryEngine, type QueryOptions, type Sort } from '@open-mercato/shared/lib/query/types'
+import { SortDir, type Filter, type QueryEngine, type QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { buildColumnDescriptors, definitionMeasures, describeField } from './columns'
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { bindFiltersToParameters, resolveParameters } from './parameters'
-import { validateDefinitionAgainstAcl } from './field-redact'
 import { translateFlatList } from './query-translator'
+import { resolveFkLabels } from './fk-labels'
+import { readFieldValue, type Row } from './aggregator'
+import { loadDataset } from './datasets-registry'
+import { collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
+import { PIVOT_OTHER_COLUMN, pivotGroupRows, readPivotMaxCols } from './pivot'
+import { buildKeysetFilters, cursorAfterRow, decodeCursor, encodeCursor, keysetSort, KEYSET_TIEBREAKER } from './keyset'
 import {
-  aggregateGroupBy,
-  aggregatePivot,
-  aggregateSummary,
-  measureAlias,
-  pivotToWideRows,
-  readFieldValue,
-  type MeasureExpr,
-  type Row,
-} from './aggregator'
+  applyRollupVisibility,
+  applySummaryFormulas,
+  computedFieldsOf,
+  describeRef,
+  describeSummaryFormula,
+  effectiveRollup,
+  findFormula,
+  flatListNeedsSql,
+  isComputedRef,
+  refFieldKind,
+  summaryFormulasOf,
+} from './authoring'
+import { logicalFilters } from './filter-logic'
+import { isSnapshotDatasetId } from './snapshots'
+import { listSnapshotRows, readSnapshotDatasetRows, runSnapshotAggregate } from './snapshot-query'
+import { UnsupportedFilterError } from './query-translator'
+import { readTierConfig, type CostEstimate } from './tiers'
+import { DatasetNotAggregatableError, ReportTimeoutError } from './sql/errors'
+import {
+  readMaxGroups,
+  runAggregate,
+  runDetail,
+  type ResolvedCrossFilter,
+  type AggregateDeps,
+  type AggregateFunction,
+  type AggregateMeasure,
+  type AggregateRequest,
+  type AggregateResponse,
+} from './sql/aggregate'
 
 function createReportsProfiler(definition: ReportDefinition, dataset: Dataset): Profiler {
   const target = `${definition.type}:${dataset.id}`
@@ -44,10 +75,44 @@ export type ExecutionInput = {
   params?: Record<string, unknown>
   /** Parameter declarations from the report (preferred) or dataset.parameters fallback. */
   parameterDefs?: ParameterDef[]
-  /** Optional sync row cap. Defaults to OM_REPORTS_INMEMORY_CAP env (25 000). */
+  /**
+   * Flat-list multi-page read cap (exports / schedules / async). Defaults to
+   * `OM_REPORTS_INMEMORY_CAP` (25 000). Aggregated reports ignore it: they
+   * aggregate in SQL and are bounded by `OM_REPORTS_MAX_GROUPS` instead.
+   */
   inMemoryCap?: number
   /** Pin the clock when resolving relative date-range tokens. */
   now?: Date
+  /**
+   * Running user id. Forwarded with `userFeatures` to the QueryEngine so the
+   * row-level RBAC layer (sync `*.querying` subscribers, query enrichers)
+   * applies to report reads exactly like it does to CRUD list reads.
+   */
+  userId?: string
+  /** Flat-list page (1-based). Aggregated reports always read every page up to the cap. */
+  page?: number
+  /**
+   * Flat-list only: read every page up to the cap instead of one page.
+   * Used by exports, schedules and async runs, which must deliver the full
+   * result set, not the first screen.
+   */
+  readAllPages?: boolean
+  /** Resolve `meta.fkLabels` after execution (default true). */
+  resolveFkLabels?: boolean
+  /** Required for aggregated types: request `em` + DI container for the SQL aggregation builder. */
+  aggregateDeps?: AggregateDeps
+  /** IANA timezone for date buckets (default `UTC`). */
+  timezone?: string
+  /** Statement timeout for the aggregate (default `OM_REPORTS_AGGREGATE_TIMEOUT_MS`, 30 s). */
+  timeoutMs?: number
+  /** Aborting cancels the running statement (`pg_cancel_backend`). */
+  signal?: AbortSignal
+  /** Aggregate over the first N filtered rows only (preview sample mode). */
+  sampleRows?: number
+  /** Flat-list keyset cursor (`meta.nextCursor` of the previous page). Wins over `page`. */
+  cursor?: string
+  /** Flat-list page size (≤ 100). */
+  pageSize?: number
 }
 
 export type ExecutionResult = {
@@ -60,6 +125,26 @@ export type ExecutionResult = {
     cap: number
     /** Field list the caller can use to drive a header row (aggregated reports only). */
     fields?: string[]
+    /** One descriptor per output column (kind, currency, format) — drives display formatting. */
+    columns?: ReportColumnDescriptor[]
+    /** Money measure columns aggregated over rows with more than one currency. */
+    mixedCurrencyColumns?: string[]
+    /** Raw rows read before aggregation (legacy in-memory path; no longer set). */
+    scannedRows?: number
+    /** Groups returned by the SQL aggregate (aggregated reports only). */
+    groupCount?: number
+    /** The aggregate ran over a row sample (`sampleRows`). */
+    sample?: boolean
+    /** Builder warnings, e.g. grouping a non-indexed field on a `large` dataset. */
+    warnings?: ReportWarning[]
+    /** Display labels for fk values in `rows` (`id → label`), resolved with the running user's ACL. */
+    fkLabels?: Record<string, string>
+    /** Flat lists: cursor of the next keyset page (absent on the last page). */
+    nextCursor?: string
+    /** Flat lists: `total` is a floor (`OM_LIST_COUNT_CAP`); offer "Count all". */
+    totalIsFloor?: boolean
+    /** Flat lists: page size used. */
+    pageSize?: number
   }
 }
 
@@ -70,11 +155,66 @@ export type AsyncDispatch = {
   cap: number
 }
 
-function readEnvCap(): number {
+/** Row cap for async runs (`OM_REPORTS_ASYNC_CAP`, default 100 000). */
+export function readAsyncCap(): number {
+  const raw = process.env.OM_REPORTS_ASYNC_CAP
+  const n = raw ? Number(raw) : NaN
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 100_000
+}
+
+/** Flat-list multi-page read cap (`OM_REPORTS_INMEMORY_CAP`, default 25 000). Not used for aggregates. */
+export function readEnvCap(): number {
   const raw = process.env.OM_REPORTS_INMEMORY_CAP
   if (!raw) return 25_000
   const n = Number(raw)
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 25_000
+}
+
+/**
+ * Definition filters as the executor runs them: custom filter logic applied,
+ * parameters / date ranges / relative dates bound in the report timezone.
+ */
+export function bindDefinitionFilters(input: Pick<ExecutionInput, 'definition' | 'dataset' | 'params' | 'parameterDefs' | 'timezone'>, now: Date): FilterExpr[] {
+  const resolved = resolveParameters(input.params, input.parameterDefs, now)
+  return bindFiltersToParameters(logicalFilters(input.definition), resolved, now, {
+    timezone: input.timezone,
+    fieldKind: (field) => refFieldKind(input.dataset, input.definition, field),
+  })
+}
+
+function collectFilterFields(filters: readonly FilterExpr[], into: string[]): void {
+  for (const filter of filters) {
+    if (filter.kind === 'group') collectFilterFields(filter.children, into)
+    else into.push(filter.field)
+  }
+}
+
+/**
+ * Resolve cross filters: the relation must be declared, the related dataset
+ * visible to the running user (`requiredFeatures`), and every condition field
+ * visible under the related dataset's field ACL. Used at save and run time.
+ */
+export async function resolveCrossFilters(
+  input: Pick<ExecutionInput, 'definition' | 'dataset' | 'userFeatures' | 'timezone'>,
+  now: Date = new Date(),
+): Promise<ResolvedCrossFilter[]> {
+  const out: ResolvedCrossFilter[] = []
+  for (const cross of input.definition.crossFilters ?? []) {
+    const relation = input.dataset.relations?.find((entry) => entry.id === cross.relation)
+    if (!relation) throw new UnsupportedFilterError(`Unknown relation '${cross.relation}'`)
+    const related = await loadDataset(relation.dataset, input.userFeatures)
+    if (!related) throw new FieldAclDeniedError([relation.id])
+    const fields: string[] = []
+    collectFilterFields(cross.filters ?? [], fields)
+    const denied = fields.filter((field) => !isFieldVisible(field, related.fieldAcl, input.userFeatures).allowed).map((field) => `${relation.id}.${field}`)
+    if (denied.length) throw new FieldAclDeniedError(denied)
+    const filters = bindFiltersToParameters(cross.filters ?? [], new Map(), now, {
+      timezone: input.timezone,
+      fieldKind: (field) => refFieldKind(related, {}, field),
+    })
+    out.push({ relation, dataset: related, with: cross.with, filters })
+  }
+  return out
 }
 
 /**
@@ -95,6 +235,9 @@ export async function executeFlatList(
   if (input.definition.type !== 'flat_list') {
     throw new Error(`executeFlatList only supports flat_list (got '${input.definition.type}')`)
   }
+  const flatDefinition = input.definition
+  if (isSnapshotDatasetId(input.dataset.id)) return executeSnapshotFlatList(input, flatDefinition)
+  if (flatListNeedsSql(flatDefinition, input.dataset)) return executeFlatListSql(queryEngine, input, flatDefinition)
   const profiler = createReportsProfiler(input.definition, input.dataset)
   try {
     // Step 1: field-ACL — re-resolved against the running user.
@@ -104,44 +247,157 @@ export async function executeFlatList(
 
     // Step 2: parameter resolution + filter binding.
     const now = input.now ?? new Date()
-    const boundFilters = await profiler.measure('parameters', () => {
-      const resolved = resolveParameters(input.params, input.parameterDefs, now)
-      return bindFiltersToParameters(input.definition.filters, resolved, now)
-    })
+    const boundFilters = await profiler.measure('parameters', () => bindDefinitionFilters(input, now))
 
-    // Step 3: query translation.
+    // Step 3: query translation. `definition.limit` bounds both the page
+    // size and the number of rows a paged run can reach.
     const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
-    const opts = await profiler.measure('translate', () =>
+    const limit = typeof flatDefinition.limit === 'number' && flatDefinition.limit > 0 ? flatDefinition.limit : undefined
+    const requestedPageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)))
+    const baseOpts = await profiler.measure('translate', () =>
       translateFlatList(input.definition, input.dataset, {
         tenantId: input.tenantId,
         organizationId: input.organizationId,
         filters: boundFilters,
-        pageSize: Math.min(cap, 100),
-        page: 1,
+        pageSize: Math.min(cap, requestedPageSize, limit ?? 100),
+        page: Math.max(1, input.page ?? 1),
+        rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
       }),
     )
+    // `id` is always the final sort key: stable paging and a keyset tiebreaker.
+    const order = keysetSort(baseOpts.sort)
+    const selected = new Set(baseOpts.fields ?? [])
+    const extraFields = [KEYSET_TIEBREAKER, ...order.map((entry) => entry.field)].filter((field) => !selected.has(field))
+    const opts: QueryOptions = {
+      ...baseOpts,
+      fields: [...(baseOpts.fields ?? []), ...extraFields],
+      sort: order.map((entry) => ({ field: entry.field, dir: entry.dir === 'desc' ? SortDir.Desc : SortDir.Asc })),
+    }
+    const stripExtras = (row: Record<string, unknown>) => {
+      if (!extraFields.length) return row
+      const out = { ...row }
+      for (const field of extraFields) delete out[field]
+      return out
+    }
 
     // Step 4: run + measure.
     const started = Date.now()
-    const result = await profiler.measure('query.execute', () =>
-      queryEngine.query(input.dataset.entityType, opts),
-    )
+    let rows: Record<string, unknown>[]
+    let total: number
+    let readAllTruncated = false
+    let totalIsFloor = false
+    let nextCursor: string | undefined
+    const pageSize = opts.page?.pageSize ?? 100
+    if (input.readAllPages) {
+      const read = await profiler.measure('query.execute', () =>
+        readPagesUntilCap(
+          queryEngine,
+          input.dataset.entityType,
+          opts,
+          limit !== undefined ? Math.min(cap, limit) : cap,
+        ),
+      )
+      rows = read.rows.map(stripExtras)
+      total = read.total ?? rows.length
+      readAllTruncated = read.hitCap && rows.length < (limit ?? Number.POSITIVE_INFINITY)
+    } else {
+      const cursor = decodeCursor(input.cursor)
+      const keysetFilters = cursor ? buildKeysetFilters(order, cursor) : null
+      const offset = cursor ? cursor.o : (Math.max(1, input.page ?? 1) - 1) * pageSize
+      if (limit !== undefined && offset >= limit) {
+        rows = []
+        total = limit
+      } else {
+        const pageOpts: QueryOptions = keysetFilters
+          ? { ...opts, filters: [...((opts.filters as Filter[] | undefined) ?? []), ...keysetFilters], page: { page: 1, pageSize } }
+          : { ...opts, page: { page: Math.floor(offset / pageSize) + 1, pageSize } }
+        const result = await profiler.measure('query.execute', () => queryEngine.query(input.dataset.entityType, pageOpts))
+        let raw = result.items as Record<string, unknown>[]
+        if (limit !== undefined && offset + raw.length > limit) raw = raw.slice(0, Math.max(0, limit - offset))
+        totalIsFloor = Boolean(result.meta?.listCountCapWarning)
+        const reported = typeof result.total === 'number' ? result.total : raw.length
+        // Under keyset the engine counts the rows after the cursor only.
+        const absolute = keysetFilters ? offset + reported : reported
+        total = limit !== undefined ? Math.min(absolute, limit) : absolute
+        if (limit !== undefined && absolute >= limit) totalIsFloor = false
+        const reached = offset + raw.length
+        const more = raw.length === pageSize && reached < (limit ?? Number.POSITIVE_INFINITY) && (totalIsFloor || reached < total)
+        if (more && raw.length) nextCursor = cursorAfterRow(order, raw[raw.length - 1], reached) ?? undefined
+        rows = raw.map(stripExtras)
+      }
+    }
     const duration_ms = Date.now() - started
-
-    const rows = result.items as Record<string, unknown>[]
-    const total = typeof result.total === 'number' ? result.total : rows.length
-    const truncated = rows.length >= cap
+    const truncated = input.readAllPages ? readAllTruncated : false
 
     profiler.end({ rows: rows.length, total, truncated, cap })
     return {
       mode: 'sync',
       rows,
       total,
-      meta: { duration_ms, truncated, cap },
+      meta: {
+        duration_ms,
+        truncated,
+        cap,
+        pageSize,
+        ...(nextCursor ? { nextCursor } : {}),
+        ...(totalIsFloor ? { totalIsFloor: true } : {}),
+        columns: input.definition.fields.map((key) => {
+          const descriptor = describeField(input.dataset, key)
+          const override = input.definition.columnFormats?.[key]
+          return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+        }),
+      },
     }
   } catch (err) {
     profiler.end({ error: err instanceof Error ? err.message : String(err) })
     throw err
+  }
+}
+
+/**
+ * Flat list over a snapshot dataset (spec 8): rows are read decrypted and
+ * filtered / sorted / paged in memory (bounded by `OM_REPORTS_SNAPSHOT_READ_CAP`).
+ */
+async function executeSnapshotFlatList(
+  input: ExecutionInput,
+  definition: Extract<ReportDefinition, { type: 'flat_list' }>,
+): Promise<ExecutionResult> {
+  validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
+  if (definition.crossFilters?.length || definition.buckets?.length || definition.formulas?.length) {
+    throw new DatasetNotAggregatableError('snapshot_unsupported', 'Buckets, row formulas and cross filters are not supported on snapshot datasets')
+  }
+  const now = input.now ?? new Date()
+  const started = Date.now()
+  const filters = bindDefinitionFilters(input, now)
+  const all = await readSnapshotDatasetRows(input.aggregateDeps?.em, input.dataset, { tenantId: input.tenantId, organizationId: input.organizationId })
+  const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
+  const pageSize = input.readAllPages ? cap : Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)))
+  const offset = input.readAllPages ? 0 : (Math.max(1, input.page ?? 1) - 1) * pageSize
+  const out = listSnapshotRows(all, {
+    dataset: input.dataset,
+    fields: definition.fields,
+    filters,
+    sort: definition.sort ?? [],
+    timezone: input.timezone ?? 'UTC',
+    pageSize,
+    offset,
+    limit: definition.limit,
+  }, now)
+  return {
+    mode: 'sync',
+    rows: out.rows,
+    total: out.total,
+    meta: {
+      duration_ms: Date.now() - started,
+      truncated: Boolean(input.readAllPages) && out.total > cap,
+      cap,
+      pageSize,
+      columns: definition.fields.map((key) => {
+        const descriptor = describeField(input.dataset, key)
+        const override = definition.columnFormats?.[key]
+        return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+      }),
+    },
   }
 }
 
@@ -163,99 +419,197 @@ export function shouldDispatchAsync(
   return null
 }
 
-// ============================================================================
-// Aggregated execution paths (grouped / pivot / chart / summary)
-// ============================================================================
+/**
+ * Row-count probe used before a sync run: a `pageSize: 1` query whose
+ * `total` tells us whether the report would scan more than the in-memory
+ * cap. Same filters, scope and RBAC context as the real run.
+ */
+export async function estimateReportRows(queryEngine: QueryEngine, input: ExecutionInput): Promise<number> {
+  validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
+  // Aggregates run in SQL and return at most OM_REPORTS_MAX_GROUPS rows, so
+  // the source row count no longer decides sync vs async (the EXPLAIN-based
+  // cost guard of spec 3 does).
+  if (input.definition.type !== 'flat_list') return 0
+  // SQL-paged flat lists (filter logic, joins, computed columns) are guarded by the EXPLAIN cost estimate.
+  if (flatListNeedsSql(input.definition, input.dataset)) return 0
+  const now = input.now ?? new Date()
+  const boundFilters = bindDefinitionFilters(input, now)
+  const opts = translateFlatList(input.definition, input.dataset, {
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    filters: boundFilters,
+    pageSize: 1,
+    page: 1,
+    rbac: { userId: input.userId, userFeatures: [...input.userFeatures] },
+  })
+  const probe = await queryEngine.query(input.dataset.entityType, { ...opts, page: { page: 1, pageSize: 1 } })
+  if (typeof probe.total === 'number') return probe.total
+  return probe.items.length
+}
 
 /**
- * Collect the **dataset** field paths referenced by the definition — the
- * projection list the QueryEngine should fetch before aggregation.
+ * Read every page (`pageSize ≤ 100`, the platform cap) until `cap` rows are
+ * collected or a short page proves the result set is exhausted.
  *
- * Measure aliases, sort keys that point at aggregated aliases, and chart
- * `yFields` (which are measure aliases) are deliberately excluded; only
- * raw dataset fields end up in the projection.
+ * `total` is trusted only when the engine reports it exactly: under
+ * `meta.listCountCapWarning` (`OM_LIST_COUNT_CAP`) it is a floor, so paging
+ * ignores it and `total` is returned as `null`. `hitCap` is true when more
+ * rows exist beyond `cap` (verified with a one-row probe when the total is
+ * unknown), so callers can flag the result as truncated.
  */
-function collectReferencedFields(definition: ReportDefinition): string[] {
-  const set = new Set<string>()
-  const add = (key: string | undefined | null) => {
-    if (typeof key === 'string' && key.length > 0) set.add(key)
-  }
-  const walkFilters = (filters: FilterExpr[] | undefined) => {
-    if (!filters?.length) return
-    for (const f of filters) {
-      if (f.kind === 'group') walkFilters(f.children)
-      else add(f.field)
+export async function readPagesUntilCap(
+  queryEngine: QueryEngine,
+  entityType: Dataset['entityType'],
+  baseOpts: QueryOptions,
+  cap: number,
+): Promise<{ rows: Row[]; total: number | null; hitCap: boolean }> {
+  const pageSize = Math.min(100, Math.max(1, cap))
+  const rows: Row[] = []
+  let total: number | null = null
+  let totalIsFloor = false
+  let exhausted = false
+  for (let page = 1; rows.length < cap; page += 1) {
+    const result = await queryEngine.query(entityType, { ...baseOpts, page: { page, pageSize } })
+    const items = result.items as Row[]
+    if (result.meta?.listCountCapWarning) totalIsFloor = true
+    if (typeof result.total === 'number') total = result.total
+    for (const item of items) {
+      if (rows.length >= cap) break
+      rows.push(item)
+    }
+    if (items.length < pageSize) {
+      exhausted = true
+      break
+    }
+    if (!totalIsFloor && total !== null && page * pageSize >= total) {
+      exhausted = true
+      break
     }
   }
-  switch (definition.type) {
-    case 'flat_list':
-      for (const f of definition.fields ?? []) add(f)
-      walkFilters(definition.filters)
-      for (const s of definition.sort ?? []) add(s.field)
-      break
-    case 'grouped':
-      for (const g of definition.groupBy ?? []) add(g)
-      for (const m of definition.measures ?? []) add(m.field)
-      walkFilters(definition.filters)
-      // sort can reference either a groupBy key (already added) or a
-      // measure alias (post-aggregation, not a dataset field) — skip sort.
-      break
-    case 'pivot':
-      for (const r of definition.rows ?? []) add(r)
-      for (const c of definition.cols ?? []) add(c)
-      if (definition.value) add(definition.value.field)
-      walkFilters(definition.filters)
-      break
-    case 'chart':
-      add(definition.chart?.xField)
-      // yFields are measure aliases, not dataset fields — exclude.
-      for (const g of definition.groupBy ?? []) add(g)
-      for (const m of definition.measures ?? []) add(m.field)
-      walkFilters(definition.filters)
-      break
-    case 'summary':
-      for (const m of definition.measures ?? []) add(m.field)
-      walkFilters(definition.filters)
-      break
+  const exactTotal = totalIsFloor ? null : total
+  let hitCap = false
+  if (!exhausted && rows.length >= cap) {
+    if (exactTotal !== null) {
+      hitCap = exactTotal > rows.length
+    } else {
+      const probe = await queryEngine.query(entityType, { ...baseOpts, page: { page: cap + 1, pageSize: 1 } })
+      hitCap = probe.items.length > 0
+    }
   }
-  return Array.from(set)
+  return { rows, total: exactTotal, hitCap }
 }
 
-function buildAggregationQueryOptions(
-  definition: Exclude<ReportDefinition, { type: 'flat_list' }>,
+// ============================================================================
+// Aggregated execution paths (grouped / pivot / chart / summary) — SQL
+// ============================================================================
+
+const DEFAULT_AGGREGATE_TIMEOUT_MS = 30_000
+
+/** Statement timeout for interactive aggregate runs (`OM_REPORTS_AGGREGATE_TIMEOUT_MS`, default 30 s). */
+export function readAggregateTimeoutMs(): number {
+  const raw = process.env.OM_REPORTS_AGGREGATE_TIMEOUT_MS
+  const n = raw ? Number(raw) : NaN
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_AGGREGATE_TIMEOUT_MS
+}
+
+/**
+ * Statement timeout for worker-run aggregates: the `async` tier budget
+ * (`OM_REPORTS_ASYNC_TIMEOUT_MS`, default 10 min). The legacy
+ * `OM_REPORTS_BACKGROUND_TIMEOUT_MS` still wins when set.
+ */
+export function readBackgroundAggregateTimeoutMs(): number {
+  const raw = process.env.OM_REPORTS_BACKGROUND_TIMEOUT_MS
+  const n = raw ? Number(raw) : NaN
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : readTierConfig().asyncTimeoutMs
+}
+
+type AggregatedDefinition = Exclude<ReportDefinition, { type: 'flat_list' }>
+
+/** Group keys of an aggregated definition (pivot: rows then cols). */
+export function definitionGroupKeys(definition: AggregatedDefinition): string[] {
+  switch (definition.type) {
+    case 'grouped':
+      return definition.groupBy
+    case 'chart':
+      return effectiveChartGroupBy(definition)
+    case 'pivot':
+      return [...definition.rows, ...definition.cols]
+    case 'summary':
+      return []
+  }
+}
+
+function definitionGranularity(definition: AggregatedDefinition): Record<string, DateGranularity> {
+  if (definition.type === 'summary') return {}
+  return definition.granularity ?? {}
+}
+
+/** Field refs (`<joinId>.<field>`) that address a declared many-to-one join. */
+function referencedJoinIds(definition: ReportDefinition, dataset: Dataset): string[] {
+  const joinIds = new Set((dataset.joins ?? []).map((join) => join.id))
+  const out = new Set<string>()
+  const datasetKeys = new Set(dataset.fields.map((field) => field.key))
+  for (const path of collectReferencedFieldPaths(definition)) {
+    if (datasetKeys.has(path)) continue
+    const dot = path.indexOf('.')
+    if (dot > 0 && joinIds.has(path.slice(0, dot))) out.add(path.slice(0, dot))
+  }
+  return Array.from(out)
+}
+
+/**
+ * Load the joined datasets a definition references, with the running user's
+ * visibility and the joined dataset's own field ACL.
+ */
+async function resolveJoinedDatasets(
+  definition: ReportDefinition,
   dataset: Dataset,
-  ctx: {
-    tenantId: string
-    organizationId: string
-    filters: FilterExpr[]
-    cap: number
-  },
-): QueryOptions {
-  const projection = collectReferencedFields(definition)
-  const datasetKeys = new Set(dataset.fields.map((f) => f.key))
-  for (const key of projection) {
-    if (!datasetKeys.has(key)) {
-      throw new Error(`executeReport: field '${key}' is not declared in dataset '${dataset.id}'`)
+  userFeatures: ReadonlySet<string>,
+): Promise<Record<string, Dataset>> {
+  const out: Record<string, Dataset> = {}
+  const denied: string[] = []
+  for (const joinId of referencedJoinIds(definition, dataset)) {
+    const join = dataset.joins?.find((entry) => entry.id === joinId)
+    if (!join) continue
+    const target = out[join.dataset] ?? (await loadDataset(join.dataset, userFeatures))
+    if (!target) {
+      denied.push(joinId)
+      continue
+    }
+    out[join.dataset] = target
+    for (const path of collectReferencedFieldPaths(definition)) {
+      if (!path.startsWith(`${joinId}.`)) continue
+      const field = path.slice(joinId.length + 1)
+      if (!isFieldVisible(field, target.fieldAcl, userFeatures).allowed) denied.push(path)
     }
   }
-  // Build a flat_list-shaped slice so we can reuse translateFlatList's filter
-  // translator, which is the same code path the flat_list execution uses.
-  const flatLikeDefinition: ReportDefinition = {
-    type: 'flat_list',
-    fields: projection.length > 0 ? projection : dataset.fields.map((f) => f.key),
-    filters: [],
-    sort: [],
-    limit: ctx.cap,
-  }
-  const opts = translateFlatList(flatLikeDefinition, dataset, {
-    tenantId: ctx.tenantId,
-    organizationId: ctx.organizationId,
-    filters: ctx.filters,
-    pageSize: Math.min(ctx.cap, 100),
-    page: 1,
-  })
-  return opts
+  if (denied.length) throw new FieldAclDeniedError(denied)
+  return out
 }
+
+/**
+ * Builder warnings for `large` datasets: grouping or range-filtering a field
+ * that is not in `indexedFields` likely scans the table.
+ */
+export function indexWarnings(definition: AggregatedDefinition, dataset: Dataset): ReportWarning[] {
+  if (!dataset.large) return []
+  const indexed = new Set(dataset.indexedFields ?? [])
+  const fields = new Set<string>()
+  for (const key of definitionGroupKeys(definition)) fields.add(key)
+  const walk = (filters: FilterExpr[] | undefined) => {
+    for (const filter of filters ?? []) {
+      if (filter.kind === 'group') walk(filter.children)
+      else if (filter.kind === 'date_range') fields.add(filter.field)
+      else if (filter.op === 'gt' || filter.op === 'gte' || filter.op === 'lt' || filter.op === 'lte' || filter.op === 'between') fields.add(filter.field)
+    }
+  }
+  walk(definition.filters)
+  return Array.from(fields)
+    .filter((field) => !indexed.has(field))
+    .map((field) => ({ code: 'non_indexed_field' as const, field }))
+}
+
+export type ReportWarning = { code: 'non_indexed_field'; field: string }
 
 /**
  * Build an enum-aware comparator map for the supplied dataset. Each entry
@@ -283,6 +637,23 @@ function buildEnumOrderMap(dataset: Dataset): Map<string, (v: unknown) => number
     })
   }
   return map
+}
+
+/**
+ * Default ascending sort over the leading enum keys (declared option order),
+ * used when a report does not specify its own sort. Non-enum keys keep the
+ * aggregator's first-seen order.
+ */
+function naturalEnumSort(
+  keys: readonly string[],
+  enumOrder: Map<string, (v: unknown) => number>,
+): DslSort[] | undefined {
+  const sort: DslSort[] = []
+  for (const key of keys) {
+    if (!enumOrder.has(key)) break
+    sort.push({ field: key, dir: 'asc' })
+  }
+  return sort.length ? sort : undefined
 }
 
 function sortRows(
@@ -323,9 +694,9 @@ function compareValues(a: unknown, b: unknown): number {
 
 /**
  * Generic dispatcher — pick the right execution path for the definition
- * type. flat_list still delegates to `executeFlatList`. Aggregated types
- * run a projection query through the QueryEngine and then aggregate the
- * rows in-memory via the Phase 3 aggregator.
+ * type. flat_list delegates to `executeFlatList`. Aggregated types run one
+ * SQL aggregate (`lib/sql/aggregate.ts`) in Postgres; there is no in-memory
+ * fallback (decision D3).
  *
  * Returned shape is always `{ mode: 'sync', rows, total, meta }`. For
  * pivot, `rows` is wide-format (one row per row-key combination with
@@ -336,129 +707,500 @@ export async function executeReport(
   queryEngine: QueryEngine,
   input: ExecutionInput,
 ): Promise<ExecutionResult> {
+  const out = await executeReportRows(queryEngine, input)
+  if (input.resolveFkLabels === false) return out
+  const fkLabels = await resolveFkLabels(queryEngine, {
+    dataset: input.dataset,
+    columns: out.meta.columns,
+    rows: out.rows,
+    userFeatures: input.userFeatures,
+    userId: input.userId,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+  })
+  return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
+}
+
+function toAggregateFunction(aggregation: MeasureExpr['aggregation']): AggregateFunction {
+  return aggregation
+}
+
+function buildAggregateMeasures(measures: readonly MeasureExpr[]): AggregateMeasure[] {
+  const seen = new Set<string>()
+  const out: AggregateMeasure[] = []
+  for (const measure of measures) {
+    const alias = measureAlias(measure)
+    if (seen.has(alias)) continue
+    seen.add(alias)
+    out.push({ fn: toAggregateFunction(measure.aggregation), field: measure.field, alias })
+  }
+  return out
+}
+
+/** Map the definition to an aggregate request (without scope / runtime knobs). */
+export function buildAggregateShape(definition: AggregatedDefinition): Pick<
+  AggregateRequest,
+  'dimensions' | 'measures' | 'rollup' | 'having' | 'sort' | 'limit' | 'otherBucket'
+> {
+  const granularity = definitionGranularity(definition)
+  const dimensions = definitionGroupKeys(definition).map((field) => ({
+    field,
+    alias: field,
+    ...(granularity[field] ? { granularity: granularity[field] } : {}),
+  }))
+  switch (definition.type) {
+    case 'grouped':
+      return {
+        dimensions,
+        measures: buildAggregateMeasures(definition.measures),
+        rollup: effectiveRollup(definition),
+        having: definition.having,
+        sort: (definition.sort ?? []).map((entry) => ({ alias: entry.field, dir: entry.dir })),
+        limit: definition.limit,
+        otherBucket: definition.otherBucket === true && typeof definition.limit === 'number',
+      }
+    case 'chart':
+      return {
+        dimensions,
+        measures: buildAggregateMeasures(definition.measures ?? []),
+        having: definition.having,
+        limit: definition.limit,
+        otherBucket: definition.otherBucket === true && typeof definition.limit === 'number',
+      }
+    case 'pivot':
+      return { dimensions, measures: definition.value ? buildAggregateMeasures([definition.value]) : [] }
+    case 'summary':
+      return { dimensions: [], measures: buildAggregateMeasures(definition.measures) }
+  }
+}
+
+function applyCurrencyInfo(
+  columns: ReportColumnDescriptor[],
+  currencies: AggregateResponse['currencies'],
+  groupKeys: readonly string[],
+  pivotValueAlias?: string,
+): string[] {
+  const mixed: string[] = []
+  for (const column of columns) {
+    if (column.kind !== 'money' || !column.aggregation || !column.currencyField) continue
+    if (groupKeys.includes(column.currencyField)) continue
+    const alias = pivotValueAlias ?? column.key
+    const info = currencies?.[alias]
+    if (!info) {
+      delete column.currencyField
+      continue
+    }
+    delete column.currencyField
+    if (info.mixed) {
+      mixed.push(column.key)
+      delete column.currency
+    } else if (info.codes.length === 1) {
+      column.currency = info.codes[0]
+    }
+  }
+  return mixed
+}
+
+async function executeReportRows(
+  queryEngine: QueryEngine,
+  input: ExecutionInput,
+): Promise<ExecutionResult> {
   if (input.definition.type === 'flat_list') {
     const out = await executeFlatList(queryEngine, input)
     return { ...out, meta: { ...out.meta, fields: input.definition.fields } }
   }
 
   const profiler = createReportsProfiler(input.definition, input.dataset)
-  const aggregatedDefinition = input.definition
+  const definition = input.definition
   try {
-    // Steps 1 + 2 shared with flat_list: field-ACL + parameter resolution.
     await profiler.measure('field-acl', () => {
-      validateDefinitionAgainstAcl(aggregatedDefinition, input.dataset, input.userFeatures)
+      validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
     })
+    const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
     const now = input.now ?? new Date()
-    const boundFilters = await profiler.measure('parameters', () => {
-      const resolved = resolveParameters(input.params, input.parameterDefs, now)
-      return bindFiltersToParameters(aggregatedDefinition.filters, resolved, now)
-    })
+    const boundFilters = await profiler.measure('parameters', () => bindDefinitionFilters(input, now))
+    const crossFilters = await resolveCrossFilters(input, now)
+    if (!input.aggregateDeps) {
+      throw new Error('[internal] executeReport: aggregated reports require aggregateDeps ({ em, container })')
+    }
 
-    const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
-    const queryOpts = await profiler.measure('translate', () =>
-      buildAggregationQueryOptions(aggregatedDefinition, input.dataset, {
+    const shape = buildAggregateShape(definition)
+    const started = Date.now()
+    const aggregateRun = isSnapshotDatasetId(input.dataset.id)
+      ? (req: AggregateRequest) => runSnapshotAggregate((input.aggregateDeps as AggregateDeps).em, req, readMaxGroups(), now)
+      : (req: AggregateRequest) => runAggregate(input.aggregateDeps as AggregateDeps, req)
+    const aggregate = await profiler.measure('sql.aggregate', () =>
+      aggregateRun({
+        dataset: input.dataset,
+        joinedDatasets,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
+        userId: input.userId,
+        userFeatures: [...input.userFeatures],
         filters: boundFilters,
-        cap,
+        computed: computedFieldsOf(definition),
+        crossFilters,
+        ...shape,
+        timezone: input.timezone ?? 'UTC',
+        timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+        signal: input.signal,
+        sampleRows: input.sampleRows,
       }),
     )
 
-    const started = Date.now()
-    const result = await profiler.measure('query.execute', () =>
-      queryEngine.query(input.dataset.entityType, queryOpts),
-    )
-    const rawRows = result.items as Row[]
-    const truncated = rawRows.length >= cap
-
-    let rows: Row[] = []
-    let outFields: string[] = []
-    let limit: number | undefined
-
     const enumOrder = buildEnumOrderMap(input.dataset)
-    if (input.definition.type === 'grouped') {
-      const def = input.definition
-      await profiler.measure('aggregate.grouped', () => {
-        rows = aggregateGroupBy({
-          rows: rawRows,
-          groupBy: def.groupBy,
-          measures: def.measures,
-        })
-        // Default to enum-order sort when the report doesn't specify one
-        // and the first groupBy key is an enum with declared options. This
-        // is what users typically expect (status: open → won → lost), not
-        // alphabetical (lost → open → won).
-        const effectiveSort = def.sort?.length
-          ? def.sort
-          : (def.groupBy[0] && enumOrder.has(def.groupBy[0])
-              ? [{ field: def.groupBy[0], dir: 'asc' as const }]
-              : undefined)
-        rows = sortRows(rows, effectiveSort, enumOrder)
-        limit = def.limit
-        outFields = [
-          ...def.groupBy,
-          ...def.measures.map((m) => measureAlias(m)),
-        ]
-      })
-    } else if (input.definition.type === 'summary') {
-      const def = input.definition
-      await profiler.measure('aggregate.summary', () => {
-        const summaryRow = aggregateSummary({
-          rows: rawRows,
-          measures: def.measures,
-        })
-        rows = [summaryRow]
-        outFields = def.measures.map((m) => measureAlias(m))
-      })
-    } else if (input.definition.type === 'pivot') {
-      const def = input.definition
-      await profiler.measure('aggregate.pivot', () => {
-        if (!def.value) {
-          // Validators should reject this, but be defensive at runtime.
-          rows = []
-          outFields = [...def.rows]
-          return
-        }
-        const valueMeasure: MeasureExpr = def.value
-        const pivot = aggregatePivot({
-          rows: rawRows,
-          rowKeys: def.rows,
-          colKeys: def.cols,
-          value: valueMeasure,
-        })
-        rows = pivotToWideRows(pivot)
-        const colHeaderLabels = pivot.colHeaders.map((h) =>
-          Object.values(h).map((v) => (v === null || v === undefined ? '∅' : String(v))).join('|'),
-        )
-        outFields = [...def.rows, ...colHeaderLabels]
-      })
+    let rows: Row[] = aggregate.rows
+    let outFields: string[] = []
+    let pivotValueAlias: string | undefined
+    let pivotHasOther = false
+
+    if (definition.type === 'grouped') {
+      if (!definition.sort?.length && !effectiveRollup(definition)) {
+        rows = sortRows(rows, naturalEnumSort(definition.groupBy, enumOrder), enumOrder)
+      }
+      rows = applyRollupVisibility(rows, definition)
+      if (aggregate.otherRow) rows = [...rows, aggregate.otherRow]
+      outFields = [...definition.groupBy, ...shape.measures.map((m) => m.alias)]
+    } else if (definition.type === 'chart') {
+      const keys = effectiveChartGroupBy(definition)
+      rows = sortRows(rows, naturalEnumSort(keys, enumOrder), enumOrder)
+      if (aggregate.otherRow) rows = [...rows, aggregate.otherRow]
+      outFields = [...keys, ...shape.measures.map((m) => m.alias)]
+    } else if (definition.type === 'summary') {
+      outFields = shape.measures.map((m) => m.alias)
     } else {
-      const def = input.definition
-      await profiler.measure('aggregate.chart', () => {
-        rows = aggregateGroupBy({
-          rows: rawRows,
-          groupBy: def.groupBy ?? [],
-          measures: def.measures ?? [],
+      const value = definition.value
+      pivotValueAlias = value ? measureAlias(value) : undefined
+      if (!value || !pivotValueAlias) {
+        rows = []
+        outFields = [...definition.rows]
+      } else {
+        const pivot = pivotGroupRows({
+          groups: rows,
+          rowKeys: definition.rows,
+          colKeys: definition.cols,
+          valueAlias: pivotValueAlias,
+          aggregation: value.aggregation,
+          maxCols: readPivotMaxCols(),
+          sortRowHeaders: (headers) => sortRows(headers, naturalEnumSort(definition.rows, enumOrder), enumOrder),
+          sortColHeaders: (headers) => sortRows(headers, naturalEnumSort(definition.cols, enumOrder), enumOrder),
         })
-        limit = def.limit
-        outFields = [
-          ...(def.groupBy ?? []),
-          ...(def.measures ?? []).map((m) => measureAlias(m)),
-        ]
-      })
+        rows = pivot.rows
+        pivotHasOther = pivot.hasOtherColumn
+        outFields = [...definition.rows, ...pivot.columns]
+      }
     }
 
-    if (typeof limit === 'number' && limit > 0 && rows.length > limit) {
-      rows = rows.slice(0, limit)
+    const summaryFormulas = summaryFormulasOf(definition)
+    if (summaryFormulas.length) {
+      rows = applySummaryFormulas(rows, summaryFormulas, now)
+      outFields = [...outFields, ...summaryFormulas.map((formula) => formula.alias)]
     }
 
+    const columns = refineColumns(buildColumnDescriptors(definition, input.dataset, outFields), definition, input.dataset, joinedDatasets)
+    const granularity = definitionGranularity(definition)
+    for (const column of columns) {
+      const unit = granularity[column.key]
+      if (unit && definitionGroupKeys(definition).includes(column.key)) {
+        column.kind = 'date'
+        column.granularity = unit
+      }
+      if (pivotHasOther && column.key === PIVOT_OTHER_COLUMN) column.labelKey = 'reports.pivot.otherColumn'
+    }
+    const mixedCurrencyColumns = applyCurrencyInfo(columns, aggregate.currencies, definitionGroupKeys(definition), pivotValueAlias)
+    const warnings = indexWarnings(definition, input.dataset)
     const duration_ms = Date.now() - started
-    profiler.end({ rows: rows.length, rawRows: rawRows.length, truncated, cap })
+    const cap = readMaxGroups()
+    profiler.end({ rows: rows.length, groups: aggregate.groupCount, truncated: aggregate.truncatedGroups })
     return {
       mode: 'sync',
       rows,
       total: rows.length,
-      meta: { duration_ms, truncated, cap, fields: outFields },
+      meta: {
+        duration_ms,
+        truncated: aggregate.truncatedGroups,
+        cap,
+        fields: outFields,
+        columns,
+        groupCount: aggregate.groupCount,
+        ...(aggregate.mode === 'sample' ? { sample: true } : {}),
+        ...(mixedCurrencyColumns.length > 0 ? { mixedCurrencyColumns } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
+    }
+  } catch (err) {
+    profiler.end({ error: err instanceof Error ? err.message : String(err) })
+    throw err
+  }
+}
+
+// ============================================================================
+// Cost estimate + exact count (execution tiers)
+// ============================================================================
+
+async function bindForSql(input: ExecutionInput): Promise<Pick<AggregateRequest, 'filters' | 'computed' | 'crossFilters'> & { joinedDatasets: Record<string, Dataset> }> {
+  validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
+  const joinedDatasets = await resolveJoinedDatasets(input.definition, input.dataset, input.userFeatures)
+  const now = input.now ?? new Date()
+  return {
+    filters: bindDefinitionFilters(input, now),
+    computed: computedFieldsOf(input.definition),
+    crossFilters: await resolveCrossFilters(input, now),
+    joinedDatasets,
+  }
+}
+
+function requireAggregateDeps(input: ExecutionInput): AggregateDeps {
+  if (!input.aggregateDeps) throw new Error('[internal] reports: SQL estimates require aggregateDeps ({ em, container })')
+  return input.aggregateDeps
+}
+
+const DEFAULT_EXPLAIN_TIMEOUT_MS = 2_000
+
+/**
+ * Planner estimate (`EXPLAIN`) of the statement a run would issue. Flat lists
+ * are estimated as a `count(*)` over the same filters and scope. Returns
+ * `null` when the statement cannot be explained (dataset not aggregatable in
+ * SQL, e.g. a row-dropping `*.queried` subscriber): the tier's
+ * `statement_timeout` is then the only guard.
+ */
+export async function estimateReportCost(input: ExecutionInput): Promise<CostEstimate | null> {
+  if (isSnapshotDatasetId(input.dataset.id)) return null
+  const deps = requireAggregateDeps(input)
+  const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
+  const shape =
+    input.definition.type === 'flat_list'
+      ? { dimensions: [], measures: [{ fn: 'count' as const, alias: 'count' }] }
+      : buildAggregateShape(input.definition)
+  try {
+    const out = await runAggregate(deps, {
+      dataset: input.dataset,
+      joinedDatasets,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      userId: input.userId,
+      userFeatures: [...input.userFeatures],
+      filters,
+      computed,
+      crossFilters,
+      ...shape,
+      timezone: input.timezone ?? 'UTC',
+      timeoutMs: Math.min(input.timeoutMs ?? DEFAULT_EXPLAIN_TIMEOUT_MS, DEFAULT_EXPLAIN_TIMEOUT_MS),
+      signal: input.signal,
+      explainOnly: true,
+    })
+    if (!out.estimate) return null
+    return { scanRows: out.estimate.scanRows, seqScans: out.estimate.seqScans }
+  } catch (err) {
+    if (err instanceof FieldAclDeniedError) throw err
+    if (err instanceof Error && 'code' in err && (err as { code?: string }).code === 'report_cancelled') throw err
+    return null
+  }
+}
+
+/**
+ * Exact row count of a flat list ("Count all"), one SQL `count(*)` with the
+ * same filters, scope and row-level RBAC as the list. Bounded by `timeoutMs`.
+ */
+export async function countFlatList(input: ExecutionInput): Promise<{ total: number; durationMs: number }> {
+  if (input.definition.type !== 'flat_list') throw new Error('[internal] countFlatList only supports flat_list')
+  if (isSnapshotDatasetId(input.dataset.id)) {
+    const started = Date.now()
+    const out = await executeSnapshotFlatList({ ...input, readAllPages: true, inMemoryCap: Number.MAX_SAFE_INTEGER }, input.definition)
+    return { total: out.total, durationMs: Date.now() - started }
+  }
+  const deps = requireAggregateDeps(input)
+  const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
+  const started = Date.now()
+  const out = await runAggregate(deps, {
+    dataset: input.dataset,
+    joinedDatasets,
+    computed,
+    crossFilters,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    userId: input.userId,
+    userFeatures: [...input.userFeatures],
+    filters,
+    dimensions: [],
+    measures: [{ fn: 'count', alias: 'count' }],
+    timezone: input.timezone ?? 'UTC',
+    timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+    signal: input.signal,
+  })
+  const raw = Number(out.rows[0]?.count ?? 0)
+  const limit = input.definition.limit
+  const total = typeof limit === 'number' && limit > 0 ? Math.min(raw, limit) : raw
+  return { total: Number.isFinite(total) ? total : 0, durationMs: Date.now() - started }
+}
+
+/**
+ * Soft time budget for statements that cannot carry `statement_timeout`
+ * (flat lists run through the QueryEngine). Rejects with
+ * `ReportTimeoutError` when `timeoutMs` elapses; the statement itself is not
+ * cancelled.
+ */
+export async function withSoftTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ReportTimeoutError(timeoutMs)), Math.max(1, timeoutMs))
+  })
+  try {
+    return await Promise.race([work, timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+// ============================================================================
+// Authoring parity: column descriptors and SQL-paged flat lists (spec 7)
+// ============================================================================
+
+/**
+ * Descriptors for computed group keys (buckets, formulas), joined fields and
+ * summary formula columns; measures over a money formula stay money.
+ */
+function refineColumns(
+  columns: ReportColumnDescriptor[],
+  definition: ReportDefinition,
+  dataset: Dataset,
+  joinedDatasets: Readonly<Record<string, Dataset>>,
+): ReportColumnDescriptor[] {
+  const summary = new Map(summaryFormulasOf(definition).map((formula) => [formula.alias, formula]))
+  const overrides = definition.columnFormats ?? {}
+  const withOverride = (descriptor: ReportColumnDescriptor): ReportColumnDescriptor => {
+    const override = overrides[descriptor.key]
+    return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+  }
+  return columns.map((column) => {
+    const formula = summary.get(column.key)
+    if (formula) return withOverride(describeSummaryFormula(formula))
+    if (column.aggregation) {
+      const source = column.sourceField ? findFormula(definition, column.sourceField) : undefined
+      if (source?.kind === 'money' && column.aggregation !== 'count' && column.aggregation !== 'count_distinct' && column.aggregation !== 'avg') {
+        return { ...column, kind: 'money' }
+      }
+      return column
+    }
+    if (isComputedRef(definition, column.key) || (!dataset.fields.some((field) => field.key === column.key) && column.key.includes('.'))) {
+      return withOverride(describeRef(dataset, column.key, definition, joinedDatasets))
+    }
+    return column
+  })
+}
+
+type FlatListDefinition = Extract<ReportDefinition, { type: 'flat_list' }>
+
+/**
+ * Flat lists with filter logic, cross filters, joined or computed columns page
+ * through SQL (`runDetail`): ids, computed and joined values come from one
+ * statement in report order; base fields are then read through the
+ * QueryEngine by id (decryption, custom fields) and merged in that order.
+ * Offset paging; the cursor carries the offset.
+ */
+async function executeFlatListSql(
+  queryEngine: QueryEngine,
+  input: ExecutionInput,
+  definition: FlatListDefinition,
+): Promise<ExecutionResult> {
+  const profiler = createReportsProfiler(definition, input.dataset)
+  if (!input.aggregateDeps) throw new Error('[internal] executeReport: SQL-paged flat lists require aggregateDeps ({ em, container })')
+  const deps = input.aggregateDeps
+  try {
+    validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
+    const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
+    const now = input.now ?? new Date()
+    const filters = bindDefinitionFilters(input, now)
+    const crossFilters = await resolveCrossFilters(input, now)
+    const baseKeys = new Set(input.dataset.fields.map((field) => field.key))
+    const sqlColumns = definition.fields.filter((field) => !baseKeys.has(field))
+    const baseFields = definition.fields.filter((field) => baseKeys.has(field))
+    const sort = (definition.sort?.length ? definition.sort : input.dataset.defaultSort ?? []).map((entry) => ({ field: entry.field, dir: entry.dir }))
+
+    const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
+    const limit = typeof definition.limit === 'number' && definition.limit > 0 ? definition.limit : undefined
+    const pageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)), limit ?? 100)
+    const startOffset = input.readAllPages ? 0 : decodeCursor(input.cursor)?.o ?? (Math.max(1, input.page ?? 1) - 1) * pageSize
+    const maxRows = input.readAllPages ? Math.min(cap, limit ?? cap) : limit ?? Number.POSITIVE_INFINITY
+
+    const hydrate = async (ids: string[]): Promise<Map<string, Record<string, unknown>>> => {
+      if (!baseFields.length || !ids.length) return new Map()
+      const result = await queryEngine.query(input.dataset.entityType, {
+        fields: Array.from(new Set([...baseFields, KEYSET_TIEBREAKER])),
+        filters: [{ field: KEYSET_TIEBREAKER, op: 'in', value: ids }],
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        page: { page: 1, pageSize: Math.min(100, ids.length) },
+        includeCustomFields: baseFields.some((field) => field.startsWith('cf:')) ? baseFields.filter((field) => field.startsWith('cf:')).map((field) => field.slice(3)) : false,
+        extensions: { ...(input.userId ? { userId: input.userId } : {}), userFeatures: [...input.userFeatures] },
+      })
+      const map = new Map<string, Record<string, unknown>>()
+      for (const item of result.items as Record<string, unknown>[]) map.set(String(item[KEYSET_TIEBREAKER]), item)
+      return map
+    }
+
+    const started = Date.now()
+    const rows: Record<string, unknown>[] = []
+    let offset = startOffset
+    let hasMore = false
+    let total: number | undefined
+    while (rows.length < maxRows && (input.readAllPages || rows.length === 0)) {
+      const take = Math.min(pageSize, Number.isFinite(maxRows) ? maxRows - rows.length : pageSize, limit !== undefined ? Math.max(0, limit - offset) : pageSize)
+      if (take <= 0) break
+      const page = await profiler.measure('sql.detail', () =>
+        runDetail(deps, {
+          dataset: input.dataset,
+          joinedDatasets,
+          computed: computedFieldsOf(definition),
+          crossFilters,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+          userFeatures: [...input.userFeatures],
+          filters,
+          columns: sqlColumns,
+          sort,
+          pageSize: take,
+          offset,
+          withTotal: total === undefined && !input.readAllPages,
+          timezone: input.timezone ?? 'UTC',
+          timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+          signal: input.signal,
+        }),
+      )
+      if (page.total !== undefined) total = page.total
+      const base = await profiler.measure('query.hydrate', () => hydrate(page.rows.map((row) => row.id)))
+      for (const entry of page.rows) {
+        const source = baseFields.length ? base.get(entry.id) : {}
+        if (!source) continue
+        const row: Record<string, unknown> = {}
+        for (const field of definition.fields) row[field] = field in entry.values ? entry.values[field] : source[field] ?? null
+        rows.push(row)
+      }
+      offset += page.rows.length
+      hasMore = page.hasMore && (limit === undefined || offset < limit)
+      if (!page.hasMore || !page.rows.length) break
+    }
+    const absoluteTotal = total ?? startOffset + rows.length + (hasMore ? 1 : 0)
+    const cappedTotal = limit !== undefined ? Math.min(absoluteTotal, limit) : absoluteTotal
+    const truncated = input.readAllPages ? hasMore && rows.length >= maxRows : false
+    profiler.end({ rows: rows.length, total: cappedTotal, truncated, cap })
+    return {
+      mode: 'sync',
+      rows,
+      total: input.readAllPages ? rows.length : cappedTotal,
+      meta: {
+        duration_ms: Date.now() - started,
+        truncated,
+        cap,
+        pageSize,
+        ...(hasMore && !input.readAllPages ? { nextCursor: encodeCursor({ v: [], id: 'offset', o: offset }) } : {}),
+        columns: definition.fields.map((key) => {
+          const descriptor = describeRef(input.dataset, key, definition, joinedDatasets)
+          const override = definition.columnFormats?.[key]
+          return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+        }),
+      },
     }
   } catch (err) {
     profiler.end({ error: err instanceof Error ? err.message : String(err) })

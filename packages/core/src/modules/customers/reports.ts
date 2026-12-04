@@ -18,6 +18,23 @@ export const datasets = [
     descriptionKey: 'customers.reports.datasets.entities.description',
     entityType: 'customers:customer_entity',
     requiredFeatures: ['customers.people.view', 'customers.companies.view'],
+    relations: [
+      {
+        id: 'company_deals',
+        dataset: 'customers.deals',
+        labelKey: 'customers.reports.relations.company_deals',
+        on: { local: 'id', remote: 'id' },
+        through: { table: 'customer_deal_companies', local: 'company_entity_id', remote: 'deal_id' },
+      },
+      {
+        id: 'person_deals',
+        dataset: 'customers.deals',
+        labelKey: 'customers.reports.relations.person_deals',
+        on: { local: 'id', remote: 'id' },
+        through: { table: 'customer_deal_people', local: 'person_entity_id', remote: 'deal_id' },
+      },
+      { id: 'activities', dataset: 'customers.activities', labelKey: 'customers.reports.relations.activities', on: { local: 'id', remote: 'entity_id' } },
+    ],
     fields: [
       { key: 'id', labelKey: 'customers.fields.id', kind: 'id' },
       { key: 'kind', labelKey: 'customers.fields.kind', kind: 'enum', options: ['person', 'company'] },
@@ -62,6 +79,7 @@ export const datasets = [
    */
   defineDataset({
     id: 'customers.deals',
+    recordHref: '/backend/customers/deals/{id}',
     moduleId: 'customers',
     labelKey: 'customers.reports.datasets.deals.label',
     descriptionKey: 'customers.reports.datasets.deals.description',
@@ -83,6 +101,7 @@ export const datasets = [
         key: 'value_amount',
         labelKey: 'customers.reports.fields.deal.value_amount',
         kind: 'money',
+        currencyField: 'value_currency',
         aggregations: ['sum', 'avg', 'min', 'max', 'count'],
       },
       { key: 'value_currency', labelKey: 'customers.reports.fields.deal.value_currency', kind: 'enum' },
@@ -121,6 +140,52 @@ export const datasets = [
       },
     ],
     defaultSort: [{ field: 'created_at', dir: 'desc' }],
+    defaultPageSize: 50,
+  }),
+
+  defineDataset({
+    id: 'customers.activities',
+    moduleId: 'customers',
+    labelKey: 'customers.reports.datasets.activities.label',
+    descriptionKey: 'customers.reports.datasets.activities.description',
+    entityType: 'customers:customer_activity',
+    joins: [
+      { id: 'entity', dataset: 'customers.entities', on: { local: 'entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+    ],
+    requiredFeatures: ['customers.activities.view'],
+    fields: [
+      { key: 'id', labelKey: 'customers.reports.fields.activity.id', kind: 'id' },
+      { key: 'entity_id', labelKey: 'customers.reports.fields.activity.entity_id', kind: 'fk', joinTo: 'entity' },
+      { key: 'deal_id', labelKey: 'customers.reports.fields.activity.deal_id', kind: 'fk', joinTo: 'deal' },
+      { key: 'activity_type', labelKey: 'customers.reports.fields.activity.activity_type', kind: 'enum' },
+      {
+        key: 'subject',
+        labelKey: 'customers.reports.fields.activity.subject',
+        kind: 'text',
+        aggregations: ['count', 'count_distinct'],
+      },
+      { key: 'author_user_id', labelKey: 'customers.reports.fields.activity.author_user_id', kind: 'fk' },
+      {
+        key: 'occurred_at',
+        labelKey: 'customers.reports.fields.activity.occurred_at',
+        kind: 'datetime',
+        aggregations: ['min', 'max', 'count'],
+      },
+      {
+        key: 'created_at',
+        labelKey: 'customers.reports.fields.activity.created_at',
+        kind: 'datetime',
+        aggregations: ['min', 'max', 'count'],
+      },
+      {
+        key: 'updated_at',
+        labelKey: 'customers.reports.fields.activity.updated_at',
+        kind: 'datetime',
+        aggregations: ['min', 'max', 'count'],
+      },
+    ],
+    defaultSort: [{ field: 'occurred_at', dir: 'desc' }],
     defaultPageSize: 50,
   }),
 ]

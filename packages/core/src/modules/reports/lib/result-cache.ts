@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { executeReport, type ExecutionInput, type ExecutionResult } from './execute'
+import { visibilityFingerprint } from './visibility'
 
 /**
  * Narrow contract for the cache service the result cache talks to.
@@ -94,26 +95,45 @@ export type CachedExecuteOptions = {
   cache: ReportsCacheService | null | undefined
   reportId: string
   dataset: Dataset
+  /** Joined datasets the definition reads (their field ACL is part of the visibility fingerprint). */
+  joinedDatasets?: readonly Dataset[]
   ttlMs?: number
   /** Override the executor — tests pass a stub. Defaults to `executeReport`. */
   executor?: ExecuteReportFn
 }
 
 export type CachedExecutionResult = ExecutionResult & {
-  meta: ExecutionResult['meta'] & { cached?: boolean }
+  meta: ExecutionResult['meta'] & { cached?: boolean; asOf?: string }
+}
+
+const MIN_TTL_SECONDS = 60
+const MAX_TTL_SECONDS = 24 * 60 * 60
+
+/** Per-report TTL (`reports_reports.cache_ttl_seconds`, clamped to 1 min – 24 h) or the 5 min default. */
+export function resolveCacheTtlMs(cacheTtlSeconds: number | null | undefined): number {
+  if (typeof cacheTtlSeconds !== 'number' || !Number.isFinite(cacheTtlSeconds) || cacheTtlSeconds <= 0) {
+    return REPORTS_CACHE_DEFAULT_TTL_MS
+  }
+  return Math.min(MAX_TTL_SECONDS, Math.max(MIN_TTL_SECONDS, Math.floor(cacheTtlSeconds))) * 1000
+}
+
+/** Tenant-scoped dataset tag, invalidated by data-change events of the dataset's entities. */
+export function datasetDataTag(tenantId: string, datasetId: string): string {
+  return `reports:data:${tenantId}:${datasetId}`
 }
 
 /**
  * Wrap `executeReport` with read-through caching.
  *
- * The cache is keyed by `(reportId, tenantId, organizationId, definition,
- * params, parameterDefs, userFeatureFingerprint)`. Field-ACL drift between
- * users is the reason `userFeatureFingerprint` participates in the key —
- * two users with different feature sets MUST NOT share a cached result.
+ * Key (spec 3 §7): `(tenantId, organizationId, reportId, definition, params,
+ * parameterDefs, visibilityFingerprint, mode)` plus the flat-list page
+ * (cursor / page / page size). The visibility fingerprint is the hash of the
+ * dataset-relevant features the user holds, plus the user id unless the
+ * dataset declares `rowScope: 'organization'` — so users with the same data
+ * visibility share entries, and no entry crosses a visibility boundary.
  *
- * Cached results are tagged so command-side-effects can invalidate them in
- * bulk: `tenant:<id>`, `reports:org:<id>`, `reports:report:<id>`,
- * `reports:dataset:<id>`.
+ * Tags: `tenant:<id>`, `reports:org:<id>`, `reports:report:<id>`,
+ * `reports:dataset:<id>`, `reports:data:<tenant>:<dataset>`.
  */
 export async function executeReportCached(
   queryEngine: QueryEngine,
@@ -123,10 +143,17 @@ export async function executeReportCached(
   const executor = options.executor ?? executeReport
   if (!options.cache) {
     const result = await executor(queryEngine, input)
-    return { ...result, meta: { ...result.meta, cached: false } }
+    return { ...result, meta: { ...result.meta, cached: false, asOf: new Date().toISOString() } }
   }
 
-  const fingerprint = buildUserFeatureFingerprint(input.userFeatures)
+  const visibility = visibilityFingerprint({
+    dataset: options.dataset,
+    joinedDatasets: options.joinedDatasets,
+    userFeatures: input.userFeatures,
+    userId: input.userId,
+  })
+  const mode = typeof input.sampleRows === 'number' && input.sampleRows > 0 ? `sample:${input.sampleRows}` : 'full'
+  const page = input.definition.type === 'flat_list' ? `|c:${input.cursor ?? ''}|p:${input.page ?? 1}|s:${input.pageSize ?? ''}` : ''
   const key = buildReportCacheKey({
     reportId: options.reportId,
     tenantId: input.tenantId,
@@ -134,32 +161,38 @@ export async function executeReportCached(
     definition: input.definition,
     params: input.params,
     parameterDefs: input.parameterDefs,
-    userFeatureFingerprint: fingerprint,
+    userFeatureFingerprint: `${visibility}|m:${mode}${page}`,
   })
 
   const cached = await options.cache.get(key)
   if (cached && typeof cached === 'object') {
-    const candidate = cached as ExecutionResult
+    const candidate = cached as CachedExecutionResult
     if (candidate.mode === 'sync' && Array.isArray(candidate.rows)) {
       return { ...candidate, meta: { ...candidate.meta, cached: true } }
     }
   }
 
   const result = await executor(queryEngine, input)
+  const asOf = new Date().toISOString()
   // Never cache truncated results — they could mask growing datasets.
   if (result.meta.truncated) {
-    return { ...result, meta: { ...result.meta, cached: false } }
+    return { ...result, meta: { ...result.meta, cached: false, asOf } }
   }
 
-  const tags = buildReportCacheTags({
-    tenantId: input.tenantId,
-    organizationId: input.organizationId,
-    reportId: options.reportId,
-    datasetId: options.dataset.id,
-  })
+  const tags = [
+    ...buildReportCacheTags({
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      reportId: options.reportId,
+      datasetId: options.dataset.id,
+    }),
+    datasetDataTag(input.tenantId, options.dataset.id),
+    ...(options.joinedDatasets ?? []).map((joined) => datasetDataTag(input.tenantId, joined.id)),
+  ]
   const ttl = options.ttlMs ?? REPORTS_CACHE_DEFAULT_TTL_MS
-  await options.cache.set(key, result, { ttl, tags })
-  return { ...result, meta: { ...result.meta, cached: false } }
+  const stored: CachedExecutionResult = { ...result, meta: { ...result.meta, asOf } }
+  await options.cache.set(key, stored, { ttl, tags })
+  return { ...stored, meta: { ...stored.meta, cached: false } }
 }
 
 /**
