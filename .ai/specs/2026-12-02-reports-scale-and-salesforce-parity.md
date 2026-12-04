@@ -33,7 +33,7 @@
 | 5 | `2026-12-02-reports-dashboards-v2.md` | 3 | Per-tile run, tile kinds, dashboard filters, drill-down, refresh, breakpoints, run as specified user |
 | 6 | `2026-12-02-reports-record-page-embeds.md` | 3 | Extension-point spots, in-page placement, visibility rules, lazy batched rendering |
 | 7 | `2026-12-02-reports-authoring-parity.md` | 2 | Filter logic, relative dates, joins, cross filters, buckets, formulas, subtotals, conditional formatting, drill-down |
-| 8 | `2026-12-02-reports-snapshots-and-alerts.md` | 3, 4 | Proposed: historical snapshots, conditional subscriptions |
+| 8 | `2026-12-02-reports-snapshots-and-alerts.md` | 3, 4 | Historical snapshots, conditional subscriptions (implemented on PR #1; `TC-REPORTS-008` live run and UI QA open) |
 
 Specs 4-7 can run in parallel once 3 (or 2 for spec 7) is merged.
 
@@ -91,3 +91,7 @@ The budgets are targets until the first benchmark run (spec 2, Phase 3) confirms
 - Spec 3 (`2026-12-02-reports-execution-tiers-and-preview.md`) Phases 1–4 implemented on PR #1. Live integration tests and the materialisation benchmark are still open.
 - Spec 5 (`2026-12-02-reports-dashboards-v2.md`) Phases 1–4 implemented on PR #1. `TC-REPORTS-005` and UI QA against a live app are still open.
 - Spec 6 (`2026-12-02-reports-record-page-embeds.md`) Phases 1–4 implemented on PR #1. `TC-REPORTS-006` and UI QA against a live app are still open.
+
+### 2026-12-04
+- Spec 7 (`2026-12-02-reports-authoring-parity.md`) engine, API, exports and AI tool implemented on PR #1; builder UI items tracked in the spec.
+- Spec 8 (`2026-12-02-reports-snapshots-and-alerts.md`) Phases 1–3 implemented on PR #1 (snapshots, snapshot datasets, conditional alerts, UI, AI tools). `TC-REPORTS-008` and UI QA are still open.
