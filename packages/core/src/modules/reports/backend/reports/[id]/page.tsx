@@ -1212,9 +1212,11 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     const search = new URLSearchParams(window.location.search)
     const filters = decodeDrill(search.get('drill'))
     const drillParams = decodeDrillParams(search.get('params'))
-    if (!filters.length && Object.keys(drillParams).length === 0) return
+    const fromRunAs = search.get('drillFrom') === 'run_as'
+    // A metric drill carries no filters, only the tile params; from a run-as dashboard it still needs the notice.
+    if (!filters.length && Object.keys(drillParams).length === 0 && !fromRunAs) return
     setRunParamValues((prev) => ({ ...prev, ...drillParams }))
-    if (filters.length) setDrill({ filters, fromRunAs: search.get('drillFrom') === 'run_as' })
+    if (filters.length || fromRunAs) setDrill({ filters, fromRunAs })
     setDrillRunPending(true)
   }, [report])
   React.useEffect(() => {
@@ -1561,14 +1563,18 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                       <span>
                         {drill.records
                           ? t('reports.authoring.records.notice', 'Showing the records behind the selected group ({count} filters).', { count: drill.filters.length })
-                          : t('reports.detail.drill.notice', 'Showing the records behind the dashboard selection ({count} filters).', { count: drill.filters.length })}
+                          : drill.filters.length
+                            ? t('reports.detail.drill.notice', 'Showing the records behind the dashboard selection ({count} filters).', { count: drill.filters.length })
+                            : ''}
                         {drill.fromRunAs ? ` ${t('reports.detail.drill.runAsNotice', 'The dashboard showed data as another user; these records are filtered by your own access.')}` : ''}
                       </span>
-                      <Button type="button" size="sm" variant="outline" onClick={clearDrill} data-testid="reports-run-drill-clear">
-                        {drill.records
-                          ? t('reports.authoring.records.back', 'Back to groups')
-                          : t('reports.detail.drill.clear', 'Show all records')}
-                      </Button>
+                      {drill.records || drill.filters.length ? (
+                        <Button type="button" size="sm" variant="outline" onClick={clearDrill} data-testid="reports-run-drill-clear">
+                          {drill.records
+                            ? t('reports.authoring.records.back', 'Back to groups')
+                            : t('reports.detail.drill.clear', 'Show all records')}
+                        </Button>
+                      ) : null}
                     </div>
                   </AlertDescription>
                 </Alert>

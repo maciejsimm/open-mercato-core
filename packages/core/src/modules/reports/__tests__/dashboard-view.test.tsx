@@ -3,7 +3,13 @@
  */
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { TextEncoder as NodeTextEncoder } from 'util'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+
+// Tile links encode the tile parameters (base64url via TextEncoder), which jsdom lacks.
+if (typeof globalThis.TextEncoder === 'undefined') {
+  Object.assign(globalThis, { TextEncoder: NodeTextEncoder })
+}
 
 const apiCallMock = jest.fn()
 const runMock = jest.fn()

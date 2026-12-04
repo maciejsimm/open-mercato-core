@@ -1,4 +1,5 @@
 import type { DashboardTileInput } from '../data/validators'
+import { buildDrillHref, type DrillFilter } from './drill'
 
 /**
  * Merge dashboard-level params with per-tile param bindings. The tile bindings
@@ -22,6 +23,25 @@ export function mergeTileParams(
     }
   }
   return out
+}
+
+/**
+ * Link from a dashboard tile to its report (drill-down or "Open report"). It
+ * carries the parameters the tile actually ran with (dashboard values merged
+ * with the tile's bindings), so the report shows the same numbers, and marks
+ * a drill from a `specified_user` dashboard so the report explains that it
+ * runs with the viewer's own access.
+ */
+export function buildTileReportHref(input: {
+  reportId: string
+  filters: readonly DrillFilter[]
+  dashboardParams: Record<string, unknown>
+  paramBindings: DashboardTileInput['paramBindings']
+  fromRunAs: boolean
+}): string {
+  const href = buildDrillHref(input.reportId, input.filters, mergeTileParams(input.dashboardParams, input.paramBindings))
+  if (!input.fromRunAs) return href
+  return `${href}${href.includes('?') ? '&' : '?'}drillFrom=run_as`
 }
 
 /** Run `fn` over `items` with at most `limit` in flight; results keep input order. */

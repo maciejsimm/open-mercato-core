@@ -39,7 +39,8 @@ import {
 } from '../../../../data/validators'
 import { EMPTY_DASHBOARD_FILTERS, effectiveFilterValues, parseDashboardFilters, tileFilterConditions } from '../../../../lib/dashboard-filters'
 import { BREAKPOINT_COLS, breakpointForWidth, resolveBreakpointLayout, type DashboardBreakpoint } from '../../../../lib/dashboard-layout'
-import { buildDrillHref, drillFiltersForRow, filterExprsToDrill, type DrillFilter } from '../../../../lib/drill'
+import { drillFiltersForRow, filterExprsToDrill, type DrillFilter } from '../../../../lib/drill'
+import { buildTileReportHref } from '../../../../lib/dashboard-params'
 import { DashboardGrid, useElementWidth } from './DashboardGrid'
 import { TileBindingsDialog, type TileBindings } from './TileBindingsDialog'
 import { TileSettingsDialog } from './TileSettingsDialog'
@@ -513,8 +514,13 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     if (!tile.reportId) return
     const applied = tileFilterConditions(parseDashboardFilters(dashboard?.filters), tile.id, filterValues)
     const filters = [...filterExprsToDrill(applied.filters), ...clicked]
-    const href = buildDrillHref(tile.reportId, filters, runParams)
-    router.push(runAs.mode === 'specified_user' ? `${href}${href.includes('?') ? '&' : '?'}drillFrom=run_as` : href)
+    router.push(buildTileReportHref({
+      reportId: tile.reportId,
+      filters,
+      dashboardParams: runParams,
+      paramBindings: tile.paramBindings,
+      fromRunAs: runAs.mode === 'specified_user',
+    }))
   }, [dashboard?.filters, filterValues, router, runAs.mode, runParams])
 
   if (isLoading) {
@@ -721,7 +727,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
               </>
             ) : report ? (
               <Link
-                href={`/backend/reports/${encodeURIComponent(report.id)}`}
+                href={buildTileReportHref({ reportId: report.id, filters: [], dashboardParams: runParams, paramBindings: tile.paramBindings, fromRunAs: false })}
                 className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline"
               >
                 {t('reports.dashboards.detail.tiles.openReport', 'Open report')}
