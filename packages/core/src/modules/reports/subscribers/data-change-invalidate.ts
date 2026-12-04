@@ -3,7 +3,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Report } from '../data/entities'
 import { listAllDatasets } from '../lib/datasets-registry'
 import { createDebouncer, datasetsAffectedByEvent, parseDataChangeEvent } from '../lib/data-invalidation'
-import { datasetDataTag, invalidateReportCache, type ReportsCacheService } from '../lib/result-cache'
+import { datasetDataTag, invalidateReportCache, resolveReportsCache } from '../lib/result-cache'
 import { markOnChangeMaterializationsDue } from '../lib/materialize'
 
 const logger = createLogger('reports').child({ component: 'subscribers/data-change-invalidate' })
@@ -43,12 +43,7 @@ export default async function handle(payload: unknown, ctx: Ctx): Promise<void> 
   const datasetIds = affected.map((dataset) => dataset.id).sort()
   debouncer.trigger(`${tenantId}|${datasetIds.join(',')}`, async () => {
     try {
-      let cache: ReportsCacheService | null = null
-      try {
-        cache = ctx.resolve('cacheService') as ReportsCacheService
-      } catch {
-        cache = null
-      }
+      const cache = resolveReportsCache(ctx)
       await invalidateReportCache(cache, datasetIds.map((id) => datasetDataTag(tenantId, id)))
       const em = (ctx.resolve('em') as EntityManager).fork()
       const reports = await em.find(

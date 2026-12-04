@@ -10,7 +10,7 @@ import { embedVisibleToUser } from './embed-access'
 import { findMissingBoundParams, readParameterDefs, type EmbedBindings } from './embed-spots'
 import { parseDashboardFilters } from './dashboard-filters'
 import { isUserBelowInOrgTree, loadRunAsCandidate, resolveTileIdentity, type ResolvedTileIdentity } from './dashboard-run-as'
-import type { ReportsCacheService } from './result-cache'
+import { resolveReportsCache } from './result-cache'
 import type { TileRunContext } from './dashboard-tile-run'
 
 type Resolved = Extract<ReportsRequestAccess, { ok: true }>
@@ -69,12 +69,7 @@ export async function prepareDashboardRun(
   if (identityOrError instanceof Response) return identityOrError
   const { identity, runAccess } = identityOrError
 
-  let cacheService: ReportsCacheService | null = null
-  try {
-    cacheService = container.resolve('cacheService') as ReportsCacheService
-  } catch {
-    cacheService = null
-  }
+  const cacheService = resolveReportsCache(container)
   return {
     dashboard,
     layout: parsedLayout.data,

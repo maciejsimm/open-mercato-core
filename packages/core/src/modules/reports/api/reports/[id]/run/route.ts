@@ -7,7 +7,7 @@ import { loadDataset } from '../../../../lib/datasets-registry'
 import { type ExecutionInput } from '../../../../lib/execute'
 import { dispatchAsyncRun } from '../../../../lib/async-run'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
-import { executeReportCached, resolveCacheTtlMs, type ReportsCacheService } from '../../../../lib/result-cache'
+import { executeReportCached, resolveCacheTtlMs, resolveReportsCache } from '../../../../lib/result-cache'
 import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
 import { embedVisibleToUser } from '../../../../lib/embed-access'
 import { canRunReport, loadScopedEmbed, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
@@ -167,14 +167,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     signal: req.signal,
   }
 
-  let cacheService: ReportsCacheService | null = null
-  if (!parsedBody.data.refresh) {
-    try {
-      cacheService = container.resolve('cacheService') as ReportsCacheService
-    } catch {
-      cacheService = null
-    }
-  }
+  const cacheService = parsedBody.data.refresh ? null : resolveReportsCache(container)
   try {
     const outcome = await runInTier({
       tier,

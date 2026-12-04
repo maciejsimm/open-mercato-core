@@ -22,7 +22,7 @@ import { canEditFolder, resolveArtifactPermission } from '../lib/folder-acl'
 import {
   buildReportInvalidationTags,
   invalidateReportCache,
-  type ReportsCacheService,
+  resolveReportsCache,
 } from '../lib/result-cache'
 import { assertDefinitionSavable, loadAclContext, requireTenant } from './shared'
 import {
@@ -48,12 +48,7 @@ async function invalidateCacheForReport(
   container: { resolve: <T>(name: string) => T },
   report: Report,
 ): Promise<void> {
-  let cache: ReportsCacheService | null = null
-  try {
-    cache = container.resolve<ReportsCacheService>('cacheService')
-  } catch {
-    cache = null
-  }
+  const cache = resolveReportsCache(container)
   if (!cache) return
   const tags = buildReportInvalidationTags({
     tenantId: report.tenantId,

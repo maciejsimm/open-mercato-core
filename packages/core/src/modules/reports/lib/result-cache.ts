@@ -195,6 +195,33 @@ export async function executeReportCached(
   return { ...stored, meta: { ...stored.meta, cached: false } }
 }
 
+type CacheResolver = { resolve: <T = unknown>(name: string) => T }
+
+function asReportsCache(value: unknown): ReportsCacheService | null {
+  if (!value || typeof value !== 'object') return null
+  const cache = value as Partial<ReportsCacheService>
+  return typeof cache.get === 'function' && typeof cache.set === 'function' && typeof cache.deleteByTags === 'function'
+    ? (value as ReportsCacheService)
+    : null
+}
+
+/**
+ * The cache service, or `null` when none is available. The cache is
+ * registered as `cache` (core bootstrap); `cacheService` is only a legacy
+ * fallback, the same order `enricher-runner` uses. Never throws.
+ */
+export function resolveReportsCache(container: CacheResolver): ReportsCacheService | null {
+  for (const token of ['cache', 'cacheService']) {
+    try {
+      const cache = asReportsCache(container.resolve(token))
+      if (cache) return cache
+    } catch {
+      // not registered under this token
+    }
+  }
+  return null
+}
+
 /**
  * Helper used by command side-effects + subscribers to drop cached results
  * after a report definition changes or its underlying dataset entity is

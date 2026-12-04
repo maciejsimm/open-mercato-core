@@ -9,6 +9,7 @@ import {
   executeReportCached,
   resolveCacheTtlMs,
   invalidateReportCache,
+  resolveReportsCache,
   type ReportsCacheService,
 } from '../lib/result-cache'
 import type { ExecutionInput, ExecutionResult } from '../lib/execute'
@@ -364,5 +365,45 @@ describe('resolveCacheTtlMs', () => {
     expect(resolveCacheTtlMs(10)).toBe(60_000)
     expect(resolveCacheTtlMs(600)).toBe(600_000)
     expect(resolveCacheTtlMs(10 * 24 * 3600)).toBe(24 * 3600 * 1000)
+  })
+})
+
+describe('resolveReportsCache (DELIV-04)', () => {
+  const cache = { get: jest.fn(), set: jest.fn(), deleteByTags: jest.fn() }
+  const containerWith = (tokens: Record<string, unknown>) => ({
+    resolve: <T,>(name: string): T => {
+      if (name in tokens) return tokens[name] as T
+      throw new Error(`Could not resolve '${name}'`)
+    },
+  })
+
+  it('resolves the cache under its registered DI token `cache`', () => {
+    expect(resolveReportsCache(containerWith({ cache }))).toBe(cache)
+  })
+
+  it('falls back to a legacy `cacheService` registration', () => {
+    expect(resolveReportsCache(containerWith({ cacheService: cache }))).toBe(cache)
+  })
+
+  it('returns null when nothing usable is registered', () => {
+    expect(resolveReportsCache(containerWith({}))).toBeNull()
+    expect(resolveReportsCache(containerWith({ cache: { get: jest.fn() } }))).toBeNull()
+  })
+
+  it('no reports code resolves the unregistered `cacheService` token directly', () => {
+    const { readFileSync, readdirSync, statSync } = jest.requireActual<typeof import('node:fs')>('node:fs')
+    const { join } = jest.requireActual<typeof import('node:path')>('node:path')
+    const root = join(__dirname, '..')
+    const offenders: string[] = []
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name)
+        if (name === '__tests__' || name === '__integration__' || name === 'node_modules') continue
+        if (statSync(full).isDirectory()) walk(full)
+        else if (/\.(ts|tsx)$/.test(name) && /resolve(<[^>]*>)?\(\s*'cacheService'/.test(readFileSync(full, 'utf8'))) offenders.push(full)
+      }
+    }
+    walk(root)
+    expect(offenders).toEqual([])
   })
 })
