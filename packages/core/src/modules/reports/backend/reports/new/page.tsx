@@ -9,6 +9,7 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { datasetOptionLabel } from '../../../lib/snapshots'
 
 const reportNewSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -55,7 +56,7 @@ export default function ReportsNewPage() {
     const items = Array.isArray(call.result?.items) ? call.result!.items! : []
     return items.map((dataset) => ({
       value: dataset.id,
-      label: `${t(dataset.labelKey, dataset.id)} (${dataset.id})`,
+      label: datasetOptionLabel(dataset, t),
     }))
   }, [t])
 

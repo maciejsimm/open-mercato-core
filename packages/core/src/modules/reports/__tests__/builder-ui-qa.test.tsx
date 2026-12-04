@@ -102,3 +102,12 @@ describe('BUILDER-13: an empty zone still offers its picker', () => {
     expect(within(zone).getByRole('button', { name: /Add field/ })).toBeTruthy()
   })
 })
+
+describe('BUILDER-16: the dataset picker shows snapshot names, not raw ids', () => {
+  it('labels a snapshot dataset by its name and a module dataset by label and id', () => {
+    const { datasetOptionLabel } = jest.requireActual('../lib/snapshots') as typeof import('../lib/snapshots')
+    const translate = (key: string, fallback: string) => (key === 'customers.reports.datasets.deals' ? 'Deals' : fallback)
+    expect(datasetOptionLabel({ id: 'reports.snapshot_0d1d848697604b76836dbafade2d72d8', labelKey: 'Weekly pipeline' }, translate)).toBe('Weekly pipeline')
+    expect(datasetOptionLabel({ id: 'customers.deals', labelKey: 'customers.reports.datasets.deals' }, translate)).toBe('Deals (customers.deals)')
+  })
+})

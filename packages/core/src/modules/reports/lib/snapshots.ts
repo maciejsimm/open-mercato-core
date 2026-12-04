@@ -36,6 +36,16 @@ export function isSnapshotDatasetId(datasetId: string | null | undefined): boole
   return typeof datasetId === 'string' && parseSnapshotDatasetId(datasetId) !== null
 }
 
+/**
+ * Dataset picker label: `<translated label> (<id>)` for module datasets; a
+ * snapshot dataset carries the snapshot name in `labelKey` and an opaque id,
+ * so it shows the name only.
+ */
+export function datasetOptionLabel(dataset: { id: string; labelKey: string }, translate: (key: string, fallback: string) => string): string {
+  if (isSnapshotDatasetId(dataset.id)) return dataset.labelKey
+  return `${translate(dataset.labelKey, dataset.id)} (${dataset.id})`
+}
+
 /** Snapshot uuid of a snapshot dataset id, or null. */
 export function parseSnapshotDatasetId(datasetId: string): string | null {
   if (!datasetId.startsWith(SNAPSHOT_DATASET_PREFIX)) return null
