@@ -294,9 +294,10 @@ function parseDefinition(raw: unknown, fallbackType: ReportType): Definition {
 }
 
 function parseAggregationOptions(obj: Record<string, unknown>, type: ReportType): Record<string, unknown> {
-  if (type !== 'grouped' && type !== 'chart') return {}
+  if (type !== 'grouped' && type !== 'chart' && type !== 'pivot') return {}
   const out: Record<string, unknown> = {}
   if (obj.granularity && typeof obj.granularity === 'object' && !Array.isArray(obj.granularity)) out.granularity = obj.granularity
+  if (type === 'pivot') return out
   if (Array.isArray(obj.having) && obj.having.length) out.having = obj.having
   if (typeof obj.otherBucket === 'boolean') out.otherBucket = obj.otherBucket
   if (type === 'grouped' && typeof obj.rollup === 'boolean') out.rollup = obj.rollup
@@ -346,6 +347,8 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
     return {
       type,
       chart: {
+        // Keep the options the builder does not edit (axis labels, palette, ...).
+        ...rawChart,
         type: chartType,
         xField: typeof rawChart.xField === 'string' ? rawChart.xField : '',
         yFields: asArray<string>(rawChart.yFields).filter((f) => typeof f === 'string'),
