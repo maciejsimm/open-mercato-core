@@ -1,10 +1,10 @@
 import { z } from 'zod'
 import { normalizeGroupByEntries } from '../lib/definition-migrate'
-import { measureAlias } from '@open-mercato/shared/modules/reports/dsl'
+import { measureAlias, type FilterExpr } from '@open-mercato/shared/modules/reports/dsl'
 import { embedVisibilitySchema } from '../lib/embed-visibility'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
 import { drillFiltersSchema } from '../lib/drill'
-import { FilterLogicError, FILTER_LOGIC_MAX_FILTERS, parseFilterLogic } from '../lib/filter-logic'
+import { applyFilterLogic, FilterLogicError, FILTER_LOGIC_MAX_FILTERS, parseFilterLogic } from '../lib/filter-logic'
 import { FormulaError, parseFormula } from '../lib/formula'
 import { RELATIVE_DATE_ANCHORS, RELATIVE_DATE_MAX_OFFSET, RELATIVE_DATE_OPS, RELATIVE_DATE_UNITS } from '../lib/relative-dates'
 import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES } from '../lib/conditional-format'
@@ -269,6 +269,9 @@ function authoringIssues(def: AuthoringInput, ctx: z.RefinementCtx): void {
     } else {
       try {
         parseFilterLogic(def.filterLogic, filterCount, { requireAll: true })
+        // A NOT must land on invertible operators; the executor applies the
+        // logic the same way, so a logic that cannot run never saves.
+        applyFilterLogic(def.filters as FilterExpr[], def.filterLogic)
       } catch (err) {
         if (!(err instanceof FilterLogicError)) throw err
         ctx.addIssue({ code: 'custom', path: ['filterLogic'], message: err.message })

@@ -139,13 +139,15 @@ export async function assertDefinitionSavable(
   const dataset = await loadDataset(datasetId, userFeatures, scope)
   if (!dataset) throw new CrudHttpError(400, { error: 'Dataset not found or not visible', code: 'REPORT_DATASET_NOT_FOUND' })
   try {
-    validateDefinitionAgainstAcl(definition, dataset, userFeatures)
     const joinedDatasets: Record<string, Dataset> = {}
     for (const join of dataset.joins ?? []) {
       const target = await loadDataset(join.dataset, userFeatures)
       if (target) joinedDatasets[join.dataset] = target
     }
+    // Same order as every executor entry (`assertRunnable` in lib/execute.ts):
+    // authoring checks first, then the field ACL.
     assertAuthoringValid(definition, dataset, joinedDatasets)
+    validateDefinitionAgainstAcl(definition, dataset, userFeatures)
     await resolveCrossFilters({ definition, dataset, userFeatures })
   } catch (err) {
     if (err instanceof FieldAclDeniedError) {

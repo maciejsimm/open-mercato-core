@@ -135,6 +135,15 @@ export function collectReferencedFieldPaths(def: ReportDefinition): string[] {
   return [...expanded]
 }
 
+function computedAliasesOf(definition: ReportDefinition): string[] {
+  const summary = 'summaryFormulas' in definition ? definition.summaryFormulas ?? [] : []
+  return [
+    ...(definition.buckets ?? []).map((bucket) => bucket.alias),
+    ...(definition.formulas ?? []).map((formula) => formula.alias),
+    ...summary.map((formula) => formula.alias),
+  ]
+}
+
 /**
  * Steps 2 + 3: save + run enforcement.
  * Throws `FieldAclDeniedError` if the definition references any field the
@@ -146,7 +155,11 @@ export function validateDefinitionAgainstAcl(
   dataset: Dataset,
   userFeatures: ReadonlySet<string>,
 ): void {
-  const referenced = collectReferencedFieldPaths(definition)
+  const referenced = new Set(collectReferencedFieldPaths(definition))
+  // A computed alias (bucket, row or summary formula) named like a dataset
+  // field takes that field's place in the output: it is checked as that
+  // field, so it can never surface a value the user may not see.
+  for (const alias of computedAliasesOf(definition)) referenced.add(alias)
   const denied: string[] = []
   for (const path of referenced) {
     const decision = isFieldVisible(path, dataset.fieldAcl, userFeatures)

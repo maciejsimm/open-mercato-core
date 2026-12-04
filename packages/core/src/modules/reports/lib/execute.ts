@@ -24,6 +24,7 @@ import { buildKeysetFilters, cursorAfterRow, decodeCursor, encodeCursor, keysetS
 import {
   applyRollupVisibility,
   applySummaryFormulas,
+  assertAuthoringValid,
   computedFieldsOf,
   describeRef,
   describeSummaryFormula,
@@ -243,10 +244,8 @@ export async function executeFlatList(
   if (flatListNeedsSql(flatDefinition, input.dataset)) return executeFlatListSql(queryEngine, input, flatDefinition)
   const profiler = createReportsProfiler(input.definition, input.dataset)
   try {
-    // Step 1: field-ACL — re-resolved against the running user.
-    await profiler.measure('field-acl', () => {
-      validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
-    })
+    // Step 1: authoring checks + field-ACL, re-resolved against the running user.
+    await profiler.measure('field-acl', () => assertRunnable(input))
 
     // Step 2: parameter resolution + filter binding.
     const now = input.now ?? new Date()
@@ -385,7 +384,7 @@ async function executeSnapshotFlatList(
   input: ExecutionInput,
   definition: Extract<ReportDefinition, { type: 'flat_list' }>,
 ): Promise<ExecutionResult> {
-  validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
+  await assertRunnable(input)
   if (definition.crossFilters?.length || definition.buckets?.length || definition.formulas?.length) {
     throw new DatasetNotAggregatableError('snapshot_unsupported', 'Buckets, row formulas and cross filters are not supported on snapshot datasets')
   }
@@ -448,7 +447,7 @@ export function shouldDispatchAsync(
  * cap. Same filters, scope and RBAC context as the real run.
  */
 export async function estimateReportRows(queryEngine: QueryEngine, input: ExecutionInput): Promise<number> {
-  validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
+  await assertRunnable(input)
   // Aggregates run in SQL and return at most OM_REPORTS_MAX_GROUPS rows, so
   // the source row count no longer decides sync vs async (the EXPLAIN-based
   // cost guard of spec 3 does).
@@ -608,6 +607,20 @@ async function resolveJoinedDatasets(
   }
   if (denied.length) throw new FieldAclDeniedError(denied)
   return out
+}
+
+/**
+ * Checks every executor entry runs before touching data (run, preview,
+ * export, tiles, embeds, schedules): the save-time authoring checks
+ * (`assertAuthoringValid`: aliases, formulas, buckets, measures, filter
+ * values) and the field ACL of the running user, so an ad-hoc definition is
+ * held to the same rules as a saved one. Returns the joined datasets.
+ */
+async function assertRunnable(input: Pick<ExecutionInput, 'definition' | 'dataset' | 'userFeatures'>): Promise<Record<string, Dataset>> {
+  const joinedDatasets = await resolveJoinedDatasets(input.definition, input.dataset, input.userFeatures)
+  assertAuthoringValid(input.definition, input.dataset, joinedDatasets)
+  validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
+  return joinedDatasets
 }
 
 /**
@@ -836,10 +849,7 @@ async function executeReportRows(
   const profiler = createReportsProfiler(input.definition, input.dataset)
   const definition = input.definition
   try {
-    await profiler.measure('field-acl', () => {
-      validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
-    })
-    const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
+    const joinedDatasets = await profiler.measure('field-acl', () => assertRunnable(input))
     const now = input.now ?? new Date()
     const boundFilters = await profiler.measure('parameters', () => bindDefinitionFilters(input, now))
     const crossFilters = await resolveCrossFilters(input, now)
@@ -962,8 +972,7 @@ async function executeReportRows(
 // ============================================================================
 
 async function bindForSql(input: ExecutionInput): Promise<Pick<AggregateRequest, 'filters' | 'computed' | 'crossFilters'> & { joinedDatasets: Record<string, Dataset> }> {
-  validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
-  const joinedDatasets = await resolveJoinedDatasets(input.definition, input.dataset, input.userFeatures)
+  const joinedDatasets = await assertRunnable(input)
   const now = input.now ?? new Date()
   return {
     filters: bindDefinitionFilters(input, now),
@@ -1130,14 +1139,16 @@ async function executeFlatListSql(
   if (!input.aggregateDeps) throw new Error('[internal] executeReport: SQL-paged flat lists require aggregateDeps ({ em, container })')
   const deps = input.aggregateDeps
   try {
-    validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
-    const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
+    const joinedDatasets = await assertRunnable(input)
     const now = input.now ?? new Date()
     const filters = bindDefinitionFilters(input, now)
     const crossFilters = await resolveCrossFilters(input, now)
     const baseKeys = new Set(input.dataset.fields.map((field) => field.key))
-    const sqlColumns = definition.fields.filter((field) => !baseKeys.has(field))
-    const baseFields = definition.fields.filter((field) => baseKeys.has(field))
+    // Computed columns win over a dataset field of the same name (authoring
+    // checks reject such aliases); never hydrate them from the QueryEngine.
+    const isBase = (field: string) => baseKeys.has(field) && !isComputedRef(definition, field)
+    const sqlColumns = definition.fields.filter((field) => !isBase(field))
+    const baseFields = definition.fields.filter(isBase)
     const sort = (definition.sort?.length ? definition.sort : input.dataset.defaultSort ?? []).map((entry) => ({ field: entry.field, dir: entry.dir }))
 
     const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
