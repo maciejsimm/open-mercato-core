@@ -10,6 +10,7 @@ import { runErrorResponse } from '../../lib/run-errors'
 import { runInTier } from '../../lib/tiered-run'
 import { beginPreviewSession, combineSignals, previewSessionKey } from '../../lib/concurrency'
 import { readTierConfig } from '../../lib/tiers'
+import { capPreviewRows, withPreviewLimit } from '../../lib/preview-limit'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 export const metadata = {
@@ -33,9 +34,9 @@ const FLAT_PREVIEW_PAGE_SIZE = 20
  * returns a small slice of rows. Differences vs `/api/reports/[id]/run`:
  *   - no `report` record involved, so no folder ACL check
  *   - definition comes from the request body, not the DB
- *   - hard caps `definition.limit` to `min(body.limit ?? 10, 100)` so the
- *     builder cannot accidentally run an expensive scan from every
- *     keystroke
+ *   - caps grouped / chart reports at `min(definition.limit, body.limit ?? 10, 100)`
+ *     groups (the report's own top N and Other row are kept) so the builder
+ *     cannot accidentally run an expensive scan from every keystroke
  *   - gated by `reports.author` (same as builder access)
  *   - bypasses the result cache (each keystroke is a different shape)
  *
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
   // Flat lists read one keyset page (`FLAT_PREVIEW_PAGE_SIZE`); aggregates
   // are capped at `limit` groups.
   const isFlat = rawDefinition.type === 'flat_list'
-  const definition = (isFlat ? rawDefinition : { ...rawDefinition, limit }) as ReportDefinition
+  const definition = (isFlat ? rawDefinition : withPreviewLimit(rawDefinition, limit)) as ReportDefinition
 
   // A new preview of the same builder session aborts the previous one.
   const session = beginPreviewSession(previewSessionKey(access.tenantId, access.userId, req.headers.get('x-report-session')))
@@ -119,7 +120,7 @@ export async function POST(req: Request) {
       })
     }
     const out = outcome.result
-    const rows = Array.isArray(out.rows) ? (isFlat ? out.rows : out.rows.slice(0, limit)) : []
+    const rows = Array.isArray(out.rows) ? (isFlat ? out.rows : capPreviewRows(out.rows, limit)) : []
     return NextResponse.json({
       status: 'ok',
       mode: 'sync',
