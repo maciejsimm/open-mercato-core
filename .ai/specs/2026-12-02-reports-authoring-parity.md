@@ -1,6 +1,6 @@
 # Reports: Authoring Parity with Salesforce
 
-> **Status:** Draft (2026-12-02). Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
+> **Status:** In progress (2026-12-04) — engine, API, exports, AI tool and tests landed on PR #1; builder / result UI tracked below. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
 
 ## TLDR
 
@@ -87,7 +87,42 @@ AI/MCP tools: dataset description tool returns joins, relations and formula func
 - **Severity:** Medium
 - **Mitigation:** cost guard and tiers (spec 3); limits on filters, formulas and buckets per report.
 
+## Implementation Status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Filter logic with OR (`lib/filter-logic.ts`, validator `requireAll`, translator OR trees, SQL condition tree); relative dates (`lib/relative-dates.ts`, DST-aware, `date` fields as local dates) | Done (engine + API) |
+| 2 | Executed many-to-one joins in flat lists (SQL detail paging) and aggregates; `GET /datasets/:id` returns `joins[].fields` | Done (engine + API) |
+| 3 | Cross filters: dataset `relations` (customers.entities → deals / activities, sales.orders → lines / invoices / payments / shipments, sales.quotes → lines), `[NOT] EXISTS` with scope guards and optional link table | Done (engine + API) |
+| 4 | Buckets, row formulas (`lib/formula.ts`, `lib/sql/formula-sql.ts`), `POST /api/reports/formulas/validate` | Done (engine + API) |
+| 5 | Summary formulas, `showSubtotals` / `showGrandTotal` / `hideDetails`, conditional formats (UI tokens + XLSX fills + PDF), "Show records" (`run` with `records: true`) | Done (engine + API + exports) |
+| UI | Builder panels (filter logic, relative date picker, joined fields, cross filters, bucket / formula editors, subtotal toggles, conditional format menu), result view tones and "Show records" | In progress (separate task on this branch) |
+| AI | `reports.describe_dataset` tool (fields, many-to-one joins, relations, formula functions) | Done |
+
+Verification: reports jest suite (57 suites / 983 tests) and a targeted `tsc` of `packages/core` reports + touched modules pass. New unit suites: `authoring-filter-logic`, `authoring-relative-dates` (Europe/Warsaw DST days), `authoring-formula` (parser, checker, injection attempts, fuzz, JS evaluation, SQL compile with bound literals), `authoring-sql` (cross filters with link table and scope guards, OR condition trees, bucket-over-formula dimensions, detail paging), `authoring-helpers` (rollup visibility, summary formulas, "Show records", save-time checks, conditional formats, XLSX tones, metric tiles). Integration: `__integration__/TC-REPORTS-007.spec.ts` (companies without deals, filter logic, formula column + sort + relative date, summary formula, formula validation) — written, not executed in this environment (no test app available).
+
+## As-built notes
+
+- **No `definitionVersion` bump.** The definition has no version field yet; every new field is optional and additive, so old definitions parse unchanged and no migration step is needed.
+- **Unreferenced filters are ANDed at run time.** `filterLogic` numbers the saved filters; drill-down and dashboard filters appended at run time are not in the logic string and are ANDed with the logic tree. At save time the logic must reference every filter (`requireAll`).
+- **NOT in filter logic** is supported and pushed to the leaves (De Morgan, inverted operators); NOT over a non-invertible operator (e.g. `contains`) is rejected.
+- **OR groups and unset parameters:** a child bound to an unset optional parameter makes its whole OR group unconstrained (the group is dropped); AND siblings stay.
+- **Relative dates:** `on` = the anchor's natural period shifted by `offset unit`; `before` < target start; `after` ≥ end of the target period; `within` spans anchor → target inclusive. The `now` anchor and `hour` unit work on instants. Unknown timezones fall back to UTC.
+- **Flat lists with authoring features** (filter logic/OR, cross filters, joined or computed columns/sorts) page through a SQL detail statement (ids + computed/joined values, offset paging, `b.id` tiebreak); base fields are then hydrated through the QueryEngine by id so decryption and enrichment are unchanged. Plain flat lists keep the QueryEngine path and keyset cursors.
+- **Joined columns that are encrypted are denied** (SQL would read ciphertext).
+- **Cross filters:** conditions use declared, non-custom-field columns of the related dataset; equality on encrypted columns is allowed, range/text matches are denied. A related entity with row-level RBAC (`*.querying` subscribers) is refused rather than half-applied. Relations may declare a `through` link table (needed for companies ↔ deals via `customer_deal_companies`); its tenant/org/deleted_at columns are guarded when present.
+- **Buckets:** value buckets compare as `::text IN (...)`; ranges use `value <= upTo`, first match wins.
+- **Formulas** additionally support `AND` / `OR` / `NOT`; `/` compiles to `nullif(divisor, 0)` (division by zero → null). Encrypted fields and `json` fields cannot be used.
+- **Summary formulas** run in JS over aggregated rows as JS numbers (money becomes a number); each may reference measure aliases and earlier summary aliases; `TODAY()` is not allowed. Chart `yFields` may name summary aliases.
+- **Subtotals:** explicit `showSubtotals` / `showGrandTotal` override the legacy `rollup` flag; `hideDetails` drops innermost-level rows server-side and only when there are 2+ group keys.
+- **Conditional formats** map tones to DS status tokens in the UI and to static hex fills in XLSX and PDF (files cannot read CSS tokens).
+- **Metric / gauge tiles** apply the report's filter logic before appending dashboard filters and carry cross filters, buckets and formulas.
+- **AI:** `reports.describe_dataset` requires `reports.view` + `reports.author` and returns only fields visible to the caller.
+
 ## Changelog
+
+### 2026-12-04
+- Implemented phases 1–5 (engine, API, exports, AI tool), unit tests and TC-REPORTS-007; status, Implementation Status and As-built notes added.
 
 ### 2026-12-02
 - Draft created.
