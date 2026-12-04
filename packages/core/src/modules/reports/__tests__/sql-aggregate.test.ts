@@ -490,15 +490,28 @@ describe('prepareAggregatePlan — security contract', () => {
       .rejects.toMatchObject({ constructor: FieldNotAggregatableError, fields: ['customer_reference'] })
   })
 
-  test('tenant encryption-map fields cannot be measures or range filters, equality filters stay allowed', async () => {
+  test('tenant encryption-map fields cannot be measures, range or equality filters; null checks stay allowed', async () => {
     const encryptedDeps = deps(['placedAt'])
     await expect(prepareAggregatePlan(encryptedDeps, request({ measures: [{ fn: 'max', field: 'placed_at', alias: 'last' }] })))
       .rejects.toThrow(FieldNotAggregatableError)
     clearEncryptedLikeFieldsCache()
     await expect(prepareAggregatePlan(encryptedDeps, request({ filters: [{ kind: 'literal', field: 'placed_at', op: 'gte', value: '2026-01-01' }] })))
       .rejects.toThrow(FieldNotAggregatableError)
+    // Randomized ciphertext never equals the plaintext: equality would silently match nothing.
+    for (const filter of [
+      { kind: 'literal', field: 'placed_at', op: 'eq', value: '2026-01-01' },
+      { kind: 'literal', field: 'placed_at', op: 'ne', value: '2026-01-01' },
+      { kind: 'literal', field: 'placed_at', op: 'in', value: ['2026-01-01'] },
+    ] as const) {
+      clearEncryptedLikeFieldsCache()
+      await expect(prepareAggregatePlan(encryptedDeps, request({ filters: [filter] })))
+        .rejects.toMatchObject({ constructor: FieldNotAggregatableError, fields: ['placed_at'] })
+    }
     clearEncryptedLikeFieldsCache()
-    await expect(prepareAggregatePlan(encryptedDeps, request({ filters: [{ kind: 'literal', field: 'placed_at', op: 'eq', value: '2026-01-01' }] })))
+    await expect(prepareAggregatePlan(encryptedDeps, request({ filters: [{ kind: 'literal', field: 'placed_at', op: 'is_null' }] })))
+      .resolves.toBeTruthy()
+    clearEncryptedLikeFieldsCache()
+    await expect(prepareAggregatePlan(deps(), request({ filters: [{ kind: 'literal', field: 'placed_at', op: 'eq', value: '2026-01-01' }] })))
       .resolves.toBeTruthy()
   })
 

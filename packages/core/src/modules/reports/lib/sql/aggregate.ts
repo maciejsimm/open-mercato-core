@@ -511,16 +511,22 @@ async function encryptedCustomFieldKeys(db: Kysely<any>, entityType: string, ten
   return out
 }
 
-/** Fields used as dimension / measure input / range filter. Equality filters on encrypted fields stay allowed. */
-type GuardedUse = { field: ResolvedField; use: 'dimension' | 'measure' | 'range_filter' }
+/**
+ * Fields used as dimension / measure input / value filter. Encrypted values are
+ * randomized ciphertext, so equality, range and text comparisons in SQL never
+ * match; only null checks stay allowed on encrypted fields.
+ */
+type GuardedUse = { field: ResolvedField; use: 'dimension' | 'measure' | 'range_filter' | 'equality_filter' }
 
 async function assertNoEncryptedUse(deps: AggregateDeps, db: Kysely<any>, ctx: FieldContext, tenantId: string, uses: GuardedUse[]): Promise<void> {
   const denied = new Set<string>()
-  for (const { field } of uses) {
+  for (const { field, use } of uses) {
     const declared = field.source === 'join'
       ? datasetField(ctx.joins.get(field.joinId)?.dataset ?? ctx.dataset, field.column)
       : datasetField(ctx.dataset, field.ref)
-    if (declared && (declared.encrypted === true || declared.aggregatable === false)) denied.add(field.ref)
+    // Equality only needs plaintext storage; `aggregatable: false` alone does not refuse it.
+    const notAggregatable = use !== 'equality_filter' && declared?.aggregatable === false
+    if (declared && (declared.encrypted === true || notAggregatable)) denied.add(field.ref)
   }
   const baseFields = uses.filter((use) => use.field.source === 'base')
   if (baseFields.length) {
@@ -544,7 +550,7 @@ async function assertNoEncryptedUse(deps: AggregateDeps, db: Kysely<any>, ctx: F
       if (field.source === 'cf' && encryptedKeys.has(field.cfKey)) denied.add(field.ref)
     }
   }
-  if (denied.size) throw new FieldNotAggregatableError(Array.from(denied), 'encrypted fields cannot be grouped, aggregated or range-filtered')
+  if (denied.size) throw new FieldNotAggregatableError(Array.from(denied), 'encrypted fields cannot be grouped, aggregated or filtered by value')
 }
 
 export type DatasetAggregationInfo = {
@@ -589,6 +595,16 @@ export async function describeDatasetAggregation(
 
 const RANGE_OPS = new Set(['gt', 'gte', 'lt', 'lte'])
 const TEXT_MATCH_OPS = new Set(['like', 'ilike'])
+const EQUALITY_OPS = new Set(['eq', 'ne', 'in', 'nin'])
+
+/**
+ * Equality engine filter on a stored value (refused on encrypted fields: the
+ * ciphertext never equals the plaintext). `eq` / `ne` against null compile to
+ * `is [not] null` and stay allowed.
+ */
+function isValueEquality(op: string, value: unknown): boolean {
+  return EQUALITY_OPS.has(op) && value !== null && value !== undefined
+}
 
 /**
  * Text match on an encrypted column: ILIKE over ciphertext matches nothing,
@@ -710,7 +726,9 @@ async function prepareSource(
       const ids = await resolveEncryptedTextMatch(db, req, field, filter.value)
       return { field: { ref: 'id', kind: 'id', source: 'base', column: 'id' }, op: 'in', value: ids, ...orGroup }
     }
-    if (RANGE_OPS.has(String(filter.op)) || TEXT_MATCH_OPS.has(String(filter.op))) ctx.guarded.push({ field, use: 'range_filter' })
+    const op = String(filter.op)
+    if (RANGE_OPS.has(op) || TEXT_MATCH_OPS.has(op)) ctx.guarded.push({ field, use: 'range_filter' })
+    else if (isValueEquality(op, filter.value)) ctx.guarded.push({ field, use: 'equality_filter' })
     return { field, op: filter.op as PlanFilter['op'], value: filter.value, ...orGroup }
   }
   const filters: PlanFilter[] = []
@@ -804,8 +822,8 @@ async function resolveCrossFilter(
     }
     const op = String(filter.op)
     const isEncrypted = declared.encrypted === true || isEncryptedLikeField(encrypted, key)
-    if (isEncrypted && (RANGE_OPS.has(op) || TEXT_MATCH_OPS.has(op))) {
-      throw new FieldNotAggregatableError([`${relation.id}.${key}`], 'encrypted fields cannot be range- or text-filtered')
+    if (isEncrypted && (RANGE_OPS.has(op) || TEXT_MATCH_OPS.has(op) || isValueEquality(op, filter.value))) {
+      throw new FieldNotAggregatableError([`${relation.id}.${key}`], 'encrypted fields cannot be filtered by value')
     }
     return { field: { ref: `${relation.id}.${key}`, kind: declared.kind, source: 'rel', relIndex: index, column: key }, op: filter.op, value: filter.value }
   })

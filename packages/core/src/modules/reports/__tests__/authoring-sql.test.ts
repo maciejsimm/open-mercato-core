@@ -132,6 +132,13 @@ describe('cross filters', () => {
     await expect(prepareAggregatePlan(deps, request({ crossFilters: [cross] }))).rejects.toBeInstanceOf(FieldNotAggregatableError)
   })
 
+  test('equality conditions on encrypted related fields are refused, null checks stay allowed', async () => {
+    const eq: ResolvedCrossFilter = { ...withoutDeals, filters: [{ kind: 'literal', field: 'title', op: 'eq', value: 'x' }] }
+    await expect(prepareAggregatePlan(deps, request({ crossFilters: [eq] }))).rejects.toBeInstanceOf(FieldNotAggregatableError)
+    const isNull: ResolvedCrossFilter = { ...withoutDeals, filters: [{ kind: 'literal', field: 'title', op: 'is_null' }] }
+    await expect(prepareAggregatePlan(deps, request({ crossFilters: [isNull] }))).resolves.toBeTruthy()
+  })
+
   test('conditions on undeclared related columns are refused', async () => {
     const cross: ResolvedCrossFilter = { ...withoutDeals, filters: [{ kind: 'literal', field: 'tenant_id', op: 'eq', value: 'other' }] }
     await expect(prepareAggregatePlan(deps, request({ crossFilters: [cross] }))).rejects.toBeInstanceOf(FieldNotAggregatableError)

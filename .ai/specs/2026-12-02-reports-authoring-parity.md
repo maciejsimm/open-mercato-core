@@ -43,7 +43,7 @@ Users cannot express common business questions: "won or open deals in Q3", "orde
 ### Validation and ACL
 
 - Every field referenced in formulas, buckets, cross filters and joins goes through the field ACL at builder load, save and run (three-point contract).
-- Encrypted fields cannot appear in formulas, buckets, cross-filter conditions except equality where supported.
+- Encrypted fields cannot appear in formulas, buckets or cross-filter conditions (null checks excepted).
 - Formula parser: hand-written recursive descent or a small grammar; no `eval`, no SQL passthrough; fuzz tests.
 
 ## Data Models
@@ -110,7 +110,7 @@ Verification: reports jest suite (60 suites / 1008 tests, including `authoring-u
 - **Relative dates:** `on` = the anchor's natural period shifted by `offset unit`; `before` < target start; `after` ≥ end of the target period; `within` spans anchor → target inclusive. The `now` anchor and `hour` unit work on instants. Unknown timezones fall back to UTC.
 - **Flat lists with authoring features** (filter logic/OR, cross filters, joined or computed columns/sorts) page through a SQL detail statement (ids + computed/joined values, offset paging, `b.id` tiebreak); base fields are then hydrated through the QueryEngine by id so decryption and enrichment are unchanged. Plain flat lists keep the QueryEngine path and keyset cursors.
 - **Joined columns that are encrypted are denied** (SQL would read ciphertext).
-- **Cross filters:** conditions use declared, non-custom-field columns of the related dataset; equality on encrypted columns is allowed, range/text matches are denied. A related entity with row-level RBAC (`*.querying` subscribers) is refused rather than half-applied. Relations may declare a `through` link table (needed for companies ↔ deals via `customer_deal_companies`); its tenant/org/deleted_at columns are guarded when present.
+- **Cross filters:** conditions use declared, non-custom-field columns of the related dataset; equality, range and text matches on encrypted columns are denied (ciphertext never matches); null checks are allowed. A related entity with row-level RBAC (`*.querying` subscribers) is refused rather than half-applied. Relations may declare a `through` link table (needed for companies ↔ deals via `customer_deal_companies`); its tenant/org/deleted_at columns are guarded when present.
 - **Buckets:** value buckets compare as `::text IN (...)`; ranges use `value <= upTo`, first match wins.
 - **Formulas** additionally support `AND` / `OR` / `NOT`; `/` compiles to `nullif(divisor, 0)` (division by zero → null). Encrypted fields and `json` fields cannot be used.
 - **Summary formulas** run in JS over aggregated rows as JS numbers (money becomes a number); each may reference measure aliases and earlier summary aliases; `TODAY()` is not allowed. Chart `yFields` may name summary aliases.
