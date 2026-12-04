@@ -16,6 +16,10 @@
  *   (spec `2026-12-02-reports-dashboards-v2.md`): list visible dashboards with
  *   their tiles and filters, and run one tile (as the viewer or the
  *   dashboard's run-as user, with the viewer's field ACL intersected).
+ * - `reports.describe_dataset` — a dataset's visible fields, many-to-one joins
+ *   (`<joinId>.<field>` columns), one-to-many relations for cross filters and
+ *   the formula functions (spec `2026-12-02-reports-authoring-parity.md`), so an
+ *   authoring agent can build filter logic, buckets, formulas and cross filters.
  * - `reports.list_record_embeds` / `reports.create_record_embed` — record-page
  *   embeds (spec `2026-12-02-reports-record-page-embeds.md`): declared hosts,
  *   configured embeds, and adding one (mutation, approval required).
@@ -527,6 +531,61 @@ const createRecordEmbedTool: ReportsAiToolDefinition<CreateRecordEmbedInput> = {
   },
 }
 
+const describeDatasetInput = z.object({
+  datasetId: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/)
+    .describe('Dataset id (`<module>.<entity>`), e.g. `sales.orders`.'),
+})
+type DescribeDatasetInput = z.infer<typeof describeDatasetInput>
+
+type DatasetFieldBody = { key: string; labelKey?: string; kind: string; groupable?: boolean; aggregatable?: boolean; aggregations?: string[]; encrypted?: boolean }
+type DatasetDetailBody = {
+  id: string
+  labelKey?: string
+  aggregatable?: boolean
+  fields?: DatasetFieldBody[]
+  joins?: Array<{ id: string; dataset: string; cardinality: string; available?: boolean; fields?: DatasetFieldBody[] }>
+  relations?: Array<{ id: string; dataset: string; labelKey?: string; fields?: DatasetFieldBody[] }>
+  formulaFunctions?: string[]
+}
+
+const slimField = (field: DatasetFieldBody) => ({
+  key: field.key,
+  kind: field.kind,
+  ...(field.groupable === false ? { groupable: false } : {}),
+  ...(field.aggregatable === false ? { aggregatable: false } : {}),
+  ...(field.encrypted ? { encrypted: true } : {}),
+})
+
+const describeDatasetTool: ReportsAiToolDefinition<DescribeDatasetInput> = {
+  name: 'reports.describe_dataset',
+  displayName: 'Describe a report dataset',
+  description:
+    'Describes a reports dataset for authoring: its fields (only those the caller may see), its many-to-one joins (use `<joinId>.<field>` as a column, group key or filter field), its one-to-many relations (use as `crossFilters: [{ relation, with, filters }]` — "with / without related records"), and the functions formulas may call. Report definitions also accept `filterLogic` (e.g. `1 AND (2 OR 3)` over the 1-based filter positions), `relative_date` filters, `buckets`, row `formulas` (fields only) and `summaryFormulas` (measure aliases only), `showSubtotals` / `showGrandTotal` / `hideDetails` and `conditionalFormats`.',
+  inputSchema: describeDatasetInput as z.ZodType<DescribeDatasetInput>,
+  requiredFeatures: ['reports.view', 'reports.author'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = describeDatasetInput.parse(rawInput)
+    const response = await runnerFactory(ctx).run<DatasetDetailBody>({ method: 'GET', path: `/reports/datasets/${encodeURIComponent(input.datasetId)}` })
+    if (!response.success) throw failure(response, 'Failed to describe dataset')
+    const body = response.data
+    return {
+      id: body?.id ?? input.datasetId,
+      aggregatable: body?.aggregatable !== false,
+      fields: (body?.fields ?? []).map(slimField),
+      joins: (body?.joins ?? [])
+        .filter((join) => join.cardinality === 'many-to-one' && join.available !== false)
+        .map((join) => ({ id: join.id, dataset: join.dataset, fields: (join.fields ?? []).map(slimField) })),
+      relations: (body?.relations ?? []).map((relation) => ({ id: relation.id, dataset: relation.dataset, fields: (relation.fields ?? []).map(slimField) })),
+      formulaFunctions: body?.formulaFunctions ?? [],
+    }
+  },
+}
+
 export const aiTools: ReportsAiToolDefinition[] = [
   runReportTool as ReportsAiToolDefinition,
   getExecutionTool as ReportsAiToolDefinition,
@@ -536,6 +595,7 @@ export const aiTools: ReportsAiToolDefinition[] = [
   runDashboardTileTool as ReportsAiToolDefinition,
   listRecordEmbedsTool as ReportsAiToolDefinition,
   createRecordEmbedTool as ReportsAiToolDefinition,
+  describeDatasetTool as ReportsAiToolDefinition,
 ]
 
 export default aiTools

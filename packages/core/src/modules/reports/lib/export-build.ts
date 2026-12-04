@@ -108,9 +108,10 @@ function createRowWriter(
   result: ExecutionResult,
   flat: boolean,
   options: { sheetName?: string; sink?: ExportSink; maxRowsPerSheet?: number },
+  definition?: ReportDefinition,
 ): RowFileWriter {
   if (format === 'xlsx') {
-    return createXlsxFileWriter(xlsxColumnsFor(plan.columns, result.meta.columns), {
+    return createXlsxFileWriter(xlsxColumnsFor(plan.columns, result.meta.columns, definition?.conditionalFormats), {
       sheetName: options.sheetName,
       maxRowsPerSheet: options.maxRowsPerSheet,
     })
@@ -149,7 +150,7 @@ export async function buildReportRowsFile(
           if (!writer || !plan) {
             firstPage = page
             plan = planExportColumns(pickExportColumns(input.definition, page), page.meta.columns, options.translate)
-            writer = createRowWriter(format, plan, page, true, options)
+            writer = createRowWriter(format, plan, page, true, options, input.definition)
           }
           await writer.writeRows(page.rows.map(plan.mapRow))
           await options.onProgress?.(readSoFar, firstPage?.total ?? null)
@@ -159,7 +160,7 @@ export async function buildReportRowsFile(
       if (!writer) {
         const empty: ExecutionResult = { mode: 'sync', rows: [], total: 0, meta: { duration_ms: 0, truncated: false, cap: 0 } }
         plan = planExportColumns(pickExportColumns(input.definition, empty), undefined, options.translate)
-        writer = createRowWriter(format, plan, empty, true, options)
+        writer = createRowWriter(format, plan, empty, true, options, input.definition)
       }
       const finished: RowFileWriter = writer
       const body = await finished.finish()
@@ -188,7 +189,7 @@ export async function buildReportRowsFile(
     resolveFkLabels: false,
   })
   const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate)
-  const writer = createRowWriter(format, plan, result, false, options)
+  const writer = createRowWriter(format, plan, result, false, options, input.definition)
   try {
     await writer.writeRows(result.rows.map(plan.mapRow))
     await options.onProgress?.(result.rows.length, result.rows.length)

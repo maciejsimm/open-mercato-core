@@ -1,3 +1,5 @@
+import { cellTone, CONDITIONAL_FORMAT_TONES, TONE_FILE_COLORS } from './conditional-format'
+import type { ConditionalFormat, ConditionalFormatTone } from '@open-mercato/shared/modules/reports/dsl'
 import { createDeflateRaw, deflateRawSync, type DeflateRaw } from 'node:zlib'
 
 /**
@@ -22,6 +24,8 @@ export type XlsxColumn = {
   kind: XlsxCellKind
   /** Fraction digits for numeric columns. */
   precision?: number
+  /** Conditional formatting: matching cells get the rule's tone as a cell fill. */
+  conditionalFormat?: ConditionalFormat
 }
 
 export type XlsxSheetInput = {
@@ -203,6 +207,13 @@ const MAX_PRECISION = 6
 
 /** Style index per kind — matches the `cellXfs` order in styles.xml. */
 const STYLE = { general: 0, integer: 1, decimal: 2, date: 3, datetime: 4, header: 5, precisionBase: 6 } as const
+const BASE_STYLE_COUNT = STYLE.precisionBase + MAX_PRECISION + 1
+
+/** Base style repeated once per conditional-format tone (tone fill + font). */
+function tonedStyle(base: number, tone: ConditionalFormatTone | null): number {
+  if (!tone) return base
+  return BASE_STYLE_COUNT * (CONDITIONAL_FORMAT_TONES.indexOf(tone) + 1) + base
+}
 
 function precisionStyle(precision: number): number {
   return STYLE.precisionBase + Math.min(MAX_PRECISION, Math.max(0, Math.floor(precision)))
@@ -215,12 +226,19 @@ function numberStyle(column: XlsxColumn): number {
 }
 
 function renderCell(ref: string, value: unknown, column: XlsxColumn): string {
-  if (value === null || value === undefined || value === '') return ''
+  const tone = column.conditionalFormat ? cellTone(column.conditionalFormat, value) : null
+  if (value === null || value === undefined || value === '') {
+    return tone ? `<c r="${ref}" s="${tonedStyle(STYLE.general, tone)}"/>` : ''
+  }
+  const styleAttr = (base: number) => {
+    const style = tonedStyle(base, tone)
+    return style === 0 ? '' : ` s="${style}"`
+  }
   switch (column.kind) {
     case 'number':
     case 'money': {
       const n = toNumeric(value)
-      if (n !== null) return `<c r="${ref}" s="${numberStyle(column)}"><v>${n}</v></c>`
+      if (n !== null) return `<c r="${ref}"${styleAttr(numberStyle(column))}><v>${n}</v></c>`
       break
     }
     case 'date':
@@ -229,18 +247,18 @@ function renderCell(ref: string, value: unknown, column: XlsxColumn): string {
       if (d) {
         const serial = toExcelSerial(d)
         const style = column.kind === 'date' ? STYLE.date : STYLE.datetime
-        return `<c r="${ref}" s="${style}"><v>${column.kind === 'date' ? Math.floor(serial) : serial}</v></c>`
+        return `<c r="${ref}"${styleAttr(style)}><v>${column.kind === 'date' ? Math.floor(serial) : serial}</v></c>`
       }
       break
     }
     case 'boolean':
-      if (typeof value === 'boolean') return `<c r="${ref}" t="b"><v>${value ? 1 : 0}</v></c>`
+      if (typeof value === 'boolean') return `<c r="${ref}"${styleAttr(STYLE.general)} t="b"><v>${value ? 1 : 0}</v></c>`
       break
     default:
       break
   }
   const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
-  return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`
+  return `<c r="${ref}"${styleAttr(STYLE.general)} t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`
 }
 
 function sheetHead(columns: readonly XlsxColumn[]): string {
@@ -281,25 +299,35 @@ function stylesXml(): string {
   const precisionFormats = Array.from({ length: MAX_PRECISION + 1 }, (_, p) =>
     `<numFmt numFmtId="${165 + p}" formatCode="${p === 0 ? '#,##0' : `#,##0.${'0'.repeat(p)}`}"/>`,
   ).join('')
-  const precisionXfs = Array.from({ length: MAX_PRECISION + 1 }, (_, p) =>
-    `<xf numFmtId="${165 + p}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`,
-  ).join('')
+  const baseXfs = (fontId: number, fillId: number) => {
+    const apply = fillId ? ` applyFill="1"` : ''
+    const font = fontId ? ` applyFont="1"` : ''
+    return (
+      `<xf numFmtId="0" fontId="${fontId}" fillId="${fillId}" borderId="0" xfId="0"${apply}${font}/>` +
+      `<xf numFmtId="3" fontId="${fontId}" fillId="${fillId}" borderId="0" xfId="0" applyNumberFormat="1"${apply}${font}/>` +
+      `<xf numFmtId="4" fontId="${fontId}" fillId="${fillId}" borderId="0" xfId="0" applyNumberFormat="1"${apply}${font}/>` +
+      `<xf numFmtId="14" fontId="${fontId}" fillId="${fillId}" borderId="0" xfId="0" applyNumberFormat="1"${apply}${font}/>` +
+      `<xf numFmtId="164" fontId="${fontId}" fillId="${fillId}" borderId="0" xfId="0" applyNumberFormat="1"${apply}${font}/>` +
+      `<xf numFmtId="0" fontId="${fontId === 0 ? 1 : fontId}" fillId="${fillId}" borderId="0" xfId="0" applyFont="1"${apply}/>` +
+      Array.from({ length: MAX_PRECISION + 1 }, (_, p) =>
+        `<xf numFmtId="${165 + p}" fontId="${fontId}" fillId="${fillId}" borderId="0" xfId="0" applyNumberFormat="1"${apply}${font}/>`,
+      ).join('')
+    )
+  }
+  const toneFonts = CONDITIONAL_FORMAT_TONES.map((tone) => `<font><sz val="11"/><color rgb="FF${TONE_FILE_COLORS[tone].text}"/><name val="Calibri"/></font>`).join('')
+  const toneFills = CONDITIONAL_FORMAT_TONES.map((tone) => `<fill><patternFill patternType="solid"><fgColor rgb="FF${TONE_FILE_COLORS[tone].fill}"/><bgColor indexed="64"/></patternFill></fill>`).join('')
+  const toneXfs = CONDITIONAL_FORMAT_TONES.map((_, index) => baseXfs(2 + index, 2 + index)).join('')
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
     `<numFmts count="${MAX_PRECISION + 2}"><numFmt numFmtId="164" formatCode="yyyy-mm-dd hh:mm"/>${precisionFormats}</numFmts>` +
-    '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
-    '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+    `<fonts count="${2 + CONDITIONAL_FORMAT_TONES.length}"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font>${toneFonts}</fonts>` +
+    `<fills count="${2 + CONDITIONAL_FORMAT_TONES.length}"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${toneFills}</fills>` +
     '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-    `<cellXfs count="${STYLE.precisionBase + MAX_PRECISION + 1}">` +
-    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
-    '<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-    '<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-    '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-    '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
-    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
-    precisionXfs +
+    `<cellXfs count="${BASE_STYLE_COUNT * (CONDITIONAL_FORMAT_TONES.length + 1)}">` +
+    baseXfs(0, 0) +
+    toneXfs +
     '</cellXfs></styleSheet>'
   )
 }

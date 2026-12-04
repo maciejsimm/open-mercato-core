@@ -15,7 +15,7 @@ import { canRunReport, loadScopedReport } from './report-access'
 import { classifyRunError } from './run-errors'
 import { mergeTileParams } from './dashboard-params'
 import { appendDefinitionFilters, tileFilterConditions, type AppliedDashboardFilters } from './dashboard-filters'
-import { bindFiltersToParameters, resolveParameters } from './parameters'
+import { bindDefinitionFilters } from './execute'
 import {
   TileConfigError,
   buildSingleMeasureDefinition,
@@ -265,9 +265,13 @@ async function runMeasureTile(
   const filterState = { applied: applied.applied, ignored: applied.ignored }
 
   // Bind parameters up front so the comparison can shift concrete date bounds.
-  const bound: FilterExpr[] = bindFiltersToParameters(
-    [...reportDefinition.filters, ...applied.filters],
-    resolveParameters(params, parameterDefs ?? dataset.parameters, ctx.now),
+  const bound: FilterExpr[] = bindDefinitionFilters(
+    {
+      definition: appendDefinitionFilters(reportDefinition, applied.filters),
+      dataset,
+      params,
+      parameterDefs: parameterDefs ?? dataset.parameters,
+    },
     ctx.now,
   )
   const definition = buildSingleMeasureDefinition(reportDefinition, alias, bound)

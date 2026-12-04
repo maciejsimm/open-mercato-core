@@ -1,3 +1,5 @@
+import type { ConditionalFormatTone } from '@open-mercato/shared/modules/reports/dsl'
+import { TONE_FILE_COLORS } from '../conditional-format'
 /**
  * Print HTML for report and dashboard PDFs. Pure string builders: no
  * scripts, no external resources (the renderer blocks network and runs
@@ -67,7 +69,7 @@ export type PdfTable = {
   headers: string[]
   /** Right-align these column indexes (numbers, money). */
   numericColumns: number[]
-  rows: Array<{ cells: string[]; emphasis?: boolean }>
+  rows: Array<{ cells: string[]; emphasis?: boolean; tones?: Array<ConditionalFormatTone | null> }>
   shown: number
   total: number
 }
@@ -154,7 +156,13 @@ export function renderTable(table: PdfTable, labels: PdfLabels): string {
     .join('')
   const body = table.rows
     .map((row) => {
-      const cells = row.cells.map((cell, i) => `<td${numeric.has(i) ? ' class="num"' : ''}>${escapeHtml(cell)}</td>`).join('')
+      const cells = row.cells
+        .map((cell, i) => {
+          const tone = row.tones?.[i]
+          const style = tone ? ` style="background:#${TONE_FILE_COLORS[tone].fill};color:#${TONE_FILE_COLORS[tone].text}"` : ''
+          return `<td${numeric.has(i) ? ' class="num"' : ''}${style}>${escapeHtml(cell)}</td>`
+        })
+        .join('')
       return `<tr${row.emphasis ? ' class="emphasis"' : ''}>${cells}</tr>`
     })
     .join('')

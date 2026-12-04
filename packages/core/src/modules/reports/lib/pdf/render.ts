@@ -7,7 +7,14 @@ import {
   type PdfRendererService,
 } from '@open-mercato/shared/lib/pdf/renderer'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ConditionalFormatTone } from '@open-mercato/shared/modules/reports/dsl'
+import { TONE_FILE_COLORS } from '../conditional-format'
 import { interpolate, type PdfBlock, type PdfCriterion, type PdfLabels, type PdfPageSize, type PdfTable } from './html'
+
+function hexColor(hex: string): ReturnType<typeof rgb> {
+  const value = Number.parseInt(hex, 16)
+  return rgb(((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255)
+}
 
 const logger = createLogger('reports').child({ component: 'pdf' })
 
@@ -136,14 +143,18 @@ export async function buildFallbackPdf(content: FallbackPdfContent): Promise<Uin
     const size = table.headers.length > 10 ? 6.5 : 8
     const rowHeight = size + 5
     const numeric = new Set(table.numericColumns)
-    const drawRow = (cells: string[], rowFont: PDFFont) => {
+    const drawRow = (cells: string[], rowFont: PDFFont, tones?: Array<ConditionalFormatTone | null>) => {
       ensure(rowHeight)
       cells.forEach((cell, i) => {
+        const tone = tones?.[i]
+        if (tone) {
+          page.drawRectangle({ x: margin + columnWidth * i, y: y - rowHeight + 2, width: columnWidth, height: rowHeight, color: hexColor(TONE_FILE_COLORS[tone].fill) })
+        }
         const value = fit(cell, rowFont, size, columnWidth - 4)
         const x = numeric.has(i)
           ? margin + columnWidth * (i + 1) - 2 - rowFont.widthOfTextAtSize(value, size)
           : margin + columnWidth * i + 2
-        page.drawText(value, { x, y: y - size, size, font: rowFont })
+        page.drawText(value, { x, y: y - size, size, font: rowFont, ...(tone ? { color: hexColor(TONE_FILE_COLORS[tone].text) } : {}) })
       })
       y -= rowHeight
     }
@@ -157,7 +168,7 @@ export async function buildFallbackPdf(content: FallbackPdfContent): Promise<Uin
         newPage()
         drawHeader()
       }
-      drawRow(row.cells, row.emphasis ? bold : font)
+      drawRow(row.cells, row.emphasis ? bold : font, row.tones)
     }
     if (table.total > table.shown) {
       y -= 4

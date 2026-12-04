@@ -7,6 +7,7 @@ import type {
   ReportDefinition,
 } from '@open-mercato/shared/modules/reports/dsl'
 import { readFieldValue } from '../aggregator'
+import { cellTone, conditionalFormatMap } from '../conditional-format'
 import { buildChartRenderPlan, chartPaletteFor, formatChartRenderPlan, type ChartSpec } from '../chart-spec'
 import { describeField } from '../columns'
 import type { ExecutionResult } from '../execute'
@@ -176,7 +177,8 @@ export function describeCriteria(input: {
 const NUMERIC_KINDS = new Set(['integer', 'float', 'money', 'pivot_cell'])
 
 function columnHeader(key: string, column: ReportColumnDescriptor | undefined, translate: Translate): string {
-  return column?.labelKey ? translate(column.labelKey, humanizeHeader(key)) : humanizeHeader(key)
+  if (column?.labelKey) return translate(column.labelKey, humanizeHeader(key))
+  return column?.label ?? humanizeHeader(key)
 }
 
 /** Display table for a result: formatted cells, capped rows (and pivot columns), subtotal rows emphasised. */
@@ -195,13 +197,16 @@ export function buildPdfTable(input: {
   const keys = input.maxColumns && allKeys.length > input.maxColumns ? allKeys.slice(0, input.maxColumns) : allKeys
   const columns = keys.map((key) => findColumn(result.meta.columns, key))
   const rows = result.rows.slice(0, input.maxRows)
+  const formats = conditionalFormatMap(input.definition.conditionalFormats)
+  const toned = keys.some((key) => formats.has(key))
   return {
     headers: keys.map((key, i) => columnHeader(key, columns[i], translate)),
     numericColumns: columns.flatMap((column, i) => (column && NUMERIC_KINDS.has(column.kind) ? [i] : [])),
     rows: rows.map((row) => {
       const level = typeof row._level === 'number' ? row._level : 0
       return {
-        emphasis: level > 0 || row._other === true,
+        emphasis: level !== 0 || row._other === true,
+        ...(toned ? { tones: keys.map((key) => cellTone(formats.get(key), readFieldValue(row, key))) } : {}),
         cells: keys.map((key, i) =>
           formatReportValue(readFieldValue(row, key), columns[i], {
             locale: input.locale,

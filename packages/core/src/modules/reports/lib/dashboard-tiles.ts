@@ -54,7 +54,15 @@ export function findMeasure(definition: ReportDefinition, alias: string): Measur
 export function buildSingleMeasureDefinition(definition: ReportDefinition, alias: string, filters?: FilterExpr[]): ReportDefinition {
   const measure = findMeasure(definition, alias)
   if (!measure) throw new TileConfigError('measure_not_found', `Measure '${alias}' is not part of the report`)
-  return { type: 'summary', measures: [{ ...measure, alias }], filters: filters ?? definition.filters }
+  return {
+    type: 'summary',
+    measures: [{ ...measure, alias }],
+    filters: filters ?? definition.filters,
+    ...(filters === undefined && definition.filterLogic ? { filterLogic: definition.filterLogic } : {}),
+    ...(definition.crossFilters?.length ? { crossFilters: definition.crossFilters } : {}),
+    ...(definition.buckets?.length ? { buckets: definition.buckets } : {}),
+    ...(definition.formulas?.length ? { formulas: definition.formulas } : {}),
+  }
 }
 
 export class TileConfigError extends Error {

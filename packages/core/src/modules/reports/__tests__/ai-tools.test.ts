@@ -44,6 +44,7 @@ describe('reports AI tools', () => {
       'reports.run_dashboard_tile',
       'reports.list_record_embeds',
       'reports.create_record_embed',
+      'reports.describe_dataset',
     ])
     expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
@@ -208,5 +209,39 @@ describe('reports AI tools', () => {
       },
     })
     expect(result).toEqual({ embedId: 'e9', collapsed: true, unindexedFields: ['customer_id'] })
+  })
+
+  it('describe_dataset slims the dataset for authoring and drops unavailable / one-to-many joins', async () => {
+    const run = stubRunner([
+      {
+        success: true,
+        statusCode: 200,
+        data: {
+          id: 'customers.entities',
+          aggregatable: true,
+          fields: [{ key: 'display_name', labelKey: 'x', kind: 'text', groupable: true }, { key: 'email', kind: 'text', encrypted: true, groupable: false }],
+          joins: [
+            { id: 'owner', dataset: 'auth.users', cardinality: 'many-to-one', available: true, fields: [{ key: 'name', kind: 'text' }] },
+            { id: 'gone', dataset: 'x.y', cardinality: 'many-to-one', available: false, fields: [] },
+            { id: 'lines', dataset: 'a.b', cardinality: 'one-to-many', fields: [] },
+          ],
+          relations: [{ id: 'company_deals', dataset: 'customers.deals', labelKey: 'x', fields: [{ key: 'status', kind: 'enum' }] }],
+          formulaFunctions: ['IF', 'ROUND'],
+        },
+      },
+    ])
+    const tool = aiTools.find((entry) => entry.name === 'reports.describe_dataset')!
+    expect(tool.requiredFeatures).toEqual(['reports.view', 'reports.author'])
+    const result = await tool.handler({ datasetId: 'customers.entities' }, ctx)
+    expect(run).toHaveBeenCalledWith({ method: 'GET', path: '/reports/datasets/customers.entities' })
+    expect(result).toEqual({
+      id: 'customers.entities',
+      aggregatable: true,
+      fields: [{ key: 'display_name', kind: 'text' }, { key: 'email', kind: 'text', groupable: false, encrypted: true }],
+      joins: [{ id: 'owner', dataset: 'auth.users', fields: [{ key: 'name', kind: 'text' }] }],
+      relations: [{ id: 'company_deals', dataset: 'customers.deals', fields: [{ key: 'status', kind: 'enum' }] }],
+      formulaFunctions: ['IF', 'ROUND'],
+    })
+    await expect(tool.handler({ datasetId: 'bad id; drop' }, ctx)).rejects.toThrow()
   })
 })

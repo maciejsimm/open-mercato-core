@@ -1,6 +1,7 @@
+import { conditionalFormatMap } from './conditional-format'
 import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
-import type { ReportColumnDescriptor } from '@open-mercato/shared/modules/reports/dsl'
+import type { ConditionalFormat, ReportColumnDescriptor } from '@open-mercato/shared/modules/reports/dsl'
 import {
   defaultExportFilename,
   formatCsvCell,
@@ -172,8 +173,10 @@ export function planExportColumns(
 ): ExportColumnPlan {
   const byKey = new Map((descriptors ?? []).map((descriptor) => [descriptor.key, descriptor]))
   const headerFor = (column: CrudExportColumn): string => {
-    const labelKey = byKey.get(column.field)?.labelKey
-    return translate && labelKey ? translate(labelKey, column.header) : column.header
+    const descriptor = byKey.get(column.field)
+    const labelKey = descriptor?.labelKey
+    if (translate && labelKey) return translate(labelKey, column.header)
+    return descriptor?.label ?? column.header
   }
   const present = new Set(baseColumns.map((c) => c.field))
   const extra: Array<{ after: string; field: string; value: (row: Record<string, unknown>) => unknown }> = []
@@ -220,15 +223,19 @@ function withCurrencyColumns(
 export function xlsxColumnsFor(
   columns: readonly CrudExportColumn[],
   descriptors: readonly ReportColumnDescriptor[] | undefined,
+  conditionalFormats?: readonly ConditionalFormat[],
 ): XlsxColumn[] {
   const byKey = new Map((descriptors ?? []).map((c) => [c.key, c]))
+  const formats = conditionalFormatMap(conditionalFormats)
   return columns.map((column) => {
     const descriptor = byKey.get(column.field)
+    const conditionalFormat = formats.get(column.field)
     return {
       key: column.field,
       header: column.header,
       kind: xlsxKind(descriptor?.kind),
       precision: descriptor?.format?.precision,
+      ...(conditionalFormat ? { conditionalFormat } : {}),
     }
   })
 }
@@ -251,7 +258,7 @@ export function serializeReportResult(
   if (format === 'xlsx') {
     const body = buildXlsx({
       sheetName: options.sheetName,
-      columns: xlsxColumnsFor(columns, result.meta.columns),
+      columns: xlsxColumnsFor(columns, result.meta.columns, definition.conditionalFormats),
       rows,
     })
     return { body, contentType: XLSX_CONTENT_TYPE, fileExtension: 'xlsx' }
