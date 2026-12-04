@@ -7,6 +7,7 @@ import { findColumn, formatReportValue } from '../../../lib/format'
 import { ReportChart } from '../../ReportChart'
 import { TruncationNotice } from '../../TruncationNotice'
 import { readFkLabels } from '../../run-result'
+import { TONE_CELL_CLASSES, cellTone, conditionalFormatMap } from '../../../lib/conditional-format'
 
 export type ReportRunMeta = {
   fields?: string[]
@@ -71,6 +72,7 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
   const timeZone = React.useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, [])
   const columnFormats = definition?.columnFormats
   const mixed = React.useMemo(() => new Set(meta?.mixedCurrencyColumns ?? []), [meta?.mixedCurrencyColumns])
+  const tones = React.useMemo(() => conditionalFormatMap(definition?.conditionalFormats), [definition?.conditionalFormats])
 
   const format = React.useCallback(
     (value: unknown, key: string, row?: Record<string, unknown>) =>
@@ -88,7 +90,8 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
   const label = React.useCallback(
     (key: string) => {
       const column = findColumn(meta?.columns, key)
-      return column?.labelKey ? t(column.labelKey, key) : key
+      if (column?.labelKey) return t(column.labelKey, column.label ?? key)
+      return column?.label ?? key
     },
     [meta?.columns, t],
   )
@@ -143,7 +146,7 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
               onClick={onDrillRow ? () => onDrillRow(row) : undefined}
             >
               {keys.map((key) => (
-                <td key={key} className="px-3 py-1.5 align-top">{format(row[key], key, row)}</td>
+                <td key={key} className={`px-3 py-1.5 align-top ${toneClass(tones.get(key), row[key])}`.trim()}>{format(row[key], key, row)}</td>
               ))}
             </tr>
           ))}
@@ -154,3 +157,8 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
 }
 
 export default ReportResultView
+
+function toneClass(format: Parameters<typeof cellTone>[0], value: unknown): string {
+  const tone = cellTone(format, value)
+  return tone ? TONE_CELL_CLASSES[tone] : ''
+}

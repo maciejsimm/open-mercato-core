@@ -55,6 +55,7 @@ import {
   measureAlias,
   type ChartKind,
   type ColumnFormats,
+  type DateGranularity,
   type DateRangeToken,
   type FieldFormat,
   type FilterOp,
@@ -71,18 +72,31 @@ import {
   switchDefinitionType,
   type BuilderChartSpec,
   type BuilderDateRangeFilter,
-  type BuilderDefinition,
-  type BuilderFilter,
   type BuilderLiteralFilter,
-  type ChartDefinition,
   type DraftStash,
-  type FlatListDefinition,
-  type GroupedDefinition,
-  type PivotDefinition,
-  type SummaryDefinition,
 } from '../../../lib/definition-migrate'
 import { ResultTable, buildSeriesLabels, measureLabel } from './components/ResultView'
 import { SortEditor } from './components/SortEditor'
+import { resultFieldLabel } from './components/ResultView'
+import {
+  asBuilderDefinition,
+  buildRunRequestBody,
+  carryAuthoringExtras,
+  computedFieldRows,
+  defaultRelativeDateFilter,
+  describeRelativeDate,
+  parseAuthoringExtras,
+  parseAuthoringFilters,
+  setConditionalFormat,
+  showRecordsDrill,
+  withExtra,
+  type AuthoringDefinition,
+  type AuthoringFilter,
+} from './components/authoring-helpers'
+import { FilterLogicInput, FilterNumberBadge, RelativeDateEditor } from './components/FilterAuthoring'
+import { ComputedFieldsPanel } from './components/ComputedFieldsPanel'
+import { CrossFiltersSection, type DatasetRelationOption, type RelationField } from './components/CrossFiltersSection'
+import { GroupedTotalsOptions } from './components/GroupedTotalsOptions'
 import { PerformanceSettings } from './components/PerformanceSettings'
 import {
   buildPreviewRequestBody,
@@ -121,14 +135,14 @@ type ChartType = ChartKind
 type SortShape = Sort
 type LiteralFilter = BuilderLiteralFilter
 type DateRangeFilter = BuilderDateRangeFilter
-type FilterShape = BuilderFilter
+type FilterShape = AuthoringFilter
 type ChartSpec = BuilderChartSpec
-type FlatListDef = FlatListDefinition
-type GroupedDef = GroupedDefinition
-type PivotDef = PivotDefinition
-type ChartDef = ChartDefinition
-type SummaryDef = SummaryDefinition
-type Definition = BuilderDefinition
+type Definition = AuthoringDefinition
+type FlatListDef = Extract<Definition, { type: 'flat_list' }>
+type GroupedDef = Extract<Definition, { type: 'grouped' }>
+type PivotDef = Extract<Definition, { type: 'pivot' }>
+type ChartDef = Extract<Definition, { type: 'chart' }>
+type SummaryDef = Extract<Definition, { type: 'summary' }>
 
 type ReportDetail = {
   id: string
@@ -150,6 +164,11 @@ type EnumOption = string | number | { value: string | number; labelKey?: string 
 type DatasetFieldRow = {
   key: string
   labelKey: string
+  /** Author label (computed) or qualified joined-field label. */
+  label?: string
+  /** Field-list group heading (joined dataset label or computed fields); base fields have none. */
+  group?: string
+  encrypted?: boolean
   kind: string
   sortable?: boolean
   filterable?: boolean
@@ -178,6 +197,8 @@ type DatasetDetail = {
   entityType: string
   fields: DatasetFieldRow[]
   hiddenFieldPaths?: string[]
+  joins?: Array<{ id: string; labelKey?: string | null; available?: boolean; fields?: DatasetFieldRow[] }>
+  relations?: DatasetRelationOption[]
 }
 
 type ReportRunResponse = {
@@ -268,7 +289,8 @@ function parseDefinition(raw: unknown, fallbackType: ReportType): Definition {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const columnFormats = parseColumnFormats(obj.columnFormats)
   const parsed = parseDefinitionSlots(obj, fallbackType)
-  return columnFormats ? { ...parsed, columnFormats } : parsed
+  const extras = parseAuthoringExtras(obj, parsed.type)
+  return { ...parsed, ...(columnFormats ? { columnFormats } : {}), ...extras } as Definition
 }
 
 function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: ReportType): Definition {
@@ -278,7 +300,7 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
     return {
       type,
       fields: asArray<string>(obj.fields).filter((f) => typeof f === 'string' && f.length > 0),
-      filters: asArray<FilterShape>(obj.filters),
+      filters: parseAuthoringFilters(obj.filters),
       sort: asArray<SortShape>(obj.sort).filter((s) => s && typeof s.field === 'string'),
       limit: typeof obj.limit === 'number' && obj.limit > 0 ? obj.limit : undefined,
     }
@@ -289,7 +311,7 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
       fields: asArray<string>(obj.fields).filter((f) => typeof f === 'string' && f.length > 0),
       groupBy: asArray<string>(obj.groupBy).filter((f) => typeof f === 'string' && f.length > 0),
       measures: asArray<MeasureExpr>(obj.measures).filter((m) => m && typeof m.field === 'string'),
-      filters: asArray<FilterShape>(obj.filters),
+      filters: parseAuthoringFilters(obj.filters),
       sort: asArray<SortShape>(obj.sort).filter((s) => s && typeof s.field === 'string'),
       limit: typeof obj.limit === 'number' && obj.limit > 0 ? obj.limit : undefined,
     }
@@ -303,7 +325,7 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
       rows: asArray<string>(obj.rows).filter((f) => typeof f === 'string' && f.length > 0),
       cols: asArray<string>(obj.cols).filter((f) => typeof f === 'string' && f.length > 0),
       value: rawValue && typeof rawValue.field === 'string' ? rawValue : null,
-      filters: asArray<FilterShape>(obj.filters),
+      filters: parseAuthoringFilters(obj.filters),
     }
   }
   if (type === 'chart') {
@@ -320,7 +342,7 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
         stacked: typeof rawChart.stacked === 'boolean' ? rawChart.stacked : undefined,
         showLegend: typeof rawChart.showLegend === 'boolean' ? rawChart.showLegend : undefined,
       },
-      filters: asArray<FilterShape>(obj.filters),
+      filters: parseAuthoringFilters(obj.filters),
       groupBy: asArray<string>(obj.groupBy).filter((f) => typeof f === 'string'),
       measures: asArray<MeasureExpr>(obj.measures).filter((m) => m && typeof m.field === 'string'),
       limit: typeof obj.limit === 'number' && obj.limit > 0 ? obj.limit : undefined,
@@ -329,7 +351,7 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
   return {
     type: 'summary',
     measures: asArray<MeasureExpr>(obj.measures).filter((m) => m && typeof m.field === 'string'),
-    filters: asArray<FilterShape>(obj.filters),
+    filters: parseAuthoringFilters(obj.filters),
   }
 }
 
@@ -615,7 +637,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
 
   const [name, setName] = React.useState('')
   const [description, setDescription] = React.useState('')
-  const [definition, setDefinition] = React.useState<Definition>(defaultDefinition('flat_list'))
+  const [definition, setDefinition] = React.useState<Definition>(defaultDefinition('flat_list') as Definition)
   const [parameters, setParameters] = React.useState<ParameterDef[]>([])
   const [isSaving, setIsSaving] = React.useState(false)
   const [isRunning, setIsRunning] = React.useState(false)
@@ -643,9 +665,11 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   const [resultCursor, setResultCursor] = React.useState<{ executionId: string | null; cursor: string | null } | null>(null)
   const [isLoadingMore, setIsLoadingMore] = React.useState(false)
   const [isCounting, setIsCounting] = React.useState(false)
-  const [drill, setDrill] = React.useState<{ filters: DrillFilter[]; fromRunAs: boolean } | null>(null)
+  const [drill, setDrill] = React.useState<{ filters: DrillFilter[]; fromRunAs: boolean; records?: boolean } | null>(null)
   const drillRef = React.useRef<DrillFilter[]>([])
   drillRef.current = drill?.filters ?? []
+  const recordsRef = React.useRef(false)
+  recordsRef.current = drill?.records === true
   const pollCancelled = React.useRef(false)
   React.useEffect(() => () => { pollCancelled.current = true }, [])
   const reportsFeatures = useReportsFeatures()
@@ -774,7 +798,27 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     return () => window.clearTimeout(handle)
   }, [isLoading, reportId])
 
-  const datasetFields = dataset?.fields ?? []
+  const definitionBuckets = definition.buckets
+  const definitionFormulas = definition.formulas
+  const datasetFields = React.useMemo<DatasetFieldRow[]>(() => {
+    const base = dataset?.fields ?? []
+    const joined: DatasetFieldRow[] = []
+    for (const join of dataset?.joins ?? []) {
+      if (join.available === false || !join.fields?.length) continue
+      const joinLabel = join.labelKey ? t(join.labelKey, join.id) : join.id
+      for (const field of join.fields) {
+        joined.push({
+          ...field,
+          key: `${join.id}.${field.key}`,
+          label: `${joinLabel} › ${resultFieldLabel(field, t)}`,
+          group: joinLabel,
+        })
+      }
+    }
+    const computedGroup = t('reports.authoring.computed.group', 'Computed fields')
+    const computed = computedFieldRows({ buckets: definitionBuckets, formulas: definitionFormulas }).map((row) => ({ ...row, group: computedGroup }))
+    return [...base, ...joined, ...computed]
+  }, [dataset, definitionBuckets, definitionFormulas, t])
   const canEdit = report?.permission === 'edit' && reportsFeatures.canAuthor
   React.useEffect(() => {
     if (!report || reportsFeatures.isLoading || initialModeApplied.current) return
@@ -789,7 +833,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
 
   const applyDefinition = React.useCallback((update: (prev: Definition) => Definition) => {
     setDefinition((prev) => {
-      const next = reconcileChartDefinition(prev, update(prev))
+      const next = reconcileChartDefinition(asBuilderDefinition(prev), asBuilderDefinition(update(prev))) as unknown as Definition
       if (next !== prev) editRevision.current += 1
       return next
     })
@@ -858,9 +902,9 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
 
   const handleTypeChange = React.useCallback((next: ReportType) => {
     if (!canEdit) return
-    const result = switchDefinitionType(definition, next, draftStash.current, editRevision.current)
+    const result = switchDefinitionType(asBuilderDefinition(definition), next, draftStash.current, editRevision.current)
     draftStash.current = result.stash
-    setDefinition(result.definition)
+    setDefinition(carryAuthoringExtras(definition, result.definition as unknown as Definition))
     if (result.dropped.length > 0) {
       flash(buildTypeSwitchMessage(next, result.dropped, fieldByKey, t), 'warning')
     }
@@ -877,6 +921,10 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       else delete next.columnFormats
       return next
     })
+  }, [applyDefinition])
+
+  const handleConditionalFormatChange = React.useCallback((key: string, rules: Parameters<typeof setConditionalFormat>[2]) => {
+    applyDefinition((prev) => withExtra(prev, 'conditionalFormats', setConditionalFormat(prev.conditionalFormats, key, rules)))
   }, [applyDefinition])
 
   const handleSave = React.useCallback(async () => {
@@ -982,7 +1030,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ mode, tier: 'run', params: buildRunParams(parameters, runParamValues), ...(drillRef.current.length ? { drill: drillRef.current } : {}) }),
+          body: JSON.stringify(buildRunRequestBody({ mode, params: buildRunParams(parameters, runParamValues), drill: drillRef.current, records: recordsRef.current })),
         },
       )
       if (!call.ok) {
@@ -1098,7 +1146,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       const call = await apiCall<ReportRunResponse>(`/api/reports/reports/${encodeURIComponent(report.id)}/run`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mode: 'sync', tier: 'run', cursor: resultCursor.cursor, params: buildRunParams(parameters, runParamValues), ...(drillRef.current.length ? { drill: drillRef.current } : {}) }),
+        body: JSON.stringify(buildRunRequestBody({ mode: 'sync', cursor: resultCursor.cursor, params: buildRunParams(parameters, runParamValues), drill: drillRef.current, records: recordsRef.current })),
       })
       if (!call.ok || call.result?.mode === 'async') throw new Error(runErrorMessage(readRunError(call.result), t) ?? t('reports.detail.error.run', 'Failed to run report.'))
       const nextMeta = readRunTierMeta(call.result)
@@ -1168,9 +1216,30 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   const clearDrill = React.useCallback(() => {
     setDrill(null)
     drillRef.current = []
+    recordsRef.current = false
     if (typeof window !== 'undefined') router.replace(`/backend/reports/${encodeURIComponent(reportId)}`)
     setDrillRunPending(true)
   }, [reportId, router])
+
+  const savedDefinition = React.useMemo(() => (report ? parseDefinition(report.definition, report.type) : null), [report])
+  const showRecordsGroupKeys = savedDefinition?.type === 'grouped' ? savedDefinition.groupBy : null
+  const showRecordsGranularity = React.useMemo(() => {
+    const raw = report?.definition && typeof report.definition === 'object' ? (report.definition as { granularity?: unknown }).granularity : undefined
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, DateGranularity>) : undefined
+  }, [report])
+  const handleShowRecords = React.useCallback((row: Record<string, unknown>) => {
+    if (!showRecordsGroupKeys) return
+    const filters = showRecordsDrill(row, showRecordsGroupKeys, showRecordsGranularity)
+    if (!filters) return
+    setDrill({ filters, fromRunAs: false, records: true })
+    drillRef.current = filters
+    recordsRef.current = true
+    setDrillRunPending(true)
+  }, [showRecordsGranularity, showRecordsGroupKeys])
+  const canShowRecords = React.useCallback(
+    (row: Record<string, unknown>) => !!showRecordsGroupKeys && showRecordsDrill(row, showRecordsGroupKeys, showRecordsGranularity) !== null,
+    [showRecordsGranularity, showRecordsGroupKeys],
+  )
 
   const handleEditAgain = React.useCallback(() => {
     pollCancelled.current = true
@@ -1208,7 +1277,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   const previewToken = React.useRef(0)
   const previewDatasetId = report?.datasetId ?? null
   const previewBody = React.useMemo(
-    () => (previewDatasetId ? buildPreviewRequestBody(previewDatasetId, definition, parameters) : null),
+    () => (previewDatasetId ? buildPreviewRequestBody(previewDatasetId, asBuilderDefinition(definition), parameters) : null),
     [definition, parameters, previewDatasetId],
   )
   const previewBodyRef = React.useRef(previewBody)
@@ -1217,7 +1286,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   // order) keep the hash, so they re-render the current rows without a query.
   const previewShapeKey = React.useMemo(
     () => (previewDatasetId
-      ? queryShapeHash({ datasetId: previewDatasetId, definition: definition as unknown as Parameters<typeof queryShapeHash>[0]['definition'], parameters: previewParameters(definition.filters, parameters) })
+      ? queryShapeHash({ datasetId: previewDatasetId, definition: definition as unknown as Parameters<typeof queryShapeHash>[0]['definition'], parameters: previewParameters(asBuilderDefinition(definition).filters, parameters) })
       : null),
     [definition, parameters, previewDatasetId],
   )
@@ -1400,6 +1469,9 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                     definition={definition}
                     parameters={parameters}
                     fields={datasetFields}
+                    datasetId={report.datasetId}
+                    recordsLabel={dataset ? t(dataset.labelKey, dataset.id) : report.datasetId}
+                    relations={dataset?.relations ?? []}
                     canEdit={canEdit}
                     onDefinitionChange={(next) => applyDefinition(() => next)}
                     onParametersChange={(next) => { setParameters(next); markDirty() }}
@@ -1413,6 +1485,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                     viewMode="edit"
                     fieldByKey={fieldByKey}
                     onColumnFormatChange={canEdit ? handleColumnFormatChange : undefined}
+                    onConditionalFormatChange={canEdit ? handleConditionalFormatChange : undefined}
                     tierMeta={previewTierMeta}
                     toolbar={(
                       <div className="flex items-center gap-2">
@@ -1454,7 +1527,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                   <div className="pointer-events-none flex max-w-xs items-center gap-2 rounded-md border border-primary bg-popover px-3 py-2 text-sm shadow-lg">
                     <GripVertical className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <div className="flex min-w-0 flex-col">
-                      <span className="truncate font-medium">{t(activeDragField.labelKey, activeDragField.key)}</span>
+                      <span className="truncate font-medium">{resultFieldLabel(activeDragField, t)}</span>
                       <span className="truncate font-mono text-xs text-muted-foreground">{activeDragField.key}</span>
                     </div>
                   </div>
@@ -1476,11 +1549,15 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                   <AlertDescription>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        {t('reports.detail.drill.notice', 'Showing the records behind the dashboard selection ({count} filters).', { count: drill.filters.length })}
+                        {drill.records
+                          ? t('reports.authoring.records.notice', 'Showing the records behind the selected group ({count} filters).', { count: drill.filters.length })
+                          : t('reports.detail.drill.notice', 'Showing the records behind the dashboard selection ({count} filters).', { count: drill.filters.length })}
                         {drill.fromRunAs ? ` ${t('reports.detail.drill.runAsNotice', 'The dashboard showed data as another user; these records are filtered by your own access.')}` : ''}
                       </span>
                       <Button type="button" size="sm" variant="outline" onClick={clearDrill} data-testid="reports-run-drill-clear">
-                        {t('reports.detail.drill.clear', 'Show all records')}
+                        {drill.records
+                          ? t('reports.authoring.records.back', 'Back to groups')
+                          : t('reports.detail.drill.clear', 'Show all records')}
                       </Button>
                     </div>
                   </AlertDescription>
@@ -1511,6 +1588,10 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                 isRunning={isRunning}
                 viewMode="run"
                 fieldByKey={fieldByKey}
+                recordsMode={drill?.records === true}
+                onShowRecords={showRecordsGroupKeys && !drill?.records ? handleShowRecords : undefined}
+                canShowRecords={canShowRecords}
+                showRecordsGroupKeys={showRecordsGroupKeys ?? undefined}
                 tierMeta={runTierMeta}
                 toolbar={runResult && runTierMeta?.totalIsFloor && !drill ? (
                   <Button type="button" size="sm" variant="outline" onClick={handleCountAll} disabled={isCounting} data-testid="reports-count-all">
@@ -1858,9 +1939,17 @@ function FieldList({ fields, hiddenPaths, canEdit, isDraggingChip, onCollapse, t
         </p>
       ) : (
         <ul className="max-h-[70vh] space-y-0.5 overflow-y-auto pr-1">
-          {visibleFields.map((field) => (
-            <DraggableFieldRow key={field.key} field={field} canEdit={canEdit} t={t} />
-          ))}
+          {visibleFields.map((field, index) => {
+            const heading = field.group && field.group !== visibleFields[index - 1]?.group ? field.group : null
+            return (
+              <React.Fragment key={field.key}>
+                {heading ? (
+                  <li className="px-1 pt-2 text-overline text-muted-foreground" data-testid="reports-fields-group">{heading}</li>
+                ) : null}
+                <DraggableFieldRow field={field} canEdit={canEdit} t={t} />
+              </React.Fragment>
+            )
+          })}
         </ul>
       )}
       {hiddenPaths.length > 0 ? (
@@ -1911,7 +2000,7 @@ function DraggableFieldRow({ field, canEdit, t }: DraggableFieldRowProps) {
     id: `field:${field.key}`,
     disabled: !canEdit,
   })
-  const label = t(field.labelKey, field.key)
+  const label = resultFieldLabel(field, t)
   return (
     <li
       ref={setNodeRef}
@@ -2067,6 +2156,9 @@ type EditorTabsCardProps = {
   definition: Definition
   parameters: ParameterDef[]
   fields: DatasetFieldRow[]
+  datasetId: string
+  recordsLabel: string
+  relations: DatasetRelationOption[]
   canEdit: boolean
   onDefinitionChange: (next: Definition) => void
   onParametersChange: (next: ParameterDef[]) => void
@@ -2077,11 +2169,15 @@ function EditorTabsCard({
   definition,
   parameters,
   fields,
+  datasetId,
+  recordsLabel,
+  relations,
   canEdit,
   onDefinitionChange,
   onParametersChange,
   t,
 }: EditorTabsCardProps) {
+  const measureLabelFor = React.useCallback((measure: MeasureExpr) => measureLabel(measure, fieldByKeyOf(fields), t), [fields, t])
   const fieldByKey = React.useMemo(() => {
     const map = new Map<string, DatasetFieldRow>()
     for (const f of fields) map.set(f.key, f)
@@ -2094,6 +2190,7 @@ function EditorTabsCard({
   )
 
   const filterCount = (definition.filters as FilterShape[] | undefined)?.length ?? 0
+  const crossFilterCount = definition.crossFilters?.length ?? 0
   const parameterCount = parameters.length
 
   return (
@@ -2104,8 +2201,8 @@ function EditorTabsCard({
             <TabsTrigger value="fields">{t('reports.detail.tabs.fields', 'Fields')}</TabsTrigger>
             <TabsTrigger value="filters">
               {t('reports.detail.tabs.filtersAndSorting', 'Filters & Sorting')}
-              {filterCount > 0 ? (
-                <span className="ml-2 rounded-full bg-muted px-1.5 text-xs font-medium">{filterCount}</span>
+              {filterCount + crossFilterCount > 0 ? (
+                <span className="ml-2 rounded-full bg-muted px-1.5 text-xs font-medium">{filterCount + crossFilterCount}</span>
               ) : null}
             </TabsTrigger>
             <TabsTrigger value="parameters">
@@ -2117,13 +2214,27 @@ function EditorTabsCard({
           </TabsList>
         </div>
         <TabsContent value="fields" className="p-3">
-          <PerTypeCanvas
-            definition={definition}
-            fields={fields}
-            canEdit={canEdit}
-            onChange={onDefinitionChange}
-            t={t}
-          />
+          <div className="space-y-3">
+            <PerTypeCanvas
+              definition={definition}
+              fields={fields}
+              canEdit={canEdit}
+              onChange={onDefinitionChange}
+              t={t}
+            />
+            {definition.type === 'grouped' ? (
+              <GroupedTotalsOptions definition={definition} canEdit={canEdit} onChange={onDefinitionChange} t={t} />
+            ) : null}
+            <ComputedFieldsPanel
+              definition={definition}
+              datasetId={datasetId}
+              fields={fields}
+              canEdit={canEdit}
+              onChange={onDefinitionChange}
+              measureLabel={measureLabelFor}
+              t={t}
+            />
+          </div>
         </TabsContent>
         <TabsContent value="filters" className="space-y-3 p-3">
           <FiltersSection
@@ -2131,16 +2242,41 @@ function EditorTabsCard({
             fields={filterableFields}
             fieldByKey={fieldByKey}
             canEdit={canEdit}
-            onChange={(nextFilters) => onDefinitionChange({ ...definition, filters: nextFilters } as Definition)}
+            onChange={(nextFilters) => {
+              const next = { ...definition, filters: nextFilters } as Definition
+              onDefinitionChange(nextFilters.length === 0 ? withExtra(next, 'filterLogic', undefined) : next)
+            }}
+            filterLogic={definition.filterLogic ?? ''}
+            onFilterLogicChange={(logic) => onDefinitionChange(withExtra(definition, 'filterLogic', logic))}
+            t={t}
+          />
+          <CrossFiltersSection
+            crossFilters={definition.crossFilters ?? []}
+            relations={relations}
+            recordsLabel={recordsLabel}
+            canEdit={canEdit}
+            onChange={(next) => onDefinitionChange(withExtra(definition, 'crossFilters', next))}
+            opsForField={(field) => opsForField(relationFieldRow(field))}
+            defaultValueForField={(field) => defaultLiteralValue(relationFieldRow(field))}
+            renderValueInput={({ field, op, value, onChange }) => renderLiteralValueInput({
+              field: field ? relationFieldRow(field) : undefined,
+              op,
+              value,
+              onChange,
+              canEdit,
+              isBetween: op === 'between',
+              isInList: op === 'in' || op === 'nin',
+              t,
+            })}
             t={t}
           />
           <div className="border-t border-border pt-3">
             <SortEditor
-              definition={definition}
+              definition={asBuilderDefinition(definition)}
               fields={fields}
               fieldByKey={fieldByKey}
               canEdit={canEdit}
-              onChange={onDefinitionChange}
+              onChange={(next) => onDefinitionChange(next as unknown as Definition)}
               t={t}
             />
           </div>
@@ -2156,6 +2292,14 @@ function EditorTabsCard({
       </Tabs>
     </div>
   )
+}
+
+function fieldByKeyOf(fields: readonly DatasetFieldRow[]): Map<string, DatasetFieldRow> {
+  return new Map(fields.map((field) => [field.key, field]))
+}
+
+function relationFieldRow(field: RelationField): DatasetFieldRow {
+  return { key: field.key, labelKey: field.labelKey, kind: field.kind, encrypted: field.encrypted, options: field.options }
 }
 
 // ---------- Common zone primitives ----------
@@ -2251,7 +2395,7 @@ function FieldPicker({ fields, selected, disabled, buttonLabel, onPick, t }: Fie
                     className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
                     onClick={() => { onPick(field.key); setOpen(false) }}
                   >
-                    <span className="font-medium">{t(field.labelKey, field.key)}</span>
+                    <span className="font-medium">{resultFieldLabel(field, t)}</span>
                     <span className="font-mono text-xs text-muted-foreground">{field.key} · {field.kind}</span>
                   </button>
                 </li>
@@ -2367,7 +2511,7 @@ function FlatListCanvas({ definition, fields, canEdit, onChange, t }: FlatListCa
                 <Chip
                   key={fieldKey}
                   dragId={canEdit ? chipId('fields', fieldKey) : undefined}
-                  label={field ? t(field.labelKey, field.key) : fieldKey}
+                  label={field ? resultFieldLabel(field, t) : fieldKey}
                   sublabel={fieldKey}
                   disabled={!canEdit}
                   onRemove={() => setFields(definition.fields.filter((f) => f !== fieldKey))}
@@ -2426,7 +2570,7 @@ function GroupedCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }:
                 <Chip
                   key={key}
                   dragId={canEdit ? chipId('groupBy', key) : undefined}
-                  label={field ? t(field.labelKey, field.key) : key}
+                  label={field ? resultFieldLabel(field, t) : key}
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => setGroupBy(definition.groupBy.filter((f) => f !== key))}
@@ -2526,7 +2670,7 @@ function MeasureZone({
           {t(`reports.detail.aggregation.${measure.aggregation}`, measure.aggregation)}
         </span>
         <span className="font-medium">
-          {field ? t(field.labelKey, field.key) : measure.field}
+          {field ? resultFieldLabel(field, t) : measure.field}
         </span>
         <span className="font-mono text-xs text-muted-foreground">{measure.field}</span>
         <select
@@ -2672,7 +2816,7 @@ function PivotCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: P
                 <Chip
                   key={key}
                   dragId={canEdit ? chipId('rows', key) : undefined}
-                  label={field ? t(field.labelKey, field.key) : key}
+                  label={field ? resultFieldLabel(field, t) : key}
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => onChange({ ...definition, rows: definition.rows.filter((f) => f !== key) })}
@@ -2709,7 +2853,7 @@ function PivotCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: P
                 <Chip
                   key={key}
                   dragId={canEdit ? chipId('cols', key) : undefined}
-                  label={field ? t(field.labelKey, field.key) : key}
+                  label={field ? resultFieldLabel(field, t) : key}
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => onChange({ ...definition, cols: definition.cols.filter((f) => f !== key) })}
@@ -2826,7 +2970,7 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
             >
               <option value="">{t('reports.detail.chart.xFieldNone', '— pick a field —')}</option>
               {xCandidates.map((f) => (
-                <option key={f.key} value={f.key}>{t(f.labelKey, f.key)} ({f.key})</option>
+                <option key={f.key} value={f.key}>{resultFieldLabel(f, t)} ({f.key})</option>
               ))}
             </select>
           </label>
@@ -2907,7 +3051,7 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
                 <Chip
                   key={key}
                   dragId={canEdit ? chipId('groupBy', key) : undefined}
-                  label={field ? t(field.labelKey, field.key) : key}
+                  label={field ? resultFieldLabel(field, t) : key}
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => onChange({ ...definition, groupBy: definition.groupBy.filter((f) => f !== key) })}
@@ -2946,6 +3090,7 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
 const TEXT_LIKE_KINDS = new Set(['id', 'text', 'fk'])
 const NUMERIC_FILTER_KINDS = new Set(['integer', 'float', 'money'])
 const DATE_FILTER_KINDS = new Set(['date', 'datetime'])
+const MAX_FILTERS = 20
 
 /**
  * Normalise a dataset enum field's declared options into `{ value, label,
@@ -3018,10 +3163,12 @@ type FiltersSectionProps = {
   fieldByKey: Map<string, DatasetFieldRow>
   canEdit: boolean
   onChange: (next: FilterShape[]) => void
+  filterLogic: string
+  onFilterLogicChange: (next: string) => void
   t: ReturnType<typeof useT>
 }
 
-function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, t }: FiltersSectionProps) {
+function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filterLogic, onFilterLogicChange, t }: FiltersSectionProps) {
   const usedDateRangeFields = React.useMemo(
     () => new Set(filters.filter((f) => f.kind === 'date_range').map((f) => f.field)),
     [filters],
@@ -3039,6 +3186,11 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, t }: F
     const next: DateRangeFilter = { kind: 'date_range', field: fieldKey, token: 'last_30_days' }
     onChange([...filters, next])
   }
+
+  const addRelativeDate = (fieldKey: string) => {
+    onChange([...filters, defaultRelativeDateFilter(fieldKey)])
+  }
+  const atLimit = filters.length >= MAX_FILTERS
 
   const updateAt = (idx: number, patch: FilterShape) => {
     const next = filters.slice()
@@ -3067,25 +3219,38 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, t }: F
       ) : (
         <div className="space-y-2">
           {filters.map((filter, idx) => (
-            <FilterRow
-              key={`${filter.kind}-${filter.field}-${idx}`}
-              filter={filter}
-              fields={fields}
-              fieldByKey={fieldByKey}
-              canEdit={canEdit}
-              onChange={(next) => updateAt(idx, next)}
-              onRemove={() => removeAt(idx)}
-              t={t}
-            />
+            <div key={`${filter.kind}-${filter.field}-${idx}`} className="flex items-center gap-2">
+              <FilterNumberBadge index={idx} t={t} />
+              <div className="min-w-0 flex-1">
+                <FilterRow
+                  filter={filter}
+                  fields={fields}
+                  fieldByKey={fieldByKey}
+                  canEdit={canEdit}
+                  onChange={(next) => updateAt(idx, next)}
+                  onRemove={() => removeAt(idx)}
+                  t={t}
+                />
+              </div>
+            </div>
           ))}
         </div>
       )}
+      {filters.length > 0 ? (
+        <FilterLogicInput
+          value={filterLogic}
+          filterCount={filters.length}
+          canEdit={canEdit}
+          onChange={onFilterLogicChange}
+          t={t}
+        />
+      ) : null}
       <div className="flex flex-wrap gap-2 pt-1">
         <FilterAddPicker
           fields={fields}
           excluded={new Set()}
           buttonLabel={t('reports.detail.filters.addLiteral', 'Add filter')}
-          disabled={!canEdit}
+          disabled={!canEdit || atLimit}
           onPick={addLiteral}
           t={t}
         />
@@ -3093,8 +3258,16 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, t }: F
           fields={fields.filter((f) => DATE_FILTER_KINDS.has(f.kind))}
           excluded={usedDateRangeFields}
           buttonLabel={t('reports.detail.filters.addDateRange', 'Add date range')}
-          disabled={!canEdit}
+          disabled={!canEdit || atLimit}
           onPick={addDateRange}
+          t={t}
+        />
+        <FilterAddPicker
+          fields={fields.filter((f) => DATE_FILTER_KINDS.has(f.kind) && !f.encrypted)}
+          excluded={new Set()}
+          buttonLabel={t('reports.authoring.relativeDate.add', 'Add relative date')}
+          disabled={!canEdit || atLimit}
+          onPick={addRelativeDate}
           t={t}
         />
       </div>
@@ -3153,7 +3326,7 @@ function FilterAddPicker({ fields, excluded, buttonLabel, disabled, onPick, t }:
                     className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1 text-left text-sm hover:bg-muted"
                     onClick={() => { onPick(field.key); setOpen(false) }}
                   >
-                    <span className="font-medium">{t(field.labelKey, field.key)}</span>
+                    <span className="font-medium">{resultFieldLabel(field, t)}</span>
                     <span className="font-mono text-xs text-muted-foreground">{field.key} · {field.kind}</span>
                   </button>
                 </li>
@@ -3179,13 +3352,35 @@ type FilterRowProps = {
 function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t }: FilterRowProps) {
   const field = fieldByKey.get(filter.field)
 
+  if (filter.kind === 'relative_date') {
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5" data-testid="reports-relative-date-filter" title={describeRelativeDate(filter, t)}>
+        <span className="text-xs font-medium uppercase text-muted-foreground">
+          {t('reports.authoring.relativeDate.prefix', 'Relative date')}
+        </span>
+        <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
+        <span className="font-mono text-xs text-muted-foreground">{filter.field}</span>
+        <RelativeDateEditor filter={filter} canEdit={canEdit} onChange={onChange} t={t} />
+        <button
+          type="button"
+          className="ml-auto rounded-sm p-1 hover:bg-muted disabled:opacity-50"
+          onClick={() => canEdit && onRemove()}
+          disabled={!canEdit}
+          aria-label={t('reports.detail.filters.remove', 'Remove filter')}
+        >
+          <X className="size-3.5" aria-hidden />
+        </button>
+      </div>
+    )
+  }
+
   if (filter.kind === 'date_range') {
     return (
       <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5">
         <span className="text-xs font-medium uppercase text-muted-foreground">
           {t('reports.detail.filters.dateRangePrefix', 'Date range')}
         </span>
-        <span className="font-medium">{field ? t(field.labelKey, field.key) : filter.field}</span>
+        <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
         <span className="font-mono text-xs text-muted-foreground">{filter.field}</span>
         <select
           value={filter.token}
@@ -3236,7 +3431,7 @@ function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t 
     return (
       <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5">
         <span className="text-xs font-medium uppercase text-muted-foreground">{t('reports.detail.filters.parameterPrefix', 'Parameter')}</span>
-        <span className="font-medium">{field ? t(field.labelKey, field.key) : filter.field}</span>
+        <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
         <span className="font-mono text-xs">{filter.op}</span>
         <span className="font-mono text-xs">@{filter.parameter}</span>
         <button
@@ -3273,7 +3468,7 @@ function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t 
 
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5">
-      <span className="font-medium">{field ? t(field.labelKey, field.key) : filter.field}</span>
+      <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
       <span className="font-mono text-xs text-muted-foreground">{filter.field}</span>
       <select
         value={filter.op}
@@ -3732,6 +3927,13 @@ type PreviewSectionProps = {
   viewMode: 'edit' | 'run'
   fieldByKey: Map<string, DatasetFieldRow>
   onColumnFormatChange?: (key: string, format: FieldFormat | undefined) => void
+  onConditionalFormatChange?: (key: string, rules: Parameters<typeof setConditionalFormat>[2]) => void
+  /** Run mode: the result is the flat "Show records" list of a group. */
+  recordsMode?: boolean
+  onShowRecords?: (row: Record<string, unknown>) => void
+  canShowRecords?: (row: Record<string, unknown>) => boolean
+  /** Group keys of the saved grouped definition (subtotal rows, "Show records"). */
+  showRecordsGroupKeys?: string[]
   tierMeta?: RunTierMeta | null
   toolbar?: React.ReactNode
   notice?: React.ReactNode
@@ -3778,12 +3980,18 @@ function PreviewSection({
   viewMode,
   fieldByKey,
   onColumnFormatChange,
+  onConditionalFormatChange,
+  recordsMode,
+  onShowRecords,
+  canShowRecords,
+  showRecordsGroupKeys,
   tierMeta,
   toolbar,
   notice,
   footer,
   t,
 }: PreviewSectionProps) {
+  const builderDefinition = asBuilderDefinition(definition)
   const renderedRows = Array.isArray(runResult?.rows) ? runResult!.rows! : []
   const resultColumns = runResult?.meta?.fields && runResult.meta.fields.length
     ? runResult.meta.fields
@@ -3795,7 +4003,10 @@ function PreviewSection({
   const mixedCurrencyColumns = runResult?.meta?.mixedCurrencyColumns
   const fkLabels = React.useMemo(() => readFkLabels(runResult?.meta), [runResult?.meta])
   const truncationNotice = <TruncationNotice meta={runResult?.meta} className="mt-2" />
-  const seriesLabels = React.useMemo(() => buildSeriesLabels(definition, fieldByKey, t), [definition, fieldByKey, t])
+  const seriesLabels = React.useMemo(() => buildSeriesLabels(builderDefinition, fieldByKey, t), [builderDefinition, fieldByKey, t])
+  const groupKeys = recordsMode
+    ? undefined
+    : showRecordsGroupKeys ?? (definition.type === 'grouped' ? definition.groupBy : undefined)
 
   // Run mode expands the section to fill the viewport so the result table /
   // chart is the focal element. Edit mode keeps a smaller minimum height so
@@ -3889,11 +4100,16 @@ function PreviewSection({
           columnKeys={renderedColumns}
           columns={columns}
           mixedCurrencyColumns={mixedCurrencyColumns}
-          definition={definition}
+          definition={recordsMode ? { type: 'flat_list', fields: renderedColumns, filters: [], sort: [], ...(definition.columnFormats ? { columnFormats: definition.columnFormats } : {}) } : builderDefinition}
           fieldByKey={fieldByKey}
           canEditFormats={viewMode === 'edit' && !!onColumnFormatChange}
           onColumnFormatChange={onColumnFormatChange}
           fkLabels={fkLabels}
+          conditionalFormats={definition.conditionalFormats}
+          onConditionalFormatChange={viewMode === 'edit' ? onConditionalFormatChange : undefined}
+          groupKeys={groupKeys}
+          onShowRecords={recordsMode ? undefined : onShowRecords}
+          canShowRecords={canShowRecords}
           t={t}
         />
       )}

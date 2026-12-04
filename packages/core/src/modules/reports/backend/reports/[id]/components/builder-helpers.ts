@@ -5,7 +5,7 @@ import type {
   BuilderFilter,
   DroppedItem,
 } from '../../../../lib/definition-migrate'
-import { measureLabel, type ResultField } from './ResultView'
+import { measureLabel, resultFieldLabel, type ResultField } from './ResultView'
 
 export type BuilderField = ResultField & { sortable?: boolean }
 
@@ -68,7 +68,7 @@ export function buildPreviewRequestBody(
 }
 
 /** Case-insensitive match of a dataset field on its translated label or its key. */
-export function filterFieldsByQuery<T extends { key: string; labelKey: string }>(
+export function filterFieldsByQuery<T extends { key: string; labelKey: string; label?: string }>(
   fields: readonly T[],
   query: string,
   translate: (key: string, fallback: string) => string,
@@ -77,7 +77,7 @@ export function filterFieldsByQuery<T extends { key: string; labelKey: string }>
   if (!needle) return [...fields]
   return fields.filter((field) => {
     if (field.key.toLowerCase().includes(needle)) return true
-    return translate(field.labelKey, field.key).toLowerCase().includes(needle)
+    return (field.label ?? translate(field.labelKey, field.key)).toLowerCase().includes(needle)
   })
 }
 
@@ -125,7 +125,7 @@ export function sortCandidates(
   if (definition.type === 'flat_list') {
     return fields
       .filter((field) => field.sortable !== false)
-      .map((field) => ({ key: field.key, label: translate(field.labelKey, field.key) }))
+      .map((field) => ({ key: field.key, label: resultFieldLabel(field, translate) }))
   }
   if (definition.type === 'grouped') {
     const out: SortCandidate[] = []
@@ -136,7 +136,7 @@ export function sortCandidates(
       const field = fieldByKey.get(key)
       out.push({
         key,
-        label: field ? translate(field.labelKey, field.key) : key,
+        label: field ? resultFieldLabel(field, translate) : key,
         enumOrder: enumOrderFor(field, translate),
       })
     }
@@ -189,7 +189,7 @@ function droppedItemLabel(item: DroppedItem, fieldByKey: ReadonlyMap<string, Bui
       return translate(`reports.detail.chart.kind.${item.chartType}`, item.chartType)
     default: {
       const field = fieldByKey.get(item.field)
-      return field ? translate(field.labelKey, field.key) : item.field
+      return field ? resultFieldLabel(field, translate) : item.field
     }
   }
 }

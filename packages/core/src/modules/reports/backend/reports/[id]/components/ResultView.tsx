@@ -1,11 +1,13 @@
 "use client"
 
 import * as React from 'react'
-import { SlidersHorizontal } from 'lucide-react'
+import { ChevronDown, ChevronRight, ListTree, SlidersHorizontal } from 'lucide-react'
 import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import {
   measureAlias,
+  type ConditionalFormat,
+  type ConditionalFormatRule,
   type DatasetFieldKind,
   type FieldFormat,
   type MeasureExpr,
@@ -16,14 +18,24 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { NULL_DISPLAY, findColumn, formatReportValue } from '../../../../lib/format'
 import type { BuilderDefinition } from '../../../../lib/definition-migrate'
+import { TONE_CELL_CLASSES, cellTone, conditionalFormatMap } from '../../../../lib/conditional-format'
+import { isRowCollapsed, rollupRowInfo, subtotalGroupId } from './authoring-helpers'
+import { ConditionalFormatEditor } from './ConditionalFormatEditor'
 
 type EnumOption = string | number | { value: string | number; labelKey?: string }
 
 export type ResultField = {
   key: string
   labelKey: string
+  /** Author label (computed columns) or a qualified joined-field label; wins over `labelKey`. */
+  label?: string
   kind: string
   options?: EnumOption[]
+}
+
+/** Display label of a builder / result field. */
+export function resultFieldLabel(field: ResultField, t: TranslateFn): string {
+  return field.label ?? t(field.labelKey, field.key)
 }
 
 const DESCRIPTOR_KINDS: ReadonlySet<string> = new Set<DatasetFieldKind>([
@@ -61,7 +73,7 @@ export function definitionMeasureList(definition: BuilderDefinition): MeasureExp
 export function measureLabel(measure: MeasureExpr, fieldByKey: ReadonlyMap<string, ResultField>, t: TranslateFn): string {
   if (measure.alias && measure.alias.trim()) return measure.alias.trim()
   const field = fieldByKey.get(measure.field)
-  const fieldLabel = field ? t(field.labelKey, field.key) : measure.field
+  const fieldLabel = field ? resultFieldLabel(field, t) : measure.field
   return t('reports.detail.result.measureLabel', '{aggregation} · {field}', {
     aggregation: t(`reports.detail.aggregation.${measure.aggregation}`, measure.aggregation),
     field: fieldLabel,
@@ -109,6 +121,7 @@ function columnHeaderLabel(
   locale: string,
   t: TranslateFn,
   fkLabels?: Readonly<Record<string, string>>,
+  columns?: readonly ReportColumnDescriptor[],
 ): string {
   const measure = definitionMeasureList(definition).find((m) => measureAlias(m) === key)
   if (measure) return measureLabel(measure, fieldByKey, t)
@@ -129,7 +142,10 @@ function columnHeaderLabel(
       .join(' · ')
   }
   const field = fieldByKey.get(key)
-  if (field) return t(field.labelKey, field.key)
+  if (field) return resultFieldLabel(field, t)
+  const column = findColumn(columns, key)
+  if (column?.label) return column.label
+  if (column?.labelKey) return t(column.labelKey, key)
   return key
 }
 
@@ -257,8 +273,20 @@ export type ResultTableProps = {
   onColumnFormatChange?: (key: string, format: FieldFormat | undefined) => void
   /** Flat `id → label` map from `meta.fkLabels`; FK values render as names. */
   fkLabels?: Readonly<Record<string, string>>
+  /** Conditional formats (tones) applied to cells. */
+  conditionalFormats?: readonly ConditionalFormat[]
+  /** Column menu: edit the conditional format rules of a column. */
+  onConditionalFormatChange?: (key: string, rules: ConditionalFormatRule[]) => void
+  /** Grouped results: group keys (enables subtotal styling and collapsing). */
+  groupKeys?: readonly string[]
+  /** Grouped results: per-group "Show records" action; return `false` when the row has no records to show. */
+  onShowRecords?: (row: Record<string, unknown>) => void
+  canShowRecords?: (row: Record<string, unknown>) => boolean
   t: TranslateFn
 }
+
+const INTERNAL_COLUMNS = new Set(['_level'])
+const NO_GROUP_KEYS: readonly string[] = []
 
 export function ResultTable({
   rows,
@@ -270,15 +298,35 @@ export function ResultTable({
   canEditFormats,
   onColumnFormatChange,
   fkLabels,
+  conditionalFormats,
+  onConditionalFormatChange,
+  groupKeys,
+  onShowRecords,
+  canShowRecords,
   t,
 }: ResultTableProps) {
   const locale = useOptionalLocale() ?? 'en'
   const format = useReportValueFormatter(columns, definition, t, fkLabels)
   const mixed = React.useMemo(() => new Set(mixedCurrencyColumns ?? []), [mixedCurrencyColumns])
+  const formatByColumn = React.useMemo(() => conditionalFormatMap(conditionalFormats), [conditionalFormats])
+  const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(() => new Set())
+  const keys = groupKeys ?? NO_GROUP_KEYS
+  const hasRollup = keys.length > 0 && rows.some((row) => typeof row._level === 'number')
+  const toggleGroup = (id: string) => setCollapsed((prev) => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  const visibleRows = React.useMemo(() => {
+    const indexed = rows.map((row, index) => ({ row, index }))
+    return hasRollup ? indexed.filter(({ row }) => !isRowCollapsed(row, keys, collapsed)) : indexed
+  }, [collapsed, hasRollup, keys, rows])
+  const showRecordsColumn = !!onShowRecords && keys.length > 0
   const headers = React.useMemo(
-    () => columnKeys.map((key) => ({
+    () => columnKeys.filter((key) => !INTERNAL_COLUMNS.has(key)).map((key) => ({
       key,
-      label: columnHeaderLabel(key, definition, fieldByKey, locale, t, fkLabels),
+      label: columnHeaderLabel(key, definition, fieldByKey, locale, t, fkLabels, columns),
       column: findColumn(columns, key),
     })),
     [columnKeys, columns, definition, fieldByKey, fkLabels, locale, t],
@@ -311,6 +359,14 @@ export function ResultTable({
                         t={t}
                       />
                     ) : null}
+                    {canEditFormats && onConditionalFormatChange ? (
+                      <ConditionalFormatEditor
+                        label={label}
+                        format={formatByColumn.get(key)}
+                        onChange={(rules) => onConditionalFormatChange(key, rules)}
+                        t={t}
+                      />
+                    ) : null}
                   </span>
                   {mixed.has(key) ? (
                     <span className="mt-0.5 block text-xs font-normal normal-case tracking-normal text-status-warning-text">
@@ -320,21 +376,84 @@ export function ResultTable({
                 </th>
               )
             })}
+            {showRecordsColumn ? <th className="px-3 py-2" aria-hidden /> : null}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, idx) => (
-            <tr key={idx} className="border-b border-border/60 last:border-b-0">
-              {headers.map(({ key, column }) => {
-                const numeric = column ? NUMERIC_FORMAT_KINDS.has(column.kind) : false
-                return (
-                  <td key={key} className={cn('px-3 py-2 align-top', numeric ? 'text-right tabular-nums' : '')}>
-                    {format(row[key], key, row)}
+          {visibleRows.map(({ row, index: idx }) => {
+            const info = hasRollup ? rollupRowInfo(row) : { kind: 'detail' as const }
+            const groupId = info.kind === 'subtotal' ? subtotalGroupId(row, keys, info.level) : null
+            const isCollapsed = groupId ? collapsed.has(groupId) : false
+            const rowLabel = info.kind === 'total'
+              ? t('reports.authoring.result.grandTotal', 'Grand total')
+              : info.kind === 'subtotal'
+                ? t('reports.authoring.result.subtotal', 'Subtotal')
+                : null
+            return (
+              <tr
+                key={idx}
+                className={cn(
+                  'border-b border-border/60 last:border-b-0',
+                  info.kind === 'subtotal' ? 'bg-muted/50 font-medium' : '',
+                  info.kind === 'total' ? 'border-t-2 border-t-border bg-muted font-semibold' : '',
+                )}
+                data-row-kind={info.kind}
+                data-testid="reports-result-row"
+              >
+                {headers.map(({ key, column }, columnIndex) => {
+                  const numeric = column ? NUMERIC_FORMAT_KINDS.has(column.kind) : false
+                  const tone = cellTone(formatByColumn.get(key), row[key])
+                  const lead = columnIndex === 0 && rowLabel
+                  return (
+                    <td
+                      key={key}
+                      className={cn('px-3 py-2 align-top', numeric ? 'text-right tabular-nums' : '', tone ? TONE_CELL_CLASSES[tone] : '')}
+                      data-tone={tone ?? undefined}
+                    >
+                      {lead ? (
+                        <span className="inline-flex items-center gap-1">
+                          {groupId ? (
+                            <button
+                              type="button"
+                              className="rounded-sm p-0.5 hover:bg-muted"
+                              onClick={() => toggleGroup(groupId)}
+                              aria-expanded={!isCollapsed}
+                              aria-label={isCollapsed
+                                ? t('reports.authoring.result.expandGroup', 'Expand group')
+                                : t('reports.authoring.result.collapseGroup', 'Collapse group')}
+                              data-testid="reports-result-group-toggle"
+                            >
+                              {isCollapsed ? <ChevronRight className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
+                            </button>
+                          ) : null}
+                          <span className="text-xs uppercase text-muted-foreground">{rowLabel}</span>
+                          {info.kind === 'subtotal' ? <span>{format(row[key], key, row)}</span> : null}
+                        </span>
+                      ) : (
+                        format(row[key], key, row)
+                      )}
+                    </td>
+                  )
+                })}
+                {showRecordsColumn ? (
+                  <td className="px-3 py-1.5 text-right align-top">
+                    {!canShowRecords || canShowRecords(row) ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => onShowRecords(row)}
+                        data-testid="reports-show-records"
+                      >
+                        <ListTree className="size-3.5" aria-hidden />
+                        <span>{t('reports.authoring.result.showRecords', 'Show records')}</span>
+                      </Button>
+                    ) : null}
                   </td>
-                )
-              })}
-            </tr>
-          ))}
+                ) : null}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
