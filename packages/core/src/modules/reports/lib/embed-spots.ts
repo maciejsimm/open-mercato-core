@@ -1,192 +1,154 @@
 import type { ParameterDef } from '@open-mercato/shared/modules/reports/dsl'
+import {
+  REPORT_EMBED_PLACEMENTS,
+  type ReportEmbedHostDeclaration,
+  type ReportEmbedPlacement,
+} from '@open-mercato/shared/modules/reports/embed-hosts'
+import { collectConditionFields, type EmbedCondition } from './embed-visibility'
 
 /**
- * Host-spot registry for record-page embeds (spec F17).
+ * Host registry helpers for record-page embeds (spec F17, record-page embeds
+ * spec §1).
  *
- * Lists every widget spot the `reports.injection.record-embed-host` widget is
- * injected into (`widgets/injection-table.ts`), the host entity each spot
- * renders, and the host record fields an embed parameter can be bound to.
+ * Hosts are declared by the modules that render record pages, in their
+ * `extension-points.ts` (`reportEmbedHosts`), and collected by the reports
+ * generator into `reports-embed-hosts.generated.ts`. The server reads that
+ * registry through `lib/embed-hosts-registry.ts`; the browser receives the
+ * same normalized hosts from `GET /api/reports/embeds/hosts` (and per spot
+ * from the render endpoint). Every helper here takes hosts as data so it runs
+ * on both sides.
+ *
  * Field paths are read from the `data` object the host page passes to its
- * `InjectionSpot` (the customers detail overview payload, the sales document
- * record, the catalog product form values), so dotted paths such as
- * `person.id` are resolved against that shape. When that payload carries no
- * top-level `id`, the host widget fills it from the spot context's record id.
- *
- * `__tests__/embed-spots.test.ts` asserts this list and the injection table
- * stay in sync; add a spot to both when wiring the widget into a new page.
+ * `InjectionSpot`, so dotted paths such as `person.id` are resolved against
+ * that shape. When that payload carries no top-level `id`, the host widget
+ * fills it from the spot context's record id.
  */
 
-export type EmbedHostFieldKind = 'id' | 'text'
+export type EmbedHostFieldKind = 'id' | 'text' | 'fk'
 
 export type EmbedHostField = {
   path: string
   labelKey: string
   label: string
   kind: EmbedHostFieldKind
+  target?: string
 }
 
 export type EmbedHostSpot = {
   spotId: string
+  aliases: string[]
   hostEntityId: string
+  entityId: string | null
   labelKey: string
   label: string
+  /** Injection spot id per supported placement. */
+  placements: Partial<Record<ReportEmbedPlacement, string>>
   /** List endpoint used to pick a sample record for the configurator preview. */
-  sampleListPath: string
-  /** Detail endpoint returning the same `data` shape the host page injects. */
-  sampleDetailPath: (recordId: string) => string
-  /**
-   * `list-item` when the detail endpoint is a list filtered by id
-   * (`{ items: [record] }`), so the preview reads `items[0]`. Defaults to `record`.
-   */
-  sampleDetailShape?: 'record' | 'list-item'
+  sampleListPath: string | null
+  /** Detail endpoint template (`{id}`) returning the same `data` shape the host page injects. */
+  sampleDetailPath: string | null
+  sampleDetailShape: 'record' | 'list-item'
   /** Path of the record's display name inside the detail payload. */
-  displayNamePath: string
-  fields: readonly EmbedHostField[]
+  displayNamePath: string | null
+  fields: EmbedHostField[]
+  /** `customFields.<key>` paths are bindable. */
+  allowsCustomFields: boolean
 }
 
 export const EMBED_HOST_WIDGET_ID = 'reports.injection.record-embed-host'
+export const EMBED_TAB_WIDGET_ID = 'reports.injection.record-embed-tab'
+export const EMBED_SIDEBAR_WIDGET_ID = 'reports.injection.record-embed-sidebar'
 
-/** Prefix of free-form custom-field paths, accepted in addition to the labelled fields. */
+/** Widget rendering each placement (one host widget per declared placement). */
+export const EMBED_PLACEMENT_WIDGET_IDS: Record<ReportEmbedPlacement, string> = {
+  'after-header': EMBED_HOST_WIDGET_ID,
+  tab: EMBED_TAB_WIDGET_ID,
+  sidebar: EMBED_SIDEBAR_WIDGET_ID,
+}
+
+export const EMBED_SIZES = ['compact', 'normal', 'tall'] as const
+export type EmbedSize = (typeof EMBED_SIZES)[number]
+
+export { REPORT_EMBED_PLACEMENTS }
+export type { ReportEmbedPlacement }
+
+/** Prefix of free-form custom-field paths, accepted when the host declares `customFields.*`. */
 export const EMBED_CUSTOM_FIELD_PREFIX = 'customFields.'
 
-const SALES_DOCUMENT_FIELDS: readonly EmbedHostField[] = [
-  { path: 'customerEntityId', labelKey: 'reports.embedSpots.fields.customerId', label: 'Customer ID', kind: 'id' },
-  { path: 'channelId', labelKey: 'reports.embedSpots.fields.channelId', label: 'Sales channel ID', kind: 'id' },
-  { path: 'status', labelKey: 'reports.embedSpots.fields.status', label: 'Status', kind: 'text' },
-  { path: 'currencyCode', labelKey: 'reports.embedSpots.fields.currencyCode', label: 'Currency', kind: 'text' },
-  { path: 'customerReference', labelKey: 'reports.embedSpots.fields.customerReference', label: 'Customer reference', kind: 'text' },
-  { path: 'contactEmail', labelKey: 'reports.embedSpots.fields.contactEmail', label: 'Contact email', kind: 'text' },
-]
+const CUSTOM_FIELD_WILDCARD = 'customFields.*'
 
-/**
- * Spots are the after-header slots of the record detail pages. The catalog
- * product page is a `CrudForm`, so its embeds use the form's own stacked
- * injection spot, which renders right below the form header.
- */
-export const EMBED_HOST_SPOTS: readonly EmbedHostSpot[] = [
-  {
-    spotId: 'detail:customers.person:after-header',
-    hostEntityId: 'customers.person',
-    labelKey: 'reports.embedSpots.customersPerson',
-    label: 'Customer — person',
-    sampleListPath: '/api/customers/people?pageSize=10',
-    sampleDetailPath: (recordId) => `/api/customers/people/${encodeURIComponent(recordId)}`,
-    displayNamePath: 'person.displayName',
-    fields: [
-      { path: 'person.id', labelKey: 'reports.embedSpots.fields.personId', label: 'Person ID', kind: 'id' },
-      { path: 'person.displayName', labelKey: 'reports.embedSpots.fields.displayName', label: 'Display name', kind: 'text' },
-      { path: 'person.primaryEmail', labelKey: 'reports.embedSpots.fields.primaryEmail', label: 'Primary email', kind: 'text' },
-      { path: 'person.primaryPhone', labelKey: 'reports.embedSpots.fields.primaryPhone', label: 'Primary phone', kind: 'text' },
-      { path: 'person.status', labelKey: 'reports.embedSpots.fields.status', label: 'Status', kind: 'text' },
-      { path: 'person.lifecycleStage', labelKey: 'reports.embedSpots.fields.lifecycleStage', label: 'Lifecycle stage', kind: 'text' },
-      { path: 'person.source', labelKey: 'reports.embedSpots.fields.source', label: 'Source', kind: 'text' },
-      { path: 'profile.companyEntityId', labelKey: 'reports.embedSpots.fields.companyId', label: 'Company ID', kind: 'id' },
-      { path: 'profile.jobTitle', labelKey: 'reports.embedSpots.fields.jobTitle', label: 'Job title', kind: 'text' },
-      { path: 'profile.department', labelKey: 'reports.embedSpots.fields.department', label: 'Department', kind: 'text' },
-    ],
-  },
-  {
-    spotId: 'detail:customers.company:after-header',
-    hostEntityId: 'customers.company',
-    labelKey: 'reports.embedSpots.customersCompany',
-    label: 'Customer — company',
-    sampleListPath: '/api/customers/companies?pageSize=10',
-    sampleDetailPath: (recordId) => `/api/customers/companies/${encodeURIComponent(recordId)}`,
-    displayNamePath: 'company.displayName',
-    fields: [
-      { path: 'company.id', labelKey: 'reports.embedSpots.fields.companyId', label: 'Company ID', kind: 'id' },
-      { path: 'company.displayName', labelKey: 'reports.embedSpots.fields.displayName', label: 'Display name', kind: 'text' },
-      { path: 'company.ownerUserId', labelKey: 'reports.embedSpots.fields.ownerUserId', label: 'Owner (user ID)', kind: 'id' },
-      { path: 'company.primaryEmail', labelKey: 'reports.embedSpots.fields.primaryEmail', label: 'Primary email', kind: 'text' },
-      { path: 'company.status', labelKey: 'reports.embedSpots.fields.status', label: 'Status', kind: 'text' },
-      { path: 'company.lifecycleStage', labelKey: 'reports.embedSpots.fields.lifecycleStage', label: 'Lifecycle stage', kind: 'text' },
-      { path: 'company.source', labelKey: 'reports.embedSpots.fields.source', label: 'Source', kind: 'text' },
-      { path: 'profile.industry', labelKey: 'reports.embedSpots.fields.industry', label: 'Industry', kind: 'text' },
-      { path: 'profile.domain', labelKey: 'reports.embedSpots.fields.domain', label: 'Domain', kind: 'text' },
-      { path: 'profile.sizeBucket', labelKey: 'reports.embedSpots.fields.sizeBucket', label: 'Company size', kind: 'text' },
-    ],
-  },
-  {
-    spotId: 'detail:customers.deal:after-header',
-    hostEntityId: 'customers.deal',
-    labelKey: 'reports.embedSpots.customersDeal',
-    label: 'Customer — deal',
-    sampleListPath: '/api/customers/deals?pageSize=10',
-    sampleDetailPath: (recordId) => `/api/customers/deals/${encodeURIComponent(recordId)}?view=lite`,
-    displayNamePath: 'deal.title',
-    fields: [
-      { path: 'deal.id', labelKey: 'reports.embedSpots.fields.dealId', label: 'Deal ID', kind: 'id' },
-      { path: 'deal.title', labelKey: 'reports.embedSpots.fields.title', label: 'Title', kind: 'text' },
-      { path: 'deal.status', labelKey: 'reports.embedSpots.fields.status', label: 'Status', kind: 'text' },
-      { path: 'deal.pipelineId', labelKey: 'reports.embedSpots.fields.pipelineId', label: 'Pipeline ID', kind: 'id' },
-      { path: 'deal.pipelineStageId', labelKey: 'reports.embedSpots.fields.pipelineStageId', label: 'Pipeline stage ID', kind: 'id' },
-      { path: 'deal.ownerUserId', labelKey: 'reports.embedSpots.fields.ownerUserId', label: 'Owner (user ID)', kind: 'id' },
-      { path: 'deal.valueCurrency', labelKey: 'reports.embedSpots.fields.currencyCode', label: 'Currency', kind: 'text' },
-      { path: 'deal.source', labelKey: 'reports.embedSpots.fields.source', label: 'Source', kind: 'text' },
-      { path: 'companies.0.id', labelKey: 'reports.embedSpots.fields.firstCompanyId', label: 'First linked company ID', kind: 'id' },
-      { path: 'people.0.id', labelKey: 'reports.embedSpots.fields.firstPersonId', label: 'First linked person ID', kind: 'id' },
-    ],
-  },
-  {
-    spotId: 'detail:sales.order:after-header',
-    hostEntityId: 'sales.order',
-    labelKey: 'reports.embedSpots.salesOrder',
-    label: 'Sales — order',
-    sampleListPath: '/api/sales/orders?pageSize=10',
-    sampleDetailPath: (recordId) => `/api/sales/orders?id=${encodeURIComponent(recordId)}&page=1&pageSize=1`,
-    sampleDetailShape: 'list-item',
-    displayNamePath: 'orderNumber',
-    fields: [
-      { path: 'id', labelKey: 'reports.embedSpots.fields.orderId', label: 'Order ID', kind: 'id' },
-      { path: 'orderNumber', labelKey: 'reports.embedSpots.fields.orderNumber', label: 'Order number', kind: 'text' },
-      ...SALES_DOCUMENT_FIELDS,
-    ],
-  },
-  {
-    spotId: 'detail:sales.quote:after-header',
-    hostEntityId: 'sales.quote',
-    labelKey: 'reports.embedSpots.salesQuote',
-    label: 'Sales — quote',
-    sampleListPath: '/api/sales/quotes?pageSize=10',
-    sampleDetailPath: (recordId) => `/api/sales/quotes?id=${encodeURIComponent(recordId)}&page=1&pageSize=1`,
-    sampleDetailShape: 'list-item',
-    displayNamePath: 'quoteNumber',
-    fields: [
-      { path: 'id', labelKey: 'reports.embedSpots.fields.quoteId', label: 'Quote ID', kind: 'id' },
-      { path: 'quoteNumber', labelKey: 'reports.embedSpots.fields.quoteNumber', label: 'Quote number', kind: 'text' },
-      ...SALES_DOCUMENT_FIELDS,
-    ],
-  },
-  {
-    spotId: 'crud-form:catalog.product',
-    hostEntityId: 'catalog.product',
-    labelKey: 'reports.embedSpots.catalogProduct',
-    label: 'Catalog — product',
-    sampleListPath: '/api/catalog/products?pageSize=10',
-    sampleDetailPath: (recordId) => `/api/catalog/products?id=${encodeURIComponent(recordId)}&page=1&pageSize=1`,
-    sampleDetailShape: 'list-item',
-    displayNamePath: 'title',
-    fields: [
-      { path: 'id', labelKey: 'reports.embedSpots.fields.productId', label: 'Product ID', kind: 'id' },
-      { path: 'title', labelKey: 'reports.embedSpots.fields.title', label: 'Title', kind: 'text' },
-      { path: 'sku', labelKey: 'reports.embedSpots.fields.sku', label: 'SKU', kind: 'text' },
-      { path: 'handle', labelKey: 'reports.embedSpots.fields.handle', label: 'Handle', kind: 'text' },
-    ],
-  },
-]
+/** Normalize a module's host declaration into the shape the UI and validators use. */
+export function normalizeEmbedHost(declaration: ReportEmbedHostDeclaration): EmbedHostSpot {
+  const fields: EmbedHostField[] = []
+  let allowsCustomFields = false
+  for (const field of declaration.bindableFields) {
+    if (field.kind === 'custom_field' || field.path === CUSTOM_FIELD_WILDCARD) {
+      allowsCustomFields = true
+      continue
+    }
+    fields.push({
+      path: field.path,
+      labelKey: field.labelKey ?? `reports.embedSpots.fields.${field.path}`,
+      label: field.label ?? field.path,
+      kind: field.kind === 'custom_field' ? 'text' : field.kind,
+      ...(field.target ? { target: field.target } : {}),
+    })
+  }
+  const placements: Partial<Record<ReportEmbedPlacement, string>> = {}
+  for (const placement of REPORT_EMBED_PLACEMENTS) {
+    const spot = declaration.placements[placement]
+    if (typeof spot === 'string' && spot.length > 0) placements[placement] = spot
+  }
+  return {
+    spotId: declaration.spotId,
+    aliases: [...(declaration.aliases ?? [])],
+    hostEntityId: declaration.hostEntityId,
+    entityId: declaration.entityId ?? null,
+    labelKey: declaration.labelKey ?? `reports.embedSpots.${declaration.hostEntityId}`,
+    label: declaration.label ?? declaration.hostEntityId,
+    placements,
+    sampleListPath: declaration.sampleListPath ?? null,
+    sampleDetailPath: declaration.sampleDetailPath ?? null,
+    sampleDetailShape: declaration.sampleDetailShape ?? 'record',
+    displayNamePath: declaration.displayNamePath ?? null,
+    fields,
+    allowsCustomFields,
+  }
+}
 
-export function getEmbedHostSpot(spotId: string | null | undefined): EmbedHostSpot | undefined {
+/** Normalize and de-duplicate declarations (first declaration of a spot id wins). */
+export function buildEmbedHostList(declarations: readonly ReportEmbedHostDeclaration[]): EmbedHostSpot[] {
+  const seen = new Set<string>()
+  const out: EmbedHostSpot[] = []
+  for (const declaration of declarations) {
+    if (!declaration?.spotId || seen.has(declaration.spotId)) continue
+    seen.add(declaration.spotId)
+    out.push(normalizeEmbedHost(declaration))
+  }
+  return out
+}
+
+export function getEmbedHostSpot(hosts: readonly EmbedHostSpot[], spotId: string | null | undefined): EmbedHostSpot | undefined {
   if (!spotId) return undefined
-  return EMBED_HOST_SPOTS.find((spot) => spot.spotId === spotId)
+  return hosts.find((spot) => spot.spotId === spotId)
+    ?? hosts.find((spot) => spot.aliases.includes(spotId) || Object.values(spot.placements).includes(spotId))
 }
 
-export function getEmbedHostSpotForEntity(hostEntityId: string | null | undefined): EmbedHostSpot | undefined {
+export function getEmbedHostSpotForEntity(hosts: readonly EmbedHostSpot[], hostEntityId: string | null | undefined): EmbedHostSpot | undefined {
   if (!hostEntityId) return undefined
-  return EMBED_HOST_SPOTS.find((spot) => spot.hostEntityId === hostEntityId)
+  return hosts.find((spot) => spot.hostEntityId === hostEntityId)
 }
 
-export function isKnownEmbedSpot(spotId: string | null | undefined): boolean {
-  return getEmbedHostSpot(spotId) !== undefined
+/** Host for a stored embed spot id or, failing that, the page's resource kind. */
+export function resolveEmbedHost(
+  hosts: readonly EmbedHostSpot[],
+  input: { spot?: string | null; entity?: string | null },
+): EmbedHostSpot | undefined {
+  return getEmbedHostSpot(hosts, input.spot) ?? getEmbedHostSpotForEntity(hosts, input.entity)
+}
+
+export function isKnownEmbedSpot(hosts: readonly EmbedHostSpot[], spotId: string | null | undefined): boolean {
+  return getEmbedHostSpot(hosts, spotId) !== undefined
 }
 
 export function findEmbedHostField(spot: EmbedHostSpot | undefined, path: string): EmbedHostField | undefined {
@@ -195,7 +157,13 @@ export function findEmbedHostField(spot: EmbedHostSpot | undefined, path: string
 
 export function isAllowedRecordField(spot: EmbedHostSpot, path: string): boolean {
   if (findEmbedHostField(spot, path)) return true
-  return path.startsWith(EMBED_CUSTOM_FIELD_PREFIX) && path.length > EMBED_CUSTOM_FIELD_PREFIX.length
+  return spot.allowsCustomFields && path.startsWith(EMBED_CUSTOM_FIELD_PREFIX) && path.length > EMBED_CUSTOM_FIELD_PREFIX.length
+}
+
+/** Detail URL of a sample record (`{id}` replaced), or null when the host declares none. */
+export function sampleDetailUrl(spot: EmbedHostSpot, recordId: string): string | null {
+  if (!spot.sampleDetailPath) return null
+  return spot.sampleDetailPath.split('{id}').join(encodeURIComponent(recordId))
 }
 
 /** Unwrap a sample-record response into the `data` shape the host page injects. */
@@ -289,6 +257,8 @@ export type EmbedConfigIssueCode =
   | 'unknown_record_field'
   | 'empty_literal'
   | 'required_parameter_unbound'
+  | 'unsupported_placement'
+  | 'unknown_condition_field'
 
 export type EmbedConfigIssue = {
   code: EmbedConfigIssueCode
@@ -313,18 +283,21 @@ function isEmptyLiteral(value: unknown): boolean {
  * configurations.
  */
 export function validateEmbedConfig(input: {
+  hosts: readonly EmbedHostSpot[]
   hostSpotId: string
   hostEntityId?: string | null
   paramBindings?: EmbedBindings
   parameters: readonly ParameterDef[]
+  placement?: ReportEmbedPlacement | null
+  condition?: EmbedCondition | null
 }): EmbedConfigIssue[] {
   const issues: EmbedConfigIssue[] = []
-  const spot = getEmbedHostSpot(input.hostSpotId)
+  const spot = getEmbedHostSpot(input.hosts, input.hostSpotId)
   if (!spot) {
     issues.push({
       code: 'unknown_spot',
       path: 'hostSpotId',
-      message: `Unknown embed spot '${input.hostSpotId}'. Pick one of: ${EMBED_HOST_SPOTS.map((s) => s.spotId).join(', ')}`,
+      message: `Unknown embed spot '${input.hostSpotId}'. Pick one of: ${input.hosts.map((s) => s.spotId).join(', ')}`,
     })
   } else if (input.hostEntityId && input.hostEntityId !== spot.hostEntityId) {
     issues.push({
@@ -332,6 +305,25 @@ export function validateEmbedConfig(input: {
       path: 'hostEntityId',
       message: `Spot '${spot.spotId}' renders '${spot.hostEntityId}', not '${input.hostEntityId}'`,
     })
+  }
+  if (spot && input.placement && !spot.placements[input.placement]) {
+    issues.push({
+      code: 'unsupported_placement',
+      path: 'placement',
+      param: input.placement,
+      message: `Spot '${spot.spotId}' does not support the '${input.placement}' placement`,
+    })
+  }
+  if (spot && input.condition) {
+    for (const field of collectConditionFields(input.condition)) {
+      if (isAllowedRecordField(spot, field)) continue
+      issues.push({
+        code: 'unknown_condition_field',
+        path: 'visibility.condition',
+        param: field,
+        message: `Condition field '${field}' is not available on '${spot.hostEntityId}'`,
+      })
+    }
   }
   const declared = new Map(input.parameters.map((param) => [param.key, param]))
   const bindings = input.paramBindings ?? {}
@@ -416,9 +408,50 @@ export function suggestBindingDraft(
   const normalizedKey = normalize(param.key)
   const byName = spot.fields.find((field) => {
     const tail = field.path.split('.').pop() ?? ''
-    return field.kind === 'id' && (normalize(tail) === normalizedKey || normalize(field.path) === normalizedKey)
+    return (field.kind === 'id' || field.kind === 'fk') && (normalize(tail) === normalizedKey || normalize(field.path) === normalizedKey)
   })
   const fallback = spot.fields.find((field) => field.kind === 'id')
   const match = byName ?? fallback
   return match ? { source: 'record-field', recordField: match.path } : { source: 'none' }
+}
+
+type IndexGuardDataset = { large?: boolean; indexedFields?: readonly string[] }
+type IndexGuardFilter = { kind: string; field?: string; parameter?: string; children?: readonly IndexGuardFilter[] }
+
+function collectParameterFilterFields(filters: readonly IndexGuardFilter[] | undefined, out: Map<string, Set<string>>): void {
+  for (const filter of filters ?? []) {
+    if (filter.kind === 'group') {
+      collectParameterFilterFields(filter.children, out)
+      continue
+    }
+    if (filter.kind !== 'parameter' || !filter.parameter || !filter.field) continue
+    const fields = out.get(filter.parameter) ?? new Set<string>()
+    fields.add(filter.field)
+    out.set(filter.parameter, fields)
+  }
+}
+
+/**
+ * Index guard (record-page embeds spec §4): dataset fields a record-field
+ * binding filters on that are not in the dataset's `indexedFields`, when the
+ * dataset is marked `large`. Such embeds likely scan the table on every
+ * record open, so the configurator warns and they default to collapsed.
+ */
+export function findUnindexedBindingFields(
+  definition: { filters?: readonly IndexGuardFilter[] } | null | undefined,
+  dataset: IndexGuardDataset | null | undefined,
+  bindings: EmbedBindings | undefined,
+): string[] {
+  if (!dataset?.large || !definition || !bindings) return []
+  const indexed = new Set(dataset.indexedFields ?? [])
+  const byParameter = new Map<string, Set<string>>()
+  collectParameterFilterFields(definition.filters, byParameter)
+  const out = new Set<string>()
+  for (const [paramKey, binding] of Object.entries(bindings)) {
+    if (binding.source !== 'record-field') continue
+    for (const field of byParameter.get(paramKey) ?? []) {
+      if (!indexed.has(field)) out.add(field)
+    }
+  }
+  return Array.from(out).sort()
 }

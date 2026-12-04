@@ -20,12 +20,12 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ParameterDef } from '@open-mercato/shared/modules/reports/dsl'
 import { ArrowLeft, Save } from 'lucide-react'
 import {
-  EMBED_HOST_SPOTS,
   draftsToBindings,
   getEmbedHostSpot,
   readHostRecordField,
   readParameterDefs,
   readSampleDetail,
+  sampleDetailUrl,
   suggestBindingDraft,
   validateEmbedConfig,
   type EmbedBindingDraft,
@@ -34,6 +34,7 @@ import {
   type EmbedHostSpot,
 } from '../../../../lib/embed-spots'
 import { EmbedCard } from '../../../../widgets/injection/record-embed-host/widget.client'
+import { useEmbedHosts } from '../../../../widgets/injection/record-embed-host/useEmbedHosts'
 import { ParameterValueInput, parameterLabel } from '../../../../widgets/injection/record-embed-host/ParameterValueInput'
 
 type ArtifactType = 'report' | 'dashboard'
@@ -81,6 +82,7 @@ export default function EmbedConfiguratorPage() {
   const editId = searchParams?.get('id') ?? null
   const t = useT()
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({ contextId: 'reports.embed.configurator' })
+  const { hosts } = useEmbedHosts()
 
   const [artifacts, setArtifacts] = React.useState<ArtifactOption[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
@@ -139,7 +141,7 @@ export default function EmbedConfiguratorPage() {
     return () => { cancelled = true }
   }, [editId, t])
 
-  const spot = getEmbedHostSpot(spotId)
+  const spot = getEmbedHostSpot(hosts, spotId)
   const artifact = artifacts.find((item) => item.id === artifactId && item.type === artifactType)
   const parameters = React.useMemo(() => artifact?.parameters ?? [], [artifact])
 
@@ -161,8 +163,8 @@ export default function EmbedConfiguratorPage() {
 
   const bindings = React.useMemo(() => draftsToBindings(drafts), [drafts])
   const issues = React.useMemo(
-    () => (spot && artifact ? validateEmbedConfig({ hostSpotId: spot.spotId, paramBindings: bindings, parameters }) : []),
-    [artifact, bindings, parameters, spot],
+    () => (spot && artifact ? validateEmbedConfig({ hosts, hostSpotId: spot.spotId, paramBindings: bindings, parameters }) : []),
+    [artifact, bindings, hosts, parameters, spot],
   )
   const issuesByParam = React.useMemo(() => {
     const map = new Map<string, EmbedConfigIssue[]>()
@@ -294,7 +296,7 @@ export default function EmbedConfiguratorPage() {
                   {t('reports.embeds.configurator.where.hint', 'Pick the record page that shows the embed, below its header.')}
                 </p>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {EMBED_HOST_SPOTS.map((candidate) => (
+                  {hosts.map((candidate) => (
                     <Button
                       key={candidate.spotId}
                       type="button"
@@ -532,7 +534,7 @@ function EmbedPreview({ spot, artifact, bindings, displayTitle, ready }: EmbedPr
     setSampleId('')
     setHostData(null)
     setSampleError(null)
-    if (!spot) return
+    if (!spot?.sampleListPath) return
     let cancelled = false
     apiCall<{ items?: Array<Record<string, unknown>> }>(spot.sampleListPath, undefined, { fallback: { items: [] } })
       .then((call) => {
@@ -551,9 +553,10 @@ function EmbedPreview({ spot, artifact, bindings, displayTitle, ready }: EmbedPr
   }, [spot, t])
 
   React.useEffect(() => {
-    if (!spot || !sampleId) return
+    const detailUrl = spot && sampleId ? sampleDetailUrl(spot, sampleId) : null
+    if (!spot || !detailUrl) return
     let cancelled = false
-    apiCall<Record<string, unknown>>(spot.sampleDetailPath(sampleId), undefined, { fallback: {} })
+    apiCall<Record<string, unknown>>(detailUrl, undefined, { fallback: {} })
       .then((call) => {
         if (cancelled) return
         if (!call.ok) {

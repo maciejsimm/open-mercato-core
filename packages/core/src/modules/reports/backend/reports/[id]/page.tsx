@@ -1153,10 +1153,10 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     drillDeepLinkHandled.current = true
     const search = new URLSearchParams(window.location.search)
     const filters = decodeDrill(search.get('drill'))
-    if (!filters.length) return
     const drillParams = decodeDrillParams(search.get('params'))
+    if (!filters.length && Object.keys(drillParams).length === 0) return
     setRunParamValues((prev) => ({ ...prev, ...drillParams }))
-    setDrill({ filters, fromRunAs: search.get('drillFrom') === 'run_as' })
+    if (filters.length) setDrill({ filters, fromRunAs: search.get('drillFrom') === 'run_as' })
     setDrillRunPending(true)
   }, [report])
   React.useEffect(() => {

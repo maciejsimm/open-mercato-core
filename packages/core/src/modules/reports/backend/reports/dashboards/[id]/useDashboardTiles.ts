@@ -28,6 +28,8 @@ export type DashboardRunInput = {
   params: Record<string, unknown>
   filters: Record<string, unknown>
   viewAsUserId: string | null
+  /** Record-page embed the dashboard renders in; the server re-checks its bindings and visibility. */
+  embedId?: string | null
 }
 
 const RERUN_DEBOUNCE_MS = 400
@@ -97,6 +99,7 @@ export function useDashboardTiles(input: {
           params: runRef.current.params,
           filters: runRef.current.filters,
           ...(runRef.current.viewAsUserId ? { viewAsUserId: runRef.current.viewAsUserId } : {}),
+          ...(runRef.current.embedId ? { embedId: runRef.current.embedId } : {}),
           tier,
           ...(refresh ? { refresh: true } : {}),
         }

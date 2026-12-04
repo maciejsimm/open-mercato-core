@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { normalizeGroupByEntries } from '../lib/definition-migrate'
 import { measureAlias } from '@open-mercato/shared/modules/reports/dsl'
-import { isKnownEmbedSpot } from '../lib/embed-spots'
+import { embedVisibilitySchema } from '../lib/embed-visibility'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
 import { drillFiltersSchema } from '../lib/drill'
 
@@ -713,13 +713,14 @@ const embedParamBindingSchema = z.union([
   z.object({ source: z.literal('record-field'), recordField: z.string().min(1).max(120) }),
 ])
 
-const embedSpotSchema = z
-  .string()
-  .min(1)
-  .max(200)
-  .refine((value) => isKnownEmbedSpot(value), {
-    message: 'hostSpotId must be one of the registered embed spots',
-  })
+/**
+ * Host spot id. Checked against the generated host registry (declared in each
+ * module's `extension-points.ts`) by the embed commands, which load it.
+ */
+const embedSpotSchema = z.string().min(1).max(200)
+
+export const embedPlacementSchema = z.enum(['after-header', 'tab', 'sidebar'])
+export const embedSizeSchema = z.enum(['compact', 'normal', 'tall'])
 
 export const embedCreateSchema = z.object({
   hostSpotId: embedSpotSchema,
@@ -731,6 +732,11 @@ export const embedCreateSchema = z.object({
   displayTitle: z.string().trim().max(200).optional().nullable(),
   position: z.number().int().min(0).max(1000).optional(),
   enabled: z.boolean().optional(),
+  placement: embedPlacementSchema.optional(),
+  size: embedSizeSchema.optional(),
+  /** Omitted: collapsed when the index guard flags the bindings, expanded otherwise. */
+  collapsed: z.boolean().optional(),
+  visibility: embedVisibilitySchema.optional().nullable(),
 })
 export type EmbedCreateInput = z.infer<typeof embedCreateSchema>
 
@@ -744,6 +750,10 @@ export const embedUpdateSchema = z.object({
   displayTitle: z.string().trim().max(200).optional().nullable(),
   position: z.number().int().min(0).max(1000).optional(),
   enabled: z.boolean().optional(),
+  placement: embedPlacementSchema.optional(),
+  size: embedSizeSchema.optional(),
+  collapsed: z.boolean().optional(),
+  visibility: embedVisibilitySchema.optional().nullable(),
 })
 export type EmbedUpdateInput = z.infer<typeof embedUpdateSchema>
 

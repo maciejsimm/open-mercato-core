@@ -9,6 +9,7 @@ import { dispatchAsyncRun } from '../../../../lib/async-run'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
 import { executeReportCached, resolveCacheTtlMs, type ReportsCacheService } from '../../../../lib/result-cache'
 import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
+import { embedVisibleToUser } from '../../../../lib/embed-access'
 import { canRunReport, loadScopedEmbed, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
 import { embedBindingMissingResponse, runErrorResponse } from '../../../../lib/run-errors'
 import { runInTier } from '../../../../lib/tiered-run'
@@ -80,6 +81,9 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   if (parsedBody.data.embedId) {
     const embed = await loadScopedEmbed(em, parsedBody.data.embedId, { type: 'report', id: report.id }, access)
     if (!embed) {
+      return NextResponse.json({ error: { code: 'REPORT_EMBED_NOT_FOUND', message: 'Embed not found' } }, { status: 404 })
+    }
+    if (!embedVisibleToUser(embed, access.userFeatures)) {
       return NextResponse.json({ error: { code: 'REPORT_EMBED_NOT_FOUND', message: 'Embed not found' } }, { status: 404 })
     }
     const missing = findMissingBoundParams(embed.paramBindingsJson as EmbedBindings, params)

@@ -151,6 +151,11 @@ export class ReportDashboard {
   expression:
     'create index "reports_embeds_spot_idx" on "reports_embeds" ("tenant_id","host_spot_id","host_entity_id") where "deleted_at" is null and "enabled" = true',
 })
+@Index({
+  name: 'reports_embeds_scope_spot_idx',
+  expression:
+    'create index "reports_embeds_scope_spot_idx" on "reports_embeds" ("tenant_id","organization_id","host_spot_id") where "deleted_at" is null',
+})
 export class ReportEmbed {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -181,6 +186,22 @@ export class ReportEmbed {
 
   @Property({ name: 'position', type: 'int', default: 0 })
   position: number = 0
+
+  /** `after-header` | `tab` | `sidebar` (record-page embeds spec §2). */
+  @Property({ name: 'placement', type: 'text', default: 'after-header' })
+  placement: 'after-header' | 'tab' | 'sidebar' = 'after-header'
+
+  /** `compact` | `normal` | `tall`. */
+  @Property({ name: 'size', type: 'text', default: 'normal' })
+  size: 'compact' | 'normal' | 'tall' = 'normal'
+
+  /** Collapsed cards do not run until expanded. */
+  @Property({ name: 'collapsed', type: 'boolean', default: false })
+  collapsed: boolean = false
+
+  /** `{ requiredFeatures?: string[]; condition?: EmbedCondition }` (spec §3). */
+  @Property({ name: 'visibility_json', type: 'json', nullable: true })
+  visibilityJson?: unknown | null
 
   @Property({ name: 'enabled', type: 'boolean', default: true })
   enabled: boolean = true

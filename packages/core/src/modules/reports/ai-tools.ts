@@ -16,6 +16,9 @@
  *   (spec `2026-12-02-reports-dashboards-v2.md`): list visible dashboards with
  *   their tiles and filters, and run one tile (as the viewer or the
  *   dashboard's run-as user, with the viewer's field ACL intersected).
+ * - `reports.list_record_embeds` / `reports.create_record_embed` — record-page
+ *   embeds (spec `2026-12-02-reports-record-page-embeds.md`): declared hosts,
+ *   configured embeds, and adding one (mutation, approval required).
  *
  * Every tool calls the module's own HTTP routes in-process through the AI API
  * operation runner, so folder ACL, field ACL, the tier budgets, concurrency
@@ -394,6 +397,136 @@ const runDashboardTileTool: ReportsAiToolDefinition<RunDashboardTileInput> = {
   },
 }
 
+const listRecordEmbedsInput = z.object({
+  spot: z.string().min(1).max(200).optional().describe('Host spot id (e.g. `detail:customers.company:after-header`). Omit to list every embed.'),
+})
+type ListRecordEmbedsInput = z.infer<typeof listRecordEmbedsInput>
+
+type EmbedListBody = {
+  items?: Array<{
+    id: string
+    hostSpotId: string
+    hostEntityId: string
+    artifactType: string
+    artifactId: string
+    paramBindings?: unknown
+    displayTitle?: string | null
+    placement?: string
+    size?: string
+    collapsed?: boolean
+    enabled?: boolean
+    visibility?: unknown
+  }>
+  total?: number
+}
+
+type EmbedHostsBody = { items?: Array<{ spotId: string; hostEntityId: string; label: string; placements: Record<string, string>; fields: Array<{ path: string; label: string; kind: string }>; allowsCustomFields: boolean }> }
+
+const listRecordEmbedsTool: ReportsAiToolDefinition<ListRecordEmbedsInput> = {
+  name: 'reports.list_record_embeds',
+  displayName: 'List record-page embeds',
+  description:
+    'Lists the record pages that can host report / dashboard embeds (spot id, entity, placements, bindable record fields) and the embeds configured on them (artifact, parameter bindings, placement, size, visibility). Embeds of reports / dashboards the caller cannot open are omitted. Use the host spot ids and field paths with `reports.create_record_embed`.',
+  inputSchema: listRecordEmbedsInput as z.ZodType<ListRecordEmbedsInput>,
+  requiredFeatures: ['reports.view'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = listRecordEmbedsInput.parse(rawInput)
+    const runner = runnerFactory(ctx)
+    const query: Record<string, string> = { pageSize: '100' }
+    if (input.spot) query.spot = input.spot
+    const [hostsResponse, embedsResponse] = await Promise.all([
+      runner.run<EmbedHostsBody>({ method: 'GET', path: '/reports/embeds/hosts' }),
+      runner.run<EmbedListBody>({ method: 'GET', path: '/reports/embeds', query }),
+    ])
+    if (!embedsResponse.success) throw failure(embedsResponse, 'Failed to list embeds')
+    const hosts = hostsResponse.success ? hostsResponse.data?.items ?? [] : []
+    const items = embedsResponse.data?.items ?? []
+    return {
+      hosts: hosts.map((host) => ({
+        spotId: host.spotId,
+        hostEntityId: host.hostEntityId,
+        label: host.label,
+        placements: Object.keys(host.placements ?? {}),
+        fields: (host.fields ?? []).map((field) => ({ path: field.path, label: field.label, kind: field.kind })),
+        allowsCustomFields: host.allowsCustomFields === true,
+      })),
+      total: embedsResponse.data?.total ?? items.length,
+      embeds: items.map((item) => ({
+        id: item.id,
+        hostSpotId: item.hostSpotId,
+        hostEntityId: item.hostEntityId,
+        artifactType: item.artifactType,
+        artifactId: item.artifactId,
+        title: item.displayTitle ?? null,
+        paramBindings: item.paramBindings ?? {},
+        placement: item.placement ?? 'after-header',
+        size: item.size ?? 'normal',
+        collapsed: item.collapsed === true,
+        enabled: item.enabled !== false,
+        visibility: item.visibility ?? null,
+      })),
+    }
+  },
+}
+
+const embedBindingInput = z.union([
+  z.object({ source: z.literal('record-field'), recordField: z.string().min(1).max(120).describe('Bindable field path of the host record, e.g. `company.id`.') }),
+  z.object({ source: z.literal('literal'), value: z.unknown().describe('Fixed parameter value.') }),
+])
+
+const createRecordEmbedInput = z.object({
+  hostSpotId: z.string().min(1).max(200).describe('Host spot id from `reports.list_record_embeds`.'),
+  artifactType: z.enum(['report', 'dashboard']),
+  artifactId: z.string().uuid().describe('Id of the report or dashboard to embed.'),
+  paramBindings: z.record(z.string(), embedBindingInput).optional().describe('Parameter key → binding to a record field or a fixed value.'),
+  title: z.string().trim().max(200).optional(),
+  placement: z.enum(['after-header', 'tab', 'sidebar']).optional(),
+  size: z.enum(['compact', 'normal', 'tall']).optional(),
+  collapsed: z.boolean().optional().describe('Omit to let the index guard decide (collapsed for unindexed filters on large datasets).'),
+  requiredFeatures: z.array(z.string().min(1).max(200)).max(20).optional().describe('Only users holding every listed feature see the embed.'),
+})
+type CreateRecordEmbedInput = z.infer<typeof createRecordEmbedInput>
+
+const createRecordEmbedTool: ReportsAiToolDefinition<CreateRecordEmbedInput> = {
+  name: 'reports.create_record_embed',
+  displayName: 'Add a report to a record page',
+  description:
+    'Adds a report or dashboard to a record page (e.g. every company page), with its parameters bound to fields of the record so it shows data for the record being viewed. Validated against the declared host fields and the artifact parameters. Requires approval (write).',
+  inputSchema: createRecordEmbedInput as z.ZodType<CreateRecordEmbedInput>,
+  requiredFeatures: ['reports.embed.manage'],
+  tags: ['write', 'reports'],
+  isMutation: true,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = createRecordEmbedInput.parse(rawInput)
+    const body: Record<string, unknown> = {
+      hostSpotId: input.hostSpotId,
+      artifactType: input.artifactType,
+      artifactId: input.artifactId,
+      paramBindings: input.paramBindings ?? {},
+      displayTitle: input.title ?? null,
+      placement: input.placement ?? 'after-header',
+      size: input.size ?? 'normal',
+      ...(input.collapsed !== undefined ? { collapsed: input.collapsed } : {}),
+      ...(input.requiredFeatures?.length ? { visibility: { requiredFeatures: input.requiredFeatures } } : {}),
+    }
+    const response = await runnerFactory(ctx).run<{ id?: string; collapsed?: boolean; unindexedFields?: string[] }>({
+      method: 'POST',
+      path: '/reports/embeds',
+      body,
+    })
+    if (!response.success) throw failure(response, 'Failed to create the embed')
+    return {
+      embedId: response.data?.id ?? null,
+      collapsed: response.data?.collapsed === true,
+      unindexedFields: response.data?.unindexedFields ?? [],
+    }
+  },
+}
+
 export const aiTools: ReportsAiToolDefinition[] = [
   runReportTool as ReportsAiToolDefinition,
   getExecutionTool as ReportsAiToolDefinition,
@@ -401,6 +534,8 @@ export const aiTools: ReportsAiToolDefinition[] = [
   cancelExecutionTool as ReportsAiToolDefinition,
   listDashboardsTool as ReportsAiToolDefinition,
   runDashboardTileTool as ReportsAiToolDefinition,
+  listRecordEmbedsTool as ReportsAiToolDefinition,
+  createRecordEmbedTool as ReportsAiToolDefinition,
 ]
 
 export default aiTools

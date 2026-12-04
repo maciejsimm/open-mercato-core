@@ -14,7 +14,9 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Plus } from 'lucide-react'
+import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { findEmbedHostField, getEmbedHostSpot, type EmbedBinding } from '../../../lib/embed-spots'
+import { useEmbedHosts } from '../../../widgets/injection/record-embed-host/useEmbedHosts'
 
 type EmbedRow = {
   id: string
@@ -26,6 +28,7 @@ type EmbedRow = {
   displayTitle: string | null
   position: number
   enabled: boolean
+  placement?: 'after-header' | 'tab' | 'sidebar'
   createdAt: string | null
   updatedAt: string | null
 }
@@ -59,6 +62,20 @@ export default function EmbedsListPage() {
   const [reloadToken, setReloadToken] = React.useState(0)
   const [artifactNames, setArtifactNames] = React.useState<ArtifactNames>({ report: new Map(), dashboard: new Map() })
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({ contextId: 'reports.embeds.list' })
+  const { hosts } = useEmbedHosts()
+  const [filterValues, setFilterValues] = React.useState<FilterValues>({})
+  const spotFilter = typeof filterValues.spot === 'string' ? filterValues.spot : ''
+  const filters = React.useMemo<FilterDef[]>(
+    () => [
+      {
+        id: 'spot',
+        label: t('reports.embeds.list.filters.spot', 'Record page'),
+        type: 'select',
+        options: hosts.map((host) => ({ value: host.spotId, label: t(host.labelKey, host.label) })),
+      },
+    ],
+    [hosts, t],
+  )
 
   React.useEffect(() => {
     let cancelled = false
@@ -85,6 +102,7 @@ export default function EmbedsListPage() {
         const params = new URLSearchParams()
         params.set('page', String(page))
         params.set('pageSize', String(pageSize))
+        if (spotFilter) params.set('spot', spotFilter)
         const fallback: EmbedsResponse = { items: [], total: 0, totalPages: 1 }
         const call = await apiCall<EmbedsResponse>(`/api/reports/embeds?${params.toString()}`, undefined, { fallback })
         if (cancelled) return
@@ -110,7 +128,7 @@ export default function EmbedsListPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [page, pageSize, reloadToken, scopeVersion, t])
+  }, [page, pageSize, reloadToken, scopeVersion, spotFilter, t])
 
   const handleRefresh = React.useCallback(() => setReloadToken((v) => v + 1), [])
 
@@ -185,9 +203,14 @@ export default function EmbedsListPage() {
         accessorKey: 'hostSpotId',
         header: t('reports.embeds.list.columns.where', 'Where'),
         cell: ({ row }) => {
-          const spot = getEmbedHostSpot(row.original.hostSpotId)
+          const spot = getEmbedHostSpot(hosts, row.original.hostSpotId)
           return spot
-            ? <span>{t(spot.labelKey, spot.label)}</span>
+            ? (
+              <div className="flex flex-col">
+                <span>{t(spot.labelKey, spot.label)}</span>
+                <span className="text-xs text-muted-foreground">{t(`reports.embed.placement.${row.original.placement ?? 'after-header'}`, row.original.placement ?? 'after-header')}</span>
+              </div>
+            )
             : (
               <span className="text-status-warning-text" title={row.original.hostSpotId}>
                 {t('reports.embeds.list.unknownSpot', 'Unsupported page')}
@@ -216,7 +239,7 @@ export default function EmbedsListPage() {
         id: 'bindings',
         header: t('reports.embeds.list.columns.bindings', 'Bindings'),
         cell: ({ row }) => {
-          const spot = getEmbedHostSpot(row.original.hostSpotId)
+          const spot = getEmbedHostSpot(hosts, row.original.hostSpotId)
           const entries = Object.entries(row.original.paramBindings ?? {})
           if (entries.length === 0) return <span className="text-muted-foreground">—</span>
           return (
@@ -256,7 +279,7 @@ export default function EmbedsListPage() {
         ),
       },
     ]
-  }, [artifactNames, t])
+  }, [artifactNames, hosts, t])
 
   const newEmbedButton = (
     <Button asChild>
@@ -301,6 +324,10 @@ export default function EmbedsListPage() {
           actions={newEmbedButton}
           columns={columns}
           data={rows}
+          filters={filters}
+          filterValues={filterValues}
+          onFiltersApply={(values) => { setFilterValues(values); setPage(1) }}
+          onFiltersClear={() => { setFilterValues({}); setPage(1) }}
           entityIds={['reports:embed']}
           rowActions={(row) => (
             <RowActions

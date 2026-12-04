@@ -6,6 +6,7 @@ import { dashboardLayoutSchema, type DashboardLayoutInput } from '../data/valida
 import { resolveAccessForUser, type ReportsAccess, type ReportsRequestAccess } from './access'
 import { canViewDashboard, loadScopedDashboard, loadScopedEmbed } from './report-access'
 import { embedBindingMissingResponse } from './run-errors'
+import { embedVisibleToUser } from './embed-access'
 import { findMissingBoundParams, type EmbedBindings } from './embed-spots'
 import { parseDashboardFilters } from './dashboard-filters'
 import { isUserBelowInOrgTree, loadRunAsCandidate, resolveTileIdentity, type ResolvedTileIdentity } from './dashboard-run-as'
@@ -57,7 +58,9 @@ export async function prepareDashboardRun(
   const dashboardParams = body.params ?? {}
   if (body.embedId) {
     const embed = await loadScopedEmbed(em, body.embedId, { type: 'dashboard', id: dashboard.id }, access)
-    if (!embed) return NextResponse.json({ error: { code: 'REPORT_EMBED_NOT_FOUND', message: 'Embed not found' } }, { status: 404 })
+    if (!embed || !embedVisibleToUser(embed, access.userFeatures)) {
+      return NextResponse.json({ error: { code: 'REPORT_EMBED_NOT_FOUND', message: 'Embed not found' } }, { status: 404 })
+    }
     const missing = findMissingBoundParams(embed.paramBindingsJson as EmbedBindings, dashboardParams)
     if (missing.length) return embedBindingMissingResponse(missing)
   }
