@@ -79,6 +79,10 @@ export async function streamFlatListPages(
       cursor,
       pageSize: EXPORT_PAGE_SIZE,
       resolveFkLabels: options.resolveFkLabels === true,
+      // Flat lists with formulas, joins, OR groups or buckets page through the
+      // SQL engine, which needs the EM + container and the tier timeout.
+      aggregateDeps: input.aggregateDeps,
+      timeoutMs: input.timeoutMs,
       signal: input.signal,
     })
     if (total === null) {

@@ -87,6 +87,17 @@ describe('keyset export streaming', () => {
     ).rejects.toBeInstanceOf(ExportCancelledError)
   })
 
+  it('forwards aggregateDeps and the timeout to every page (SQL-paged flat lists need them)', async () => {
+    pagesOf(150)
+    const aggregateDeps = { em: {}, container: { resolve: jest.fn() } } as unknown as NonNullable<ExportRunInput['aggregateDeps']>
+    await streamFlatListPages({ ...input, aggregateDeps, timeoutMs: 600_000 }, async () => {})
+    expect(mockedExecute).toHaveBeenCalledTimes(2)
+    for (const [, args] of mockedExecute.mock.calls) {
+      expect(args.aggregateDeps).toBe(aggregateDeps)
+      expect(args.timeoutMs).toBe(600_000)
+    }
+  })
+
   it('builds an uncapped CSV across pages and an XLSX workbook', async () => {
     pagesOf(230)
     const progress: number[] = []
