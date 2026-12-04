@@ -10,6 +10,8 @@ import { metadata as embedsList } from '../backend/reports/embeds/page.meta'
 import { metadata as embedNew } from '../backend/reports/embeds/new/page.meta'
 import { metadata as schedulesList } from '../backend/reports/schedules/page.meta'
 import { metadata as scheduleNew } from '../backend/reports/schedules/new/page.meta'
+import { metadata as snapshotsList } from '../backend/reports/snapshots/page.meta'
+import { metadata as snapshotNew } from '../backend/reports/snapshots/new/page.meta'
 
 type NavModule = Parameters<typeof buildAdminNav>[0][number]
 
@@ -24,6 +26,8 @@ const pages: Array<[string, PageMetadata]> = [
   ['/backend/reports/embeds/new', embedNew],
   ['/backend/reports/schedules', schedulesList],
   ['/backend/reports/schedules/new', scheduleNew],
+  ['/backend/reports/snapshots', snapshotsList],
+  ['/backend/reports/snapshots/new', snapshotNew],
 ]
 
 const reportsModule = {
@@ -53,7 +57,7 @@ describe('reports sidebar structure (F18)', () => {
     const nav = await buildNav(path)
     const reportsGroup = nav.filter((item) => item.groupId === 'Reports')
     expect(outline(reportsGroup)).toEqual([
-      { href: '/backend/reports', children: ['/backend/reports/embeds', '/backend/reports/schedules'] },
+      { href: '/backend/reports', children: ['/backend/reports/embeds', '/backend/reports/schedules', '/backend/reports/snapshots'] },
       { href: '/backend/reports/dashboards' },
     ])
   })
@@ -61,7 +65,7 @@ describe('reports sidebar structure (F18)', () => {
   it('never lists create pages', async () => {
     const nav = await buildNav('/backend/reports')
     const hrefs = nav.flatMap((item) => [item.href, ...(item.children ?? []).map((child) => child.href)])
-    for (const created of ['/backend/reports/new', '/backend/reports/dashboards/new', '/backend/reports/embeds/new', '/backend/reports/schedules/new']) {
+    for (const created of ['/backend/reports/new', '/backend/reports/dashboards/new', '/backend/reports/embeds/new', '/backend/reports/schedules/new', '/backend/reports/snapshots/new']) {
       expect(hrefs).not.toContain(created)
     }
   })

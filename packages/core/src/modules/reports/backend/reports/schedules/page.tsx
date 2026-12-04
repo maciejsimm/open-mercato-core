@@ -29,6 +29,7 @@ type ScheduleRow = {
   lastRunAt: string | null
   nextRunAt: string | null
   failureCount: number
+  condition?: { measure: string; op: string; value: number; compareTo?: string } | null
 }
 
 type SchedulesResponse = { items?: ScheduleRow[]; total?: number; page?: number; totalPages?: number }
@@ -148,7 +149,21 @@ export default function SchedulesListPage() {
       {
         accessorKey: 'name',
         header: t('reports.schedules.list.columns.name', 'Name'),
-        cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+        cell: ({ row }) => (
+          <div className="flex flex-col">
+            <span className="font-medium">{row.original.name}</span>
+            {row.original.condition ? (
+              <span className="text-xs text-muted-foreground" data-testid="reports-schedule-alert-summary">
+                {t('reports.schedules.list.alertSummary', 'Alert: {measure} {op} {value}')
+                  .replace('{measure}', row.original.condition.measure)
+                  .replace('{op}', t(`reports.schedules.alert.ops.${row.original.condition.op}`, row.original.condition.op))
+                  .replace('{value}', row.original.condition.compareTo === 'previous_run' && row.original.condition.op !== 'changed_by_pct'
+                    ? t('reports.schedules.alert.previousRun', 'previous run')
+                    : String(row.original.condition.value))}
+              </span>
+            ) : null}
+          </div>
+        ),
       },
       {
         accessorKey: 'cadence',

@@ -23,6 +23,10 @@
  * - `reports.list_record_embeds` / `reports.create_record_embed` — record-page
  *   embeds (spec `2026-12-02-reports-record-page-embeds.md`): declared hosts,
  *   configured embeds, and adding one (mutation, approval required).
+ * - `reports.list_snapshots` / `reports.create_alert` — reporting snapshots and
+ *   conditional alerts (spec `2026-12-02-reports-snapshots-and-alerts.md`):
+ *   list snapshots with their trend dataset ids, and create a schedule that
+ *   sends only when a condition on a measure holds (mutation, approval required).
  *
  * Every tool calls the module's own HTTP routes in-process through the AI API
  * operation runner, so folder ACL, field ACL, the tier budgets, concurrency
@@ -531,6 +535,123 @@ const createRecordEmbedTool: ReportsAiToolDefinition<CreateRecordEmbedInput> = {
   },
 }
 
+const listSnapshotsInput = z.object({
+  reportId: z.string().uuid().optional().describe('Only snapshots of this report.'),
+})
+type ListSnapshotsInput = z.infer<typeof listSnapshotsInput>
+
+type SnapshotListBody = {
+  items?: Array<{
+    id: string
+    datasetId: string
+    reportId: string
+    reportName?: string | null
+    name: string
+    cadence: string
+    timezone: string
+    retentionDays: number
+    enabled: boolean
+    lastRunAt?: string | null
+    lastRowCount?: number | null
+    lastError?: string | null
+    nextRunAt?: string | null
+  }>
+  total?: number
+}
+
+const listSnapshotsTool: ReportsAiToolDefinition<ListSnapshotsInput> = {
+  name: 'reports.list_snapshots',
+  displayName: 'List reporting snapshots',
+  description:
+    'Lists reporting snapshots: aggregated reports whose result is stored on a cadence to chart history. Each item carries `datasetId` (`reports.snapshot_<id>`), a dataset with `snapshot_at` plus the stored dimensions and measures — build trend reports on it (group by `snapshot_at` with a date granularity) and inspect it with `reports.describe_dataset`.',
+  inputSchema: listSnapshotsInput as z.ZodType<ListSnapshotsInput>,
+  requiredFeatures: ['reports.view', 'reports.schedule'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = listSnapshotsInput.parse(rawInput)
+    const query: Record<string, string> = { pageSize: '100' }
+    if (input.reportId) query.reportId = input.reportId
+    const response = await runnerFactory(ctx).run<SnapshotListBody>({ method: 'GET', path: '/reports/snapshots', query })
+    if (!response.success) throw failure(response, 'Failed to list snapshots')
+    const items = response.data?.items ?? []
+    return {
+      total: response.data?.total ?? items.length,
+      snapshots: items.map((item) => ({
+        id: item.id,
+        datasetId: item.datasetId,
+        name: item.name,
+        reportId: item.reportId,
+        reportName: item.reportName ?? null,
+        cadence: item.cadence,
+        timezone: item.timezone,
+        retentionDays: item.retentionDays,
+        enabled: item.enabled,
+        lastCaptureAt: item.lastRunAt ?? null,
+        lastRowCount: item.lastRowCount ?? null,
+        lastError: item.lastError ?? null,
+        nextCaptureAt: item.nextRunAt ?? null,
+      })),
+    }
+  },
+}
+
+const createAlertInput = z.object({
+  reportId: z.string().uuid().describe('Grouped, chart or summary report to watch.'),
+  name: z.string().trim().min(1).max(200),
+  cadence: z.string().min(1).max(200).describe('`daily@HH:MM`, `weekly:mon[,wed]@HH:MM`, `monthly:<1..28|last>@HH:MM` or `cron:<5 fields>`.'),
+  timezone: z.string().min(1).max(80).describe('IANA timezone, e.g. `Europe/Warsaw`.'),
+  condition: z.object({
+    measure: z.string().min(1).max(200).describe('Measure alias of the report (e.g. `sum_total`), or a summary formula alias.'),
+    op: z.enum(['>', '>=', '<', '<=', '=', 'changed_by_pct']),
+    value: z.number().describe('Threshold, or the minimum % change for `changed_by_pct`.'),
+    compareTo: z.literal('previous_run').optional().describe('Compare with the previous run instead of `value`.'),
+    scope: z.enum(['total', 'any_group', 'all_groups']).optional().describe('Evaluate on the report total (default), or on its groups.'),
+    notifyOnce: z.boolean().optional().describe('Notify once until the condition clears.'),
+    channels: z.array(z.enum(['email', 'in_app'])).min(1).optional().describe('Default: both.'),
+  }),
+  userIds: z.array(z.string().uuid()).max(50).optional().describe('Recipient users (each evaluated with their own access).'),
+  roleIds: z.array(z.string().uuid()).max(50).optional().describe('Recipient roles.'),
+  formats: z.array(z.enum(['csv', 'xlsx', 'json', 'pdf'])).min(1).optional().describe('Email attachment formats (default CSV).'),
+})
+type CreateAlertInput = z.infer<typeof createAlertInput>
+
+const createAlertTool: ReportsAiToolDefinition<CreateAlertInput> = {
+  name: 'reports.create_alert',
+  displayName: 'Create a report alert',
+  description:
+    'Creates a conditional schedule: on each cadence the report runs per recipient (their own access) and is sent by email and / or in-app notification only when the condition on the measure holds (e.g. `sum_total < 10000`, or a 20% change since the previous run); otherwise the run is skipped. Requires approval (write).',
+  inputSchema: createAlertInput as z.ZodType<CreateAlertInput>,
+  requiredFeatures: ['reports.view', 'reports.schedule', 'reports.export'],
+  tags: ['write', 'reports'],
+  isMutation: true,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = createAlertInput.parse(rawInput)
+    const recipients = [
+      ...(input.userIds ?? []).map((userId) => ({ type: 'user' as const, userId })),
+      ...(input.roleIds ?? []).map((roleId) => ({ type: 'role' as const, roleId })),
+    ]
+    if (!recipients.length && ctx.userId) recipients.push({ type: 'user', userId: ctx.userId })
+    const response = await runnerFactory(ctx).run<{ id?: string }>({
+      method: 'POST',
+      path: '/reports/schedules',
+      body: {
+        reportId: input.reportId,
+        name: input.name,
+        cadence: input.cadence,
+        timezone: input.timezone,
+        recipients,
+        formats: input.formats ?? ['csv'],
+        condition: input.condition,
+      },
+    })
+    if (!response.success) throw failure(response, 'Failed to create the alert')
+    return { scheduleId: response.data?.id ?? null, recipients: recipients.length }
+  },
+}
+
 const describeDatasetInput = z.object({
   datasetId: z
     .string()
@@ -596,6 +717,8 @@ export const aiTools: ReportsAiToolDefinition[] = [
   listRecordEmbedsTool as ReportsAiToolDefinition,
   createRecordEmbedTool as ReportsAiToolDefinition,
   describeDatasetTool as ReportsAiToolDefinition,
+  listSnapshotsTool as ReportsAiToolDefinition,
+  createAlertTool as ReportsAiToolDefinition,
 ]
 
 export default aiTools

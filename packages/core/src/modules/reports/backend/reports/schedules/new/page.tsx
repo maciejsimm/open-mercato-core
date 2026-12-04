@@ -10,7 +10,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { isValidCadence, isValidTimeZone } from '../../../../lib/schedule-cadence'
-import { SCHEDULE_FORMATS } from '../../../../data/validators'
+import { alertConditionSchema, SCHEDULE_FORMATS, type AlertCondition } from '../../../../data/validators'
+import { AlertConditionEditor } from '../components/AlertConditionEditor'
 import { CadencePicker, DEFAULT_CADENCE } from '../components/CadencePicker'
 import { FormatsMultiSelect } from '../components/FormatsMultiSelect'
 import { isScheduleFormat, listTimeZones } from '../components/cadence-text'
@@ -25,6 +26,7 @@ const scheduleNewSchema = z.object({
   formats: z.array(z.enum(SCHEDULE_FORMATS)).min(1, { message: 'reports.schedules.new.error.noFormats' }),
   enabled: z.boolean().optional(),
   runAsOwner: z.boolean().optional(),
+  condition: alertConditionSchema.nullable().optional(),
 })
 type ScheduleNewValues = z.infer<typeof scheduleNewSchema>
 
@@ -139,6 +141,26 @@ export default function SchedulesNewPage() {
         />
       ),
     },
+    {
+      id: 'condition',
+      label: t('reports.schedules.alert.title', 'Alert condition'),
+      type: 'custom',
+      rendersOwnError: true,
+      description: t(
+        'reports.schedules.alert.hint',
+        'Optional. When set, the schedule sends only when the condition holds for the recipient\'s own result; otherwise the run is recorded as skipped.',
+      ),
+      component: ({ id, value, values, error, disabled, setValue }) => (
+        <AlertConditionEditor
+          id={id}
+          reportId={typeof values?.reportId === 'string' ? values.reportId : ''}
+          value={value && typeof value === 'object' ? (value as AlertCondition) : null}
+          error={error}
+          disabled={disabled}
+          onChange={setValue}
+        />
+      ),
+    },
     ...(isAdmin
       ? [{
           id: 'runAsOwner',
@@ -171,6 +193,7 @@ export default function SchedulesNewPage() {
         formats,
         enabled: values.enabled ?? true,
         runAs: isAdmin && values.runAsOwner ? 'owner' : 'recipient',
+        ...(values.condition ? { condition: values.condition } : {}),
       }
       const response = await readApiResultOrThrow<{ id: string }>(
         '/api/reports/schedules',
@@ -205,6 +228,7 @@ export default function SchedulesNewPage() {
             formats: ['csv'],
             enabled: true,
             runAsOwner: false,
+            condition: null,
           } as Partial<ScheduleNewValues>}
           submitLabel={t('reports.schedules.new.actions.create', 'Create schedule')}
           cancelHref="/backend/reports/schedules"
