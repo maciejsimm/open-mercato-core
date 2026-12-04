@@ -29,6 +29,12 @@ describe('formatReportValue', () => {
     expect(formatReportValue(5, { key: 't', kind: 'money' }, { locale: 'en' })).toBe('5.00')
   })
 
+  test('compact money without a single currency (chart axis over mixed currencies) does not throw', () => {
+    const mixed = { key: 'v', kind: 'money' as const }
+    expect(formatReportValue('12348730.25', mixed, { locale: 'en', override: { compact: true } })).toBe('12.3M')
+    expect(formatReportValue(400, { key: 'v', kind: 'money', currency: 'EUR' }, { locale: 'en', override: { compact: true } })).toBe('€400')
+  })
+
   test('date renders without timezone shift; datetime honours the viewer zone', () => {
     expect(formatReportValue('2026-03-01', { key: 'd', kind: 'date' }, { locale: 'en', timeZone: 'America/Los_Angeles' })).toBe('Mar 1, 2026')
     const iso = '2026-03-01T23:30:00.000Z'

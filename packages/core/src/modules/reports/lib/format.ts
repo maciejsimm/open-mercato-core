@@ -65,7 +65,11 @@ function numberOptions(format: FieldFormat, defaults: Intl.NumberFormatOptions):
   }
   if (format.compact) {
     options.notation = 'compact'
-    if (typeof format.precision !== 'number') options.maximumFractionDigits = 1
+    if (typeof format.precision !== 'number') {
+      options.maximumFractionDigits = 1
+      // Intl throws a RangeError when the minimum exceeds the maximum (money defaults to 2).
+      if (typeof options.minimumFractionDigits === 'number') options.minimumFractionDigits = Math.min(options.minimumFractionDigits, 1)
+    }
   }
   if (format.percent) options.style = 'percent'
   return options
