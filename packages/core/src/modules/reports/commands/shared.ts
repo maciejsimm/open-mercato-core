@@ -2,12 +2,15 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { ReportFolder, ReportFolderShare } from '../data/entities'
-import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
+import type { Dataset, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { FolderAclContext, ReportFolderRecord, ReportFolderShareRecord } from '../lib/folder-acl'
 import { buildFolderAclContext, resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { loadDataset } from '../lib/datasets-registry'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-redact'
+import { AuthoringError, assertAuthoringValid } from '../lib/authoring'
+import { resolveCrossFilters } from '../lib/execute'
+import { UnsupportedFilterError } from '../lib/query-translator'
 
 export function requireTenant(ctx: CommandRuntimeContext): { tenantId: string; organizationId: string; userId: string } {
   const tenantId = ctx.auth?.tenantId
@@ -134,9 +137,22 @@ export async function assertDefinitionSavable(
   if (!dataset) throw new CrudHttpError(400, { error: 'Dataset not found or not visible', code: 'REPORT_DATASET_NOT_FOUND' })
   try {
     validateDefinitionAgainstAcl(definition, dataset, userFeatures)
+    const joinedDatasets: Record<string, Dataset> = {}
+    for (const join of dataset.joins ?? []) {
+      const target = await loadDataset(join.dataset, userFeatures)
+      if (target) joinedDatasets[join.dataset] = target
+    }
+    assertAuthoringValid(definition, dataset, joinedDatasets)
+    await resolveCrossFilters({ definition, dataset, userFeatures })
   } catch (err) {
     if (err instanceof FieldAclDeniedError) {
       throw new CrudHttpError(403, { error: 'The report references fields you may not see', code: err.code, fields: err.fields })
+    }
+    if (err instanceof AuthoringError) {
+      throw new CrudHttpError(400, { error: err.message, code: err.code, reason: err.reason, path: err.path })
+    }
+    if (err instanceof UnsupportedFilterError) {
+      throw new CrudHttpError(400, { error: err.message, code: err.code })
     }
     throw err
   }

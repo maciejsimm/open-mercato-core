@@ -9,9 +9,12 @@ import {
   ReportTimeoutError,
 } from './sql/errors'
 import { ReportsBusyError } from './concurrency'
+import { AuthoringError } from './authoring'
+import { FilterLogicError } from './filter-logic'
+import { FormulaError } from './formula'
 
 export type RunErrorBody = {
-  error: { code: string; message: string; parameter?: string; parameters?: string[]; fields?: string[] }
+  error: { code: string; message: string; parameter?: string; parameters?: string[]; fields?: string[]; path?: string }
 }
 
 /** HTTP status for a classified run error (400 unless the error carries its own). */
@@ -46,6 +49,12 @@ export function classifyRunError(err: unknown): RunErrorBody | null {
   }
   if (err instanceof UnsupportedFilterError) {
     return { error: { code: 'unsupported_filter', message: err.message } }
+  }
+  if (err instanceof FilterLogicError) {
+    return { error: { code: 'filter_logic_invalid', message: err.message } }
+  }
+  if (err instanceof FormulaError || err instanceof AuthoringError) {
+    return { error: { code: 'definition_invalid', message: err.message, ...(err instanceof AuthoringError && err.path ? { path: err.path } : {}) } }
   }
   if (err instanceof ReportsBusyError) {
     return { error: { code: err.code, message: err.message } }

@@ -1,4 +1,5 @@
 import { hasAnyReportFeature } from './feature-access'
+import { computedFieldPaths, expandFieldRef } from './authoring'
 import type {
   Dataset,
   DatasetField,
@@ -127,7 +128,11 @@ export function collectReferencedFieldPaths(def: ReportDefinition): string[] {
       collectMeasureFieldRefs(def.measures, out)
       break
   }
-  return [...out]
+  // Computed columns (buckets, formulas) resolve to the dataset fields they read.
+  const expanded = new Set<string>()
+  for (const ref of out) expandFieldRef(def, ref).forEach((path) => expanded.add(path))
+  for (const path of computedFieldPaths(def)) expanded.add(path)
+  return [...expanded]
 }
 
 /**

@@ -18,6 +18,23 @@ export const datasets = [
     descriptionKey: 'customers.reports.datasets.entities.description',
     entityType: 'customers:customer_entity',
     requiredFeatures: ['customers.people.view', 'customers.companies.view'],
+    relations: [
+      {
+        id: 'company_deals',
+        dataset: 'customers.deals',
+        labelKey: 'customers.reports.relations.company_deals',
+        on: { local: 'id', remote: 'id' },
+        through: { table: 'customer_deal_companies', local: 'company_entity_id', remote: 'deal_id' },
+      },
+      {
+        id: 'person_deals',
+        dataset: 'customers.deals',
+        labelKey: 'customers.reports.relations.person_deals',
+        on: { local: 'id', remote: 'id' },
+        through: { table: 'customer_deal_people', local: 'person_entity_id', remote: 'deal_id' },
+      },
+      { id: 'activities', dataset: 'customers.activities', labelKey: 'customers.reports.relations.activities', on: { local: 'id', remote: 'entity_id' } },
+    ],
     fields: [
       { key: 'id', labelKey: 'customers.fields.id', kind: 'id' },
       { key: 'kind', labelKey: 'customers.fields.kind', kind: 'enum', options: ['person', 'company'] },

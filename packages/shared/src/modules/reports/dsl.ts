@@ -68,10 +68,25 @@ export type FilterOp =
   | 'is_not_null'
   | 'between'
 
+export type RelativeDateAnchor = 'today' | 'now' | 'start_of_week' | 'start_of_month' | 'start_of_quarter' | 'start_of_year'
+export type RelativeDateUnit = 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year'
+export type RelativeDateOp = 'before' | 'after' | 'on' | 'within'
+
+export type RelativeDateFilter = {
+  kind: 'relative_date'
+  field: string
+  op: RelativeDateOp
+  anchor: RelativeDateAnchor
+  /** Signed offset from the anchor in `unit`s (default 0). */
+  offset?: number
+  unit?: RelativeDateUnit
+}
+
 export type FilterExpr =
   | { kind: 'literal'; field: string; op: FilterOp; value: unknown }
   | { kind: 'parameter'; field: string; op: FilterOp; parameter: string }
   | { kind: 'date_range'; field: string; token: DateRangeToken; from?: string; to?: string }
+  | RelativeDateFilter
   | { kind: 'group'; op: 'and' | 'or'; children: FilterExpr[] }
 
 export type Sort = { field: string; dir: 'asc' | 'desc' }
@@ -155,6 +170,22 @@ export type DatasetJoin = {
   labelField?: string
 }
 
+/**
+ * One-to-many relation used by cross filters ("orders with / without
+ * lines"). Compiled to `[NOT] EXISTS` on the related dataset's table with its
+ * own tenant / organization guard. `through` names a link table when the
+ * relation is many-to-many (e.g. companies ↔ deals).
+ */
+export type DatasetRelation = {
+  id: string
+  /** Related dataset id; its `requiredFeatures` and field ACL apply. */
+  dataset: string
+  /** Base column (`local`) matched against the related column (`remote`), or the link table columns. */
+  on: { local: string; remote: string }
+  through?: { table: string; local: string; remote: string }
+  labelKey?: string
+}
+
 // ---------- Field-ACL map ----------
 
 /**
@@ -176,6 +207,8 @@ export type Dataset = {
   requiredFeatures?: string[]
   fields: DatasetField[]
   joins?: DatasetJoin[]
+  /** One-to-many relations available to cross filters. */
+  relations?: DatasetRelation[]
   fieldAcl?: DatasetFieldAclMap
   defaultSort?: Sort[]
   /** Optional, defaults to 100. Hard cap is enforced by the platform (`pageSize <= 100`). */
@@ -303,6 +336,8 @@ export type ColumnFormats = Record<string, FieldFormat>
 export type ReportColumnDescriptor = {
   key: string
   labelKey?: string
+  /** Author-given label (buckets, formulas); shown when there is no `labelKey`. */
+  label?: string
   kind: DatasetFieldKind | 'pivot_cell'
   /** Static currency code when the column is `money` and the code is uniform. */
   currency?: string
@@ -320,6 +355,70 @@ export type ReportColumnDescriptor = {
 
 // ---------- Report definition shape (shared between server + UI) ----------
 
+// ---------- Authoring features (spec 7: authoring parity) ----------
+
+/** "Show <records> with / without <relation>", plus AND conditions on the related records. */
+export type CrossFilter = {
+  relation: string
+  with: boolean
+  /** Literal / relative-date conditions on related-dataset fields (AND). */
+  filters?: FilterExpr[]
+}
+
+export type BucketRange = { upTo: number; label: string }
+export type BucketValueGroup = { label: string; values: Array<string | number | boolean> }
+
+/**
+ * A computed category column: numeric `ranges` (value ≤ `upTo`, first match
+ * wins) or value `groups`. Usable as a column or a group key under `alias`.
+ */
+export type BucketDef = {
+  alias: string
+  label?: string
+  field: string
+  kind: 'ranges' | 'values'
+  ranges?: BucketRange[]
+  groups?: BucketValueGroup[]
+  /** Label of values that match no range / group (and of empty values). */
+  otherLabel?: string
+}
+
+export type FormulaKind = 'number' | 'money' | 'percent' | 'date' | 'text'
+
+/**
+ * Row-level formulas (`formulas`) compile to SQL over dataset fields;
+ * summary formulas (`summaryFormulas`) evaluate after aggregation over
+ * measure aliases. Grammar: `+ - * /`, comparisons, `AND` / `OR` / `NOT`,
+ * `IF`, `ROUND`, `ABS`, `COALESCE`, `DATE_DIFF(unit, a, b)`, `TODAY()`.
+ */
+export type FormulaDef = {
+  alias: string
+  label?: string
+  expr: string
+  kind: FormulaKind
+}
+
+export type ConditionalFormatTone = 'success' | 'warning' | 'error' | 'info' | 'neutral'
+export type ConditionalFormatOp = 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'between' | 'is_null' | 'is_not_null'
+export type ConditionalFormatRule = { op: ConditionalFormatOp; value?: unknown; tone: ConditionalFormatTone }
+/** Up to 3 rules per column; the first matching rule decides the tone. */
+export type ConditionalFormat = { column: string; rules: ConditionalFormatRule[] }
+
+/** Optional authoring fields shared by every report type. */
+export type ReportAuthoring = {
+  /** Custom filter logic over the 1-based positions of `filters`, e.g. `1 AND (2 OR 3)`. */
+  filterLogic?: string
+  crossFilters?: CrossFilter[]
+  buckets?: BucketDef[]
+  formulas?: FormulaDef[]
+  conditionalFormats?: ConditionalFormat[]
+}
+
+/** Aggregated-report extras: summary formulas over measure aliases. */
+export type ReportSummaryAuthoring = {
+  summaryFormulas?: FormulaDef[]
+}
+
 export type ChartKind = 'bar' | 'line' | 'pie' | 'area' | 'donut' | 'scatter' | 'combo'
 
 export type ChartSpec = {
@@ -336,7 +435,7 @@ export type ChartSpec = {
   palette?: string[]
 }
 
-export type ReportDefinition =
+export type ReportDefinition = ReportAuthoring & (
   | {
       type: 'flat_list'
       fields: string[]
@@ -358,6 +457,13 @@ export type ReportDefinition =
       having?: FilterExpr[]
       /** With `limit`: sum the remaining groups into one "Other" row (`_other: true`; count / sum only). */
       otherBucket?: boolean
+      /** Subtotal rows per group-key prefix (ROLLUP). Overrides `rollup` when set. */
+      showSubtotals?: boolean
+      /** Grand total row (ROLLUP). Overrides `rollup` when set. */
+      showGrandTotal?: boolean
+      /** With 2+ group keys: return only subtotal / total rows (innermost groups hidden). */
+      hideDetails?: boolean
+      summaryFormulas?: FormulaDef[]
       measures: MeasureExpr[]
       filters: FilterExpr[]
       /** Per-report column format overrides (keyed by output column). */
@@ -390,14 +496,17 @@ export type ReportDefinition =
       /** With `limit`: sum the remaining groups into one "Other" point (count / sum only). */
       otherBucket?: boolean
       measures?: MeasureExpr[]
+      summaryFormulas?: FormulaDef[]
       limit?: number
     }
   | {
       type: 'summary'
       measures: MeasureExpr[]
+      summaryFormulas?: FormulaDef[]
       filters: FilterExpr[]
       /** Per-report column format overrides (keyed by output column). */
       columnFormats?: ColumnFormats
     }
+  )
 
 export type ReportType = ReportDefinition['type']

@@ -3,6 +3,7 @@ import { resolveReportsRequestAccess } from '../../../lib/access'
 import { loadDataset } from '../../../lib/datasets-registry'
 import { redactDatasetFields } from '../../../lib/field-redact'
 import { describeDatasetAggregation } from '../../../lib/sql/aggregate'
+import { FORMULA_FUNCTIONS } from '../../../lib/formula'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['reports.author'] },
@@ -35,6 +36,27 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const redacted = redactDatasetFields(dataset, userFeatures)
   const aggregation = await describeDatasetAggregation({ container }, dataset, access.tenantId)
 
+  // Joined (many-to-one) datasets feed "<joinId>.<field>" columns; relations
+  // (one-to-many) feed cross filters. Both list only datasets and fields the
+  // caller may see.
+  const joins = []
+  for (const join of redacted.joins ?? []) {
+    const target = join.cardinality === 'many-to-one' ? await loadDataset(join.dataset, userFeatures) : null
+    const visible = target ? redactDatasetFields(target, userFeatures).visibleFields : []
+    joins.push({ ...join, labelKey: target?.labelKey ?? null, available: Boolean(target), fields: visible.filter((field) => field.kind !== 'json') })
+  }
+  const relations = []
+  for (const relation of redacted.relations ?? []) {
+    const target = await loadDataset(relation.dataset, userFeatures)
+    if (!target) continue
+    relations.push({
+      id: relation.id,
+      dataset: relation.dataset,
+      labelKey: relation.labelKey ?? target.labelKey,
+      fields: redactDatasetFields(target, userFeatures).visibleFields.filter((field) => field.kind !== 'json' && field.kind !== 'custom_field'),
+    })
+  }
+
   return NextResponse.json({
     id: redacted.id,
     moduleId: redacted.moduleId,
@@ -45,7 +67,9 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     aggregatable: aggregation.aggregatable,
     large: redacted.large === true,
     indexedFields: redacted.indexedFields ?? [],
-    joins: redacted.joins ?? [],
+    joins,
+    relations,
+    formulaFunctions: [...FORMULA_FUNCTIONS],
     defaultSort: redacted.defaultSort ?? [],
     defaultPageSize: redacted.defaultPageSize ?? null,
     parameters: redacted.parameters ?? [],
@@ -57,7 +81,7 @@ export const openApi = {
   GET: {
     summary: 'Get a reports dataset',
     description:
-      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation.',
+      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation. `joins[]` carry the visible fields of each many-to-one joined dataset (`<joinId>.<field>` columns), `relations[]` the one-to-many relations usable in cross filters with the related dataset\'s visible fields, and `formulaFunctions` the functions formulas may call.',
     tags: ['Reports'],
     responses: {
       200: { description: 'Dataset detail (fields ACL-filtered)' },

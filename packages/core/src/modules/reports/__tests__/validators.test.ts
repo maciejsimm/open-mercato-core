@@ -90,7 +90,7 @@ describe('reportDefinitionSchema (flat_list)', () => {
     expect(parsed.success).toBe(true)
   })
 
-  test('rejects OR filter groups until OR logic ships (F-A8)', () => {
+  test('accepts OR filter groups (custom filter logic, spec 7)', () => {
     const parsed = reportDefinitionSchema.safeParse({
       type: 'flat_list',
       fields: ['id'],
@@ -112,7 +112,7 @@ describe('reportDefinitionSchema (flat_list)', () => {
         },
       ],
     })
-    expect(parsed.success).toBe(false)
+    expect(parsed.success).toBe(true)
   })
 
   test('rejects unknown filter op', () => {

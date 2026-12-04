@@ -20,12 +20,29 @@ import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
 import { collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
 import { PIVOT_OTHER_COLUMN, pivotGroupRows, readPivotMaxCols } from './pivot'
-import { buildKeysetFilters, cursorAfterRow, decodeCursor, keysetSort, KEYSET_TIEBREAKER } from './keyset'
+import { buildKeysetFilters, cursorAfterRow, decodeCursor, encodeCursor, keysetSort, KEYSET_TIEBREAKER } from './keyset'
+import {
+  applyRollupVisibility,
+  applySummaryFormulas,
+  computedFieldsOf,
+  describeRef,
+  describeSummaryFormula,
+  effectiveRollup,
+  findFormula,
+  flatListNeedsSql,
+  isComputedRef,
+  refFieldKind,
+  summaryFormulasOf,
+} from './authoring'
+import { logicalFilters } from './filter-logic'
+import { UnsupportedFilterError } from './query-translator'
 import { readTierConfig, type CostEstimate } from './tiers'
 import { ReportTimeoutError } from './sql/errors'
 import {
   readMaxGroups,
   runAggregate,
+  runDetail,
+  type ResolvedCrossFilter,
   type AggregateDeps,
   type AggregateFunction,
   type AggregateMeasure,
@@ -152,6 +169,53 @@ export function readEnvCap(): number {
 }
 
 /**
+ * Definition filters as the executor runs them: custom filter logic applied,
+ * parameters / date ranges / relative dates bound in the report timezone.
+ */
+export function bindDefinitionFilters(input: Pick<ExecutionInput, 'definition' | 'dataset' | 'params' | 'parameterDefs' | 'timezone'>, now: Date): FilterExpr[] {
+  const resolved = resolveParameters(input.params, input.parameterDefs, now)
+  return bindFiltersToParameters(logicalFilters(input.definition), resolved, now, {
+    timezone: input.timezone,
+    fieldKind: (field) => refFieldKind(input.dataset, input.definition, field),
+  })
+}
+
+function collectFilterFields(filters: readonly FilterExpr[], into: string[]): void {
+  for (const filter of filters) {
+    if (filter.kind === 'group') collectFilterFields(filter.children, into)
+    else into.push(filter.field)
+  }
+}
+
+/**
+ * Resolve cross filters: the relation must be declared, the related dataset
+ * visible to the running user (`requiredFeatures`), and every condition field
+ * visible under the related dataset's field ACL. Used at save and run time.
+ */
+export async function resolveCrossFilters(
+  input: Pick<ExecutionInput, 'definition' | 'dataset' | 'userFeatures' | 'timezone'>,
+  now: Date = new Date(),
+): Promise<ResolvedCrossFilter[]> {
+  const out: ResolvedCrossFilter[] = []
+  for (const cross of input.definition.crossFilters ?? []) {
+    const relation = input.dataset.relations?.find((entry) => entry.id === cross.relation)
+    if (!relation) throw new UnsupportedFilterError(`Unknown relation '${cross.relation}'`)
+    const related = await loadDataset(relation.dataset, input.userFeatures)
+    if (!related) throw new FieldAclDeniedError([relation.id])
+    const fields: string[] = []
+    collectFilterFields(cross.filters ?? [], fields)
+    const denied = fields.filter((field) => !isFieldVisible(field, related.fieldAcl, input.userFeatures).allowed).map((field) => `${relation.id}.${field}`)
+    if (denied.length) throw new FieldAclDeniedError(denied)
+    const filters = bindFiltersToParameters(cross.filters ?? [], new Map(), now, {
+      timezone: input.timezone,
+      fieldKind: (field) => refFieldKind(related, {}, field),
+    })
+    out.push({ relation, dataset: related, with: cross.with, filters })
+  }
+  return out
+}
+
+/**
  * Execute a report definition synchronously over the QueryEngine.
  *
  * Enforcement order matches the spec's three-point ACL contract:
@@ -170,6 +234,7 @@ export async function executeFlatList(
     throw new Error(`executeFlatList only supports flat_list (got '${input.definition.type}')`)
   }
   const flatDefinition = input.definition
+  if (flatListNeedsSql(flatDefinition, input.dataset)) return executeFlatListSql(queryEngine, input, flatDefinition)
   const profiler = createReportsProfiler(input.definition, input.dataset)
   try {
     // Step 1: field-ACL — re-resolved against the running user.
@@ -179,10 +244,7 @@ export async function executeFlatList(
 
     // Step 2: parameter resolution + filter binding.
     const now = input.now ?? new Date()
-    const boundFilters = await profiler.measure('parameters', () => {
-      const resolved = resolveParameters(input.params, input.parameterDefs, now)
-      return bindFiltersToParameters(input.definition.filters, resolved, now)
-    })
+    const boundFilters = await profiler.measure('parameters', () => bindDefinitionFilters(input, now))
 
     // Step 3: query translation. `definition.limit` bounds both the page
     // size and the number of rows a paged run can reach.
@@ -318,9 +380,10 @@ export async function estimateReportRows(queryEngine: QueryEngine, input: Execut
   // the source row count no longer decides sync vs async (the EXPLAIN-based
   // cost guard of spec 3 does).
   if (input.definition.type !== 'flat_list') return 0
+  // SQL-paged flat lists (filter logic, joins, computed columns) are guarded by the EXPLAIN cost estimate.
+  if (flatListNeedsSql(input.definition, input.dataset)) return 0
   const now = input.now ?? new Date()
-  const resolved = resolveParameters(input.params, input.parameterDefs, now)
-  const boundFilters = bindFiltersToParameters(input.definition.filters, resolved, now)
+  const boundFilters = bindDefinitionFilters(input, now)
   const opts = translateFlatList(input.definition, input.dataset, {
     tenantId: input.tenantId,
     organizationId: input.organizationId,
@@ -640,7 +703,7 @@ export function buildAggregateShape(definition: AggregatedDefinition): Pick<
       return {
         dimensions,
         measures: buildAggregateMeasures(definition.measures),
-        rollup: definition.rollup === true,
+        rollup: effectiveRollup(definition),
         having: definition.having,
         sort: (definition.sort ?? []).map((entry) => ({ alias: entry.field, dir: entry.dir })),
         limit: definition.limit,
@@ -705,10 +768,8 @@ async function executeReportRows(
     })
     const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
     const now = input.now ?? new Date()
-    const boundFilters = await profiler.measure('parameters', () => {
-      const resolved = resolveParameters(input.params, input.parameterDefs, now)
-      return bindFiltersToParameters(definition.filters, resolved, now)
-    })
+    const boundFilters = await profiler.measure('parameters', () => bindDefinitionFilters(input, now))
+    const crossFilters = await resolveCrossFilters(input, now)
     if (!input.aggregateDeps) {
       throw new Error('[internal] executeReport: aggregated reports require aggregateDeps ({ em, container })')
     }
@@ -724,6 +785,8 @@ async function executeReportRows(
         userId: input.userId,
         userFeatures: [...input.userFeatures],
         filters: boundFilters,
+        computed: computedFieldsOf(definition),
+        crossFilters,
         ...shape,
         timezone: input.timezone ?? 'UTC',
         timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
@@ -739,9 +802,10 @@ async function executeReportRows(
     let pivotHasOther = false
 
     if (definition.type === 'grouped') {
-      if (!definition.sort?.length && !definition.rollup) {
+      if (!definition.sort?.length && !effectiveRollup(definition)) {
         rows = sortRows(rows, naturalEnumSort(definition.groupBy, enumOrder), enumOrder)
       }
+      rows = applyRollupVisibility(rows, definition)
       if (aggregate.otherRow) rows = [...rows, aggregate.otherRow]
       outFields = [...definition.groupBy, ...shape.measures.map((m) => m.alias)]
     } else if (definition.type === 'chart') {
@@ -774,7 +838,13 @@ async function executeReportRows(
       }
     }
 
-    const columns = buildColumnDescriptors(definition, input.dataset, outFields)
+    const summaryFormulas = summaryFormulasOf(definition)
+    if (summaryFormulas.length) {
+      rows = applySummaryFormulas(rows, summaryFormulas, now)
+      outFields = [...outFields, ...summaryFormulas.map((formula) => formula.alias)]
+    }
+
+    const columns = refineColumns(buildColumnDescriptors(definition, input.dataset, outFields), definition, input.dataset, joinedDatasets)
     const granularity = definitionGranularity(definition)
     for (const column of columns) {
       const unit = granularity[column.key]
@@ -815,12 +885,16 @@ async function executeReportRows(
 // Cost estimate + exact count (execution tiers)
 // ============================================================================
 
-async function bindForSql(input: ExecutionInput): Promise<{ filters: FilterExpr[]; joinedDatasets: Record<string, Dataset> }> {
+async function bindForSql(input: ExecutionInput): Promise<Pick<AggregateRequest, 'filters' | 'computed' | 'crossFilters'> & { joinedDatasets: Record<string, Dataset> }> {
   validateDefinitionAgainstAcl(input.definition, input.dataset, input.userFeatures)
   const joinedDatasets = await resolveJoinedDatasets(input.definition, input.dataset, input.userFeatures)
   const now = input.now ?? new Date()
-  const resolved = resolveParameters(input.params, input.parameterDefs, now)
-  return { filters: bindFiltersToParameters(input.definition.filters, resolved, now), joinedDatasets }
+  return {
+    filters: bindDefinitionFilters(input, now),
+    computed: computedFieldsOf(input.definition),
+    crossFilters: await resolveCrossFilters(input, now),
+    joinedDatasets,
+  }
 }
 
 function requireAggregateDeps(input: ExecutionInput): AggregateDeps {
@@ -839,7 +913,7 @@ const DEFAULT_EXPLAIN_TIMEOUT_MS = 2_000
  */
 export async function estimateReportCost(input: ExecutionInput): Promise<CostEstimate | null> {
   const deps = requireAggregateDeps(input)
-  const { filters, joinedDatasets } = await bindForSql(input)
+  const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
   const shape =
     input.definition.type === 'flat_list'
       ? { dimensions: [], measures: [{ fn: 'count' as const, alias: 'count' }] }
@@ -853,6 +927,8 @@ export async function estimateReportCost(input: ExecutionInput): Promise<CostEst
       userId: input.userId,
       userFeatures: [...input.userFeatures],
       filters,
+      computed,
+      crossFilters,
       ...shape,
       timezone: input.timezone ?? 'UTC',
       timeoutMs: Math.min(input.timeoutMs ?? DEFAULT_EXPLAIN_TIMEOUT_MS, DEFAULT_EXPLAIN_TIMEOUT_MS),
@@ -875,10 +951,13 @@ export async function estimateReportCost(input: ExecutionInput): Promise<CostEst
 export async function countFlatList(input: ExecutionInput): Promise<{ total: number; durationMs: number }> {
   if (input.definition.type !== 'flat_list') throw new Error('[internal] countFlatList only supports flat_list')
   const deps = requireAggregateDeps(input)
-  const { filters } = await bindForSql(input)
+  const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
   const started = Date.now()
   const out = await runAggregate(deps, {
     dataset: input.dataset,
+    joinedDatasets,
+    computed,
+    crossFilters,
     tenantId: input.tenantId,
     organizationId: input.organizationId,
     userId: input.userId,
@@ -911,5 +990,161 @@ export async function withSoftTimeout<T>(work: Promise<T>, timeoutMs: number): P
     return await Promise.race([work, timeout])
   } finally {
     if (timer) clearTimeout(timer)
+  }
+}
+
+// ============================================================================
+// Authoring parity: column descriptors and SQL-paged flat lists (spec 7)
+// ============================================================================
+
+/**
+ * Descriptors for computed group keys (buckets, formulas), joined fields and
+ * summary formula columns; measures over a money formula stay money.
+ */
+function refineColumns(
+  columns: ReportColumnDescriptor[],
+  definition: ReportDefinition,
+  dataset: Dataset,
+  joinedDatasets: Readonly<Record<string, Dataset>>,
+): ReportColumnDescriptor[] {
+  const summary = new Map(summaryFormulasOf(definition).map((formula) => [formula.alias, formula]))
+  const overrides = definition.columnFormats ?? {}
+  const withOverride = (descriptor: ReportColumnDescriptor): ReportColumnDescriptor => {
+    const override = overrides[descriptor.key]
+    return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+  }
+  return columns.map((column) => {
+    const formula = summary.get(column.key)
+    if (formula) return withOverride(describeSummaryFormula(formula))
+    if (column.aggregation) {
+      const source = column.sourceField ? findFormula(definition, column.sourceField) : undefined
+      if (source?.kind === 'money' && column.aggregation !== 'count' && column.aggregation !== 'count_distinct' && column.aggregation !== 'avg') {
+        return { ...column, kind: 'money' }
+      }
+      return column
+    }
+    if (isComputedRef(definition, column.key) || (!dataset.fields.some((field) => field.key === column.key) && column.key.includes('.'))) {
+      return withOverride(describeRef(dataset, column.key, definition, joinedDatasets))
+    }
+    return column
+  })
+}
+
+type FlatListDefinition = Extract<ReportDefinition, { type: 'flat_list' }>
+
+/**
+ * Flat lists with filter logic, cross filters, joined or computed columns page
+ * through SQL (`runDetail`): ids, computed and joined values come from one
+ * statement in report order; base fields are then read through the
+ * QueryEngine by id (decryption, custom fields) and merged in that order.
+ * Offset paging; the cursor carries the offset.
+ */
+async function executeFlatListSql(
+  queryEngine: QueryEngine,
+  input: ExecutionInput,
+  definition: FlatListDefinition,
+): Promise<ExecutionResult> {
+  const profiler = createReportsProfiler(definition, input.dataset)
+  if (!input.aggregateDeps) throw new Error('[internal] executeReport: SQL-paged flat lists require aggregateDeps ({ em, container })')
+  const deps = input.aggregateDeps
+  try {
+    validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
+    const joinedDatasets = await resolveJoinedDatasets(definition, input.dataset, input.userFeatures)
+    const now = input.now ?? new Date()
+    const filters = bindDefinitionFilters(input, now)
+    const crossFilters = await resolveCrossFilters(input, now)
+    const baseKeys = new Set(input.dataset.fields.map((field) => field.key))
+    const sqlColumns = definition.fields.filter((field) => !baseKeys.has(field))
+    const baseFields = definition.fields.filter((field) => baseKeys.has(field))
+    const sort = (definition.sort?.length ? definition.sort : input.dataset.defaultSort ?? []).map((entry) => ({ field: entry.field, dir: entry.dir }))
+
+    const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
+    const limit = typeof definition.limit === 'number' && definition.limit > 0 ? definition.limit : undefined
+    const pageSize = Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)), limit ?? 100)
+    const startOffset = input.readAllPages ? 0 : decodeCursor(input.cursor)?.o ?? (Math.max(1, input.page ?? 1) - 1) * pageSize
+    const maxRows = input.readAllPages ? Math.min(cap, limit ?? cap) : limit ?? Number.POSITIVE_INFINITY
+
+    const hydrate = async (ids: string[]): Promise<Map<string, Record<string, unknown>>> => {
+      if (!baseFields.length || !ids.length) return new Map()
+      const result = await queryEngine.query(input.dataset.entityType, {
+        fields: Array.from(new Set([...baseFields, KEYSET_TIEBREAKER])),
+        filters: [{ field: KEYSET_TIEBREAKER, op: 'in', value: ids }],
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        page: { page: 1, pageSize: Math.min(100, ids.length) },
+        includeCustomFields: baseFields.some((field) => field.startsWith('cf:')) ? baseFields.filter((field) => field.startsWith('cf:')).map((field) => field.slice(3)) : false,
+        extensions: { ...(input.userId ? { userId: input.userId } : {}), userFeatures: [...input.userFeatures] },
+      })
+      const map = new Map<string, Record<string, unknown>>()
+      for (const item of result.items as Record<string, unknown>[]) map.set(String(item[KEYSET_TIEBREAKER]), item)
+      return map
+    }
+
+    const started = Date.now()
+    const rows: Record<string, unknown>[] = []
+    let offset = startOffset
+    let hasMore = false
+    let total: number | undefined
+    while (rows.length < maxRows && (input.readAllPages || rows.length === 0)) {
+      const take = Math.min(pageSize, Number.isFinite(maxRows) ? maxRows - rows.length : pageSize, limit !== undefined ? Math.max(0, limit - offset) : pageSize)
+      if (take <= 0) break
+      const page = await profiler.measure('sql.detail', () =>
+        runDetail(deps, {
+          dataset: input.dataset,
+          joinedDatasets,
+          computed: computedFieldsOf(definition),
+          crossFilters,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+          userFeatures: [...input.userFeatures],
+          filters,
+          columns: sqlColumns,
+          sort,
+          pageSize: take,
+          offset,
+          withTotal: total === undefined && !input.readAllPages,
+          timezone: input.timezone ?? 'UTC',
+          timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+          signal: input.signal,
+        }),
+      )
+      if (page.total !== undefined) total = page.total
+      const base = await profiler.measure('query.hydrate', () => hydrate(page.rows.map((row) => row.id)))
+      for (const entry of page.rows) {
+        const source = baseFields.length ? base.get(entry.id) : {}
+        if (!source) continue
+        const row: Record<string, unknown> = {}
+        for (const field of definition.fields) row[field] = field in entry.values ? entry.values[field] : source[field] ?? null
+        rows.push(row)
+      }
+      offset += page.rows.length
+      hasMore = page.hasMore && (limit === undefined || offset < limit)
+      if (!page.hasMore || !page.rows.length) break
+    }
+    const absoluteTotal = total ?? startOffset + rows.length + (hasMore ? 1 : 0)
+    const cappedTotal = limit !== undefined ? Math.min(absoluteTotal, limit) : absoluteTotal
+    const truncated = input.readAllPages ? hasMore && rows.length >= maxRows : false
+    profiler.end({ rows: rows.length, total: cappedTotal, truncated, cap })
+    return {
+      mode: 'sync',
+      rows,
+      total: input.readAllPages ? rows.length : cappedTotal,
+      meta: {
+        duration_ms: Date.now() - started,
+        truncated,
+        cap,
+        pageSize,
+        ...(hasMore && !input.readAllPages ? { nextCursor: encodeCursor({ v: [], id: 'offset', o: offset }) } : {}),
+        columns: definition.fields.map((key) => {
+          const descriptor = describeRef(input.dataset, key, definition, joinedDatasets)
+          const override = definition.columnFormats?.[key]
+          return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+        }),
+      },
+    }
+  } catch (err) {
+    profiler.end({ error: err instanceof Error ? err.message : String(err) })
+    throw err
   }
 }

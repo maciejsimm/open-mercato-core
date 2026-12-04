@@ -4,6 +4,10 @@ import { measureAlias } from '@open-mercato/shared/modules/reports/dsl'
 import { embedVisibilitySchema } from '../lib/embed-visibility'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
 import { drillFiltersSchema } from '../lib/drill'
+import { FilterLogicError, FILTER_LOGIC_MAX_FILTERS, parseFilterLogic } from '../lib/filter-logic'
+import { FormulaError, parseFormula } from '../lib/formula'
+import { RELATIVE_DATE_ANCHORS, RELATIVE_DATE_MAX_OFFSET, RELATIVE_DATE_OPS, RELATIVE_DATE_UNITS } from '../lib/relative-dates'
+import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES } from '../lib/conditional-format'
 
 const uuid = () => z.string().uuid()
 
@@ -121,10 +125,20 @@ const dateRangeFilterSchema = z.object({
   to: z.string().optional(),
 })
 
+const relativeDateFilterSchema = z.object({
+  kind: z.literal('relative_date'),
+  field: z.string().min(1),
+  op: z.enum(RELATIVE_DATE_OPS),
+  anchor: z.enum(RELATIVE_DATE_ANCHORS as [string, ...string[]]),
+  offset: z.number().int().min(-RELATIVE_DATE_MAX_OFFSET).max(RELATIVE_DATE_MAX_OFFSET).optional(),
+  unit: z.enum(RELATIVE_DATE_UNITS as [string, ...string[]]).optional(),
+})
+
 type FilterShape =
   | { kind: 'literal'; field: string; op: z.infer<typeof filterOpSchema>; value?: unknown }
   | { kind: 'parameter'; field: string; op: z.infer<typeof filterOpSchema>; parameter: string }
   | { kind: 'date_range'; field: string; token: z.infer<typeof dateRangeTokenSchema>; from?: string; to?: string }
+  | z.infer<typeof relativeDateFilterSchema>
   | { kind: 'group'; op: 'and' | 'or'; children: FilterShape[] }
 
 const filterSchema: z.ZodType<FilterShape> = z.lazy(() =>
@@ -132,15 +146,156 @@ const filterSchema: z.ZodType<FilterShape> = z.lazy(() =>
     literalFilterSchema,
     parameterFilterSchema,
     dateRangeFilterSchema,
+    relativeDateFilterSchema,
     z.object({
       kind: z.literal('group'),
-      op: z.enum(['and', 'or']).refine((op) => op === 'and', {
-        message: 'OR filter groups are not supported yet',
-      }),
-      children: z.array(filterSchema).min(1),
+      op: z.enum(['and', 'or']),
+      children: z.array(filterSchema).min(1).max(FILTER_LOGIC_MAX_FILTERS),
     }),
   ]),
 )
+
+// ---------- Authoring features (spec 7) ----------
+
+export const AUTHORING_LIMITS = {
+  filters: FILTER_LOGIC_MAX_FILTERS,
+  crossFilters: 5,
+  crossFilterConditions: 10,
+  buckets: 10,
+  bucketEntries: 20,
+  bucketValues: 100,
+  formulas: 10,
+  summaryFormulas: 10,
+  conditionalFormats: 20,
+} as const
+
+const computedAliasSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .regex(/^[a-zA-Z_][a-zA-Z0-9_]*$/, { message: 'alias must be letters, digits or underscores' })
+const computedLabelSchema = z.string().trim().max(120).optional()
+const bucketLabelSchema = z.string().trim().min(1).max(120)
+const bucketScalarSchema = z.union([z.string().max(500), z.number().finite(), z.boolean()])
+
+const crossFilterSchema = z.object({
+  relation: z.string().min(1).max(80),
+  with: z.boolean(),
+  filters: z.array(z.union([literalFilterSchema, relativeDateFilterSchema])).max(AUTHORING_LIMITS.crossFilterConditions).optional(),
+})
+
+const bucketSchema = z
+  .object({
+    alias: computedAliasSchema,
+    label: computedLabelSchema,
+    field: z.string().min(1).max(200),
+    kind: z.enum(['ranges', 'values']),
+    ranges: z.array(z.object({ upTo: z.number().finite(), label: bucketLabelSchema })).min(1).max(AUTHORING_LIMITS.bucketEntries).optional(),
+    groups: z
+      .array(z.object({ label: bucketLabelSchema, values: z.array(bucketScalarSchema).min(1).max(AUTHORING_LIMITS.bucketValues) }))
+      .min(1)
+      .max(AUTHORING_LIMITS.bucketEntries)
+      .optional(),
+    otherLabel: z.string().trim().max(120).optional(),
+  })
+  .superRefine((bucket, ctx) => {
+    if (bucket.kind === 'ranges') {
+      if (!bucket.ranges?.length) {
+        ctx.addIssue({ code: 'custom', path: ['ranges'], message: 'range buckets need at least one range' })
+        return
+      }
+      for (let index = 1; index < bucket.ranges.length; index += 1) {
+        if (bucket.ranges[index].upTo <= bucket.ranges[index - 1].upTo) {
+          ctx.addIssue({ code: 'custom', path: ['ranges', index, 'upTo'], message: 'ranges must be in ascending order' })
+        }
+      }
+    }
+    if (bucket.kind === 'values' && !bucket.groups?.length) {
+      ctx.addIssue({ code: 'custom', path: ['groups'], message: 'value buckets need at least one group' })
+    }
+  })
+
+const formulaSchema = z.object({
+  alias: computedAliasSchema,
+  label: computedLabelSchema,
+  expr: z.string().trim().min(1).max(1000),
+  kind: z.enum(['number', 'money', 'percent', 'date', 'text']),
+})
+
+const conditionalFormatSchema = z.object({
+  column: z.string().min(1).max(200),
+  rules: z
+    .array(
+      z.object({
+        op: z.enum(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'is_null', 'is_not_null']),
+        value: z.unknown().optional(),
+        tone: z.enum(CONDITIONAL_FORMAT_TONES as [string, ...string[]]),
+      }),
+    )
+    .min(1)
+    .max(CONDITIONAL_FORMAT_MAX_RULES),
+})
+
+const authoringShape = {
+  filterLogic: z.string().trim().max(500).optional(),
+  crossFilters: z.array(crossFilterSchema).max(AUTHORING_LIMITS.crossFilters).optional(),
+  buckets: z.array(bucketSchema).max(AUTHORING_LIMITS.buckets).optional(),
+  formulas: z.array(formulaSchema).max(AUTHORING_LIMITS.formulas).optional(),
+  conditionalFormats: z.array(conditionalFormatSchema).max(AUTHORING_LIMITS.conditionalFormats).optional(),
+}
+
+const summaryFormulasSchema = z.array(formulaSchema).max(AUTHORING_LIMITS.summaryFormulas).optional()
+
+type AuthoringInput = {
+  filters?: unknown[]
+  filterLogic?: string
+  buckets?: Array<{ alias: string }>
+  formulas?: Array<{ alias: string; expr: string }>
+  summaryFormulas?: Array<{ alias: string; expr: string }>
+  measures?: Array<{ field: string; aggregation: string; alias?: string }>
+}
+
+/**
+ * Definition-level checks shared by every report type: filter logic parses
+ * and uses every filter, formulas parse, computed aliases are unique. Type
+ * checks against the dataset run at save and run time (`lib/authoring.ts`).
+ */
+function authoringIssues(def: AuthoringInput, ctx: z.RefinementCtx): void {
+  const filterCount = def.filters?.length ?? 0
+  if (def.filterLogic && def.filterLogic.trim()) {
+    if (filterCount === 0) {
+      ctx.addIssue({ code: 'custom', path: ['filterLogic'], message: 'filter logic needs at least one filter' })
+    } else {
+      try {
+        parseFilterLogic(def.filterLogic, filterCount, { requireAll: true })
+      } catch (err) {
+        if (!(err instanceof FilterLogicError)) throw err
+        ctx.addIssue({ code: 'custom', path: ['filterLogic'], message: err.message })
+      }
+    }
+  }
+  const aliases = new Set<string>()
+  for (const measure of def.measures ?? []) aliases.add(measureAlias({ field: measure.field, aggregation: measure.aggregation as never, alias: measure.alias }))
+  const claim = (alias: string, path: (string | number)[]) => {
+    if (aliases.has(alias)) ctx.addIssue({ code: 'custom', path, message: `Duplicate alias '${alias}'` })
+    aliases.add(alias)
+  }
+  def.buckets?.forEach((bucket, index) => claim(bucket.alias, ['buckets', index, 'alias']))
+  const checkFormulaSyntax = (list: Array<{ alias: string; expr: string }> | undefined, key: 'formulas' | 'summaryFormulas') => {
+    list?.forEach((formula, index) => {
+      claim(formula.alias, [key, index, 'alias'])
+      try {
+        parseFormula(formula.expr)
+      } catch (err) {
+        if (!(err instanceof FormulaError)) throw err
+        ctx.addIssue({ code: 'custom', path: [key, index, 'expr'], message: err.message })
+      }
+    })
+  }
+  checkFormulaSyntax(def.formulas, 'formulas')
+  checkFormulaSyntax(def.summaryFormulas, 'summaryFormulas')
+}
 
 export const fieldFormatSchema = z.object({
   precision: z.number().int().min(0).max(10).optional(),
@@ -151,14 +306,17 @@ export const fieldFormatSchema = z.object({
 
 export const columnFormatsSchema = z.record(z.string().min(1).max(200), fieldFormatSchema)
 
-const flatListDefinitionSchema = z.object({
-  type: z.literal('flat_list'),
-  fields: z.array(z.string().min(1)).min(1).max(100),
-  filters: z.array(filterSchema).default([]),
-  columnFormats: columnFormatsSchema.optional(),
-  sort: z.array(sortSchema).default([]),
-  limit: z.number().int().min(1).max(100_000).optional(),
-})
+const flatListDefinitionSchema = z
+  .object({
+    type: z.literal('flat_list'),
+    fields: z.array(z.string().min(1)).min(1).max(100),
+    filters: z.array(filterSchema).max(FILTER_LOGIC_MAX_FILTERS).default([]),
+    columnFormats: columnFormatsSchema.optional(),
+    sort: z.array(sortSchema).default([]),
+    limit: z.number().int().min(1).max(100_000).optional(),
+    ...authoringShape,
+  })
+  .superRefine((def, ctx) => authoringIssues(def, ctx))
 
 export const measureExprSchema = z.object({
   field: z.string().min(1),
@@ -242,10 +400,16 @@ const groupedDefinitionSchema = z
     limit: z.number().int().min(1).max(100_000).optional(),
     granularity: granularitySchema.optional(),
     rollup: z.boolean().optional(),
+    showSubtotals: z.boolean().optional(),
+    showGrandTotal: z.boolean().optional(),
+    hideDetails: z.boolean().optional(),
     having: havingSchema.optional(),
     otherBucket: z.boolean().optional(),
+    summaryFormulas: summaryFormulasSchema,
+    ...authoringShape,
   })
   .superRefine((def, ctx) => {
+    authoringIssues(def, ctx)
     granularityKeysIssue(def.granularity, def.groupBy, ctx)
     const aliases = new Set<string>()
     def.measures.forEach((m, idx) => {
@@ -270,8 +434,10 @@ const pivotDefinitionSchema = z
     filters: z.array(filterSchema).default([]),
     columnFormats: columnFormatsSchema.optional(),
     granularity: granularitySchema.optional(),
+    ...authoringShape,
   })
   .superRefine((def, ctx) => {
+    authoringIssues({ ...def, measures: [def.value] }, ctx)
     granularityKeysIssue(def.granularity, [...def.rows, ...def.cols], ctx)
     const rows = new Set(def.rows)
     for (const col of def.cols) {
@@ -297,8 +463,11 @@ const chartDefinitionSchema = z
     granularity: granularitySchema.optional(),
     having: havingSchema.optional(),
     otherBucket: z.boolean().optional(),
+    summaryFormulas: summaryFormulasSchema,
+    ...authoringShape,
   })
   .superRefine((def, ctx) => {
+    authoringIssues(def, ctx)
     granularityKeysIssue(def.granularity, def.groupBy && def.groupBy.length ? def.groupBy : [def.chart.xField], ctx)
     const xField = def.chart.xField
     const yFields = def.chart.yFields
@@ -310,7 +479,7 @@ const chartDefinitionSchema = z
       })
     }
     if (def.measures && def.measures.length > 0) {
-      const aliases = new Set(def.measures.map((m) => measureAlias(m)))
+      const aliases = new Set([...def.measures.map((m) => measureAlias(m)), ...(def.summaryFormulas ?? []).map((f) => f.alias)])
       for (const y of yFields) {
         if (!aliases.has(y)) {
           ctx.addIssue({
@@ -323,12 +492,16 @@ const chartDefinitionSchema = z
     }
   })
 
-const summaryDefinitionSchema = z.object({
-  type: z.literal('summary'),
-  measures: measuresListSchema,
-  filters: z.array(filterSchema).default([]),
-  columnFormats: columnFormatsSchema.optional(),
-})
+const summaryDefinitionSchema = z
+  .object({
+    type: z.literal('summary'),
+    measures: measuresListSchema,
+    filters: z.array(filterSchema).default([]),
+    columnFormats: columnFormatsSchema.optional(),
+    summaryFormulas: summaryFormulasSchema,
+    ...authoringShape,
+  })
+  .superRefine((def, ctx) => authoringIssues(def, ctx))
 
 export const reportDefinitionSchema = z.preprocess(
   normalizeGroupByEntries,
@@ -407,8 +580,27 @@ export const reportRunSchema = z.object({
   refresh: z.boolean().optional(),
   /** Drill-down: extra AND filters for this run only (never saved). */
   drill: drillFiltersSchema.optional(),
+  /**
+   * "Show records": run the drilled group as a flat list of the same dataset
+   * (aggregated reports only; keyset paged like any flat list).
+   */
+  records: z.boolean().optional(),
 })
 export type ReportRunInput = z.infer<typeof reportRunSchema>
+
+// ---------- Formula validation ----------
+
+export const formulaValidateSchema = z.object({
+  datasetId: datasetIdSchema,
+  expr: z.string().max(1000),
+  scope: z.enum(['row', 'summary']).default('row'),
+  kind: z.enum(['number', 'money', 'percent', 'date', 'text']).optional(),
+  /** Summary scope: measures whose aliases the formula may reference. */
+  measures: z.array(measureExprSchema).max(20).optional(),
+  /** Summary scope: earlier summary-formula aliases the formula may reference. */
+  summaryAliases: z.array(z.string().min(1).max(60)).max(10).optional(),
+})
+export type FormulaValidateInput = z.infer<typeof formulaValidateSchema>
 
 // ---------- Preview (ad-hoc, unsaved definition) ----------
 

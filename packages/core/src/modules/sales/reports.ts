@@ -24,6 +24,12 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.orders.label',
     descriptionKey: 'sales.reports.datasets.orders.description',
     entityType: 'sales:sales_order',
+    relations: [
+      { id: 'lines', dataset: 'sales.order_lines', labelKey: 'sales.reports.relations.lines', on: { local: 'id', remote: 'order_id' } },
+      { id: 'invoices', dataset: 'sales.invoices', labelKey: 'sales.reports.relations.invoices', on: { local: 'id', remote: 'order_id' } },
+      { id: 'payments', dataset: 'sales.payments', labelKey: 'sales.reports.relations.payments', on: { local: 'id', remote: 'order_id' } },
+      { id: 'shipments', dataset: 'sales.shipments', labelKey: 'sales.reports.relations.shipments', on: { local: 'id', remote: 'order_id' } },
+    ],
     joins: [
       { id: 'customer_entity', dataset: 'customers.entities', on: { local: 'customer_entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
       { id: 'customer_contact', dataset: 'customers.entities', on: { local: 'customer_contact_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
@@ -210,6 +216,9 @@ export const datasets = [
     labelKey: 'sales.reports.datasets.quotes.label',
     descriptionKey: 'sales.reports.datasets.quotes.description',
     entityType: 'sales:sales_quote',
+    relations: [
+      { id: 'lines', dataset: 'sales.quote_lines', labelKey: 'sales.reports.relations.lines', on: { local: 'id', remote: 'quote_id' } },
+    ],
     joins: [
       { id: 'customer_entity', dataset: 'customers.entities', on: { local: 'customer_entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
       { id: 'customer_contact', dataset: 'customers.entities', on: { local: 'customer_contact_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },

@@ -46,6 +46,10 @@ export type ResolvedField =
   | { ref: string; kind: DatasetFieldKind; source: 'base'; column: string }
   | { ref: string; kind: DatasetFieldKind; source: 'join'; joinId: string; column: string }
   | { ref: string; kind: DatasetFieldKind; source: 'cf'; cfKey: string; valueKind?: string }
+  /** Computed column (bucket / row formula) compiled from the AST; already typed. */
+  | { ref: string; kind: DatasetFieldKind; source: 'expr'; expr: RawBuilder<unknown> }
+  /** Column of a cross-filter subquery's related table (`r<index>`). */
+  | { ref: string; kind: DatasetFieldKind; source: 'rel'; relIndex: number; column: string }
 
 export type PlanJoin = {
   id: string
@@ -62,6 +66,24 @@ export type PlanFilter = {
   op: EngineFilterOp
   value?: unknown
   orGroup?: string
+}
+
+/** Boolean condition tree (custom filter logic). Leaves are engine-format filters. */
+export type PlanCondition =
+  | { kind: 'filter'; filter: PlanFilter }
+  | { kind: 'and' | 'or'; children: PlanCondition[] }
+
+/** `[NOT] EXISTS` over a one-to-many relation (cross filter). */
+export type PlanCrossFilter = {
+  index: number
+  negate: boolean
+  table: string
+  localColumn: string
+  remoteColumn: string
+  hasOrganization: boolean
+  hasDeletedAt: boolean
+  through?: { table: string; local: string; remote: string; hasTenant: boolean; hasOrganization: boolean; hasDeletedAt: boolean }
+  filters: PlanFilter[]
 }
 
 export type PlanDimension = { field: ResolvedField; granularity?: DateGranularity; alias: string }
@@ -82,6 +104,9 @@ export type AggregatePlan = {
   joins: PlanJoin[]
   usesCustomFields: boolean
   filters: PlanFilter[]
+  /** ANDed with `filters`: OR trees from custom filter logic. */
+  conditions?: PlanCondition[]
+  crossFilters?: PlanCrossFilter[]
   dimensions: PlanDimension[]
   measures: PlanMeasure[]
   currencyChecks: PlanCurrencyCheck[]
@@ -129,14 +154,37 @@ export function fieldExpression(field: ResolvedField): RawBuilder<unknown> {
       return sql.ref(`${joinAlias(field.joinId)}.${assertIdentifier(field.column, 'column')}`)
     case 'cf':
       return sql`coalesce(${sql.ref('ei.doc')} ->> ${`cf:${field.cfKey}`}, ${sql.ref('ei.doc')} ->> ${field.cfKey})`
+    case 'expr':
+      return sql`(${field.expr})`
+    case 'rel':
+      return sql.ref(`${relAlias(field.relIndex)}.${assertIdentifier(field.column, 'column')}`)
   }
 }
 
+function relAlias(index: number): string {
+  if (!Number.isInteger(index) || index < 0) throw new Error(`[internal] invalid cross filter index '${index}'`)
+  return `r${index}`
+}
+
 /** Numeric view of a field: custom-field text is cast only when it looks numeric (bad data counts as null). */
-function numericExpression(field: ResolvedField): RawBuilder<unknown> {
+export function numericExpression(field: ResolvedField): RawBuilder<unknown> {
   const expr = fieldExpression(field)
   if (field.source !== 'cf') return expr
   return sql`(case when ${expr} ~ ${NUMERIC_TEXT_PATTERN} then (${expr})::numeric end)`
+}
+
+/** Timestamp view of a field: custom-field text is cast only when it looks like a date. */
+export function temporalExpression(field: ResolvedField): RawBuilder<unknown> {
+  const expr = fieldExpression(field)
+  if (field.source !== 'cf') return expr
+  return sql`(case when ${expr} ~ ${DATE_TEXT_PATTERN} then (${expr})::timestamptz end)`
+}
+
+/** Boolean view of a field: custom-field text `true` / `t` / `1` / `yes`. */
+export function booleanExpression(field: ResolvedField): RawBuilder<unknown> {
+  const expr = fieldExpression(field)
+  if (field.source !== 'cf') return expr
+  return sql`(case when ${expr} is null then null else lower(${expr}) in ('true', 't', '1', 'yes') end)`
 }
 
 function isTemporal(field: ResolvedField): boolean {
@@ -152,6 +200,8 @@ function dimensionExpression(dimension: PlanDimension, timezone: string): RawBui
   let local: RawBuilder<unknown>
   if (dimension.field.source === 'cf') {
     local = sql`(case when ${expr} ~ ${DATE_TEXT_PATTERN} then ((${expr})::timestamptz at time zone ${timezone}) end)`
+  } else if (dimension.field.source === 'expr') {
+    local = sql`(${expr})::timestamp`
   } else if (dimension.field.kind === 'date') {
     local = sql`(${expr})::timestamp`
   } else {
@@ -255,14 +305,68 @@ function filtersPredicate(filters: PlanFilter[]): RawBuilder<boolean>[] {
   return out
 }
 
-function scopePredicates(plan: AggregatePlan): RawBuilder<boolean>[] {
+export function conditionPredicate(condition: PlanCondition): RawBuilder<boolean> {
+  if (condition.kind === 'filter') return filterPredicate(condition.filter)
+  if (condition.children.length === 0) return condition.kind === 'and' ? sql<boolean>`true` : sql<boolean>`false`
+  if (condition.children.length === 1) return conditionPredicate(condition.children[0])
+  const glue = condition.kind === 'and' ? sql` and ` : sql` or `
+  return sql<boolean>`(${sql.join(condition.children.map(conditionPredicate), glue)})`
+}
+
+function crossFilterPredicate(plan: SourcePlan, cross: PlanCrossFilter): RawBuilder<boolean> {
+  const alias = relAlias(cross.index)
+  const related = sql.table(assertIdentifier(cross.table, 'table'))
+  const remote = sql.ref(`${alias}.${assertIdentifier(cross.remoteColumn, 'column')}`)
+  const local = sql.ref(`b.${assertIdentifier(cross.localColumn, 'column')}`)
+  const where: RawBuilder<boolean>[] = [sql<boolean>`${sql.ref(`${alias}.tenant_id`)} = ${plan.scope.tenantId}`]
+  if (cross.hasOrganization) where.push(sql<boolean>`${sql.ref(`${alias}.organization_id`)} = ${plan.scope.organizationId}`)
+  if (cross.hasDeletedAt) where.push(sql<boolean>`${sql.ref(`${alias}.deleted_at`)} is null`)
+  let from: RawBuilder<unknown>
+  if (cross.through) {
+    const linkAlias = `l${cross.index}`
+    const link = cross.through
+    from = sql`${sql.table(assertIdentifier(link.table, 'table'))} as ${sql.id(linkAlias)} join ${related} as ${sql.id(alias)} on ${remote} = ${sql.ref(`${linkAlias}.${assertIdentifier(link.remote, 'column')}`)}`
+    where.unshift(sql<boolean>`${sql.ref(`${linkAlias}.${assertIdentifier(link.local, 'column')}`)} = ${local}`)
+    if (link.hasTenant) where.push(sql<boolean>`${sql.ref(`${linkAlias}.tenant_id`)} = ${plan.scope.tenantId}`)
+    if (link.hasOrganization) where.push(sql<boolean>`${sql.ref(`${linkAlias}.organization_id`)} = ${plan.scope.organizationId}`)
+    if (link.hasDeletedAt) where.push(sql<boolean>`${sql.ref(`${linkAlias}.deleted_at`)} is null`)
+  } else {
+    from = sql`${related} as ${sql.id(alias)}`
+    where.unshift(sql<boolean>`${remote} = ${local}`)
+  }
+  for (const filter of cross.filters) where.push(filterPredicate(filter))
+  const exists = sql<boolean>`exists (select 1 from ${from} where ${sql.join(where, sql` and `)})`
+  return cross.negate ? sql<boolean>`not ${exists}` : exists
+}
+
+/** Everything the FROM / WHERE of a statement needs (aggregate and detail share it). */
+export type SourcePlan = Pick<AggregatePlan, 'baseTable' | 'entityType' | 'scope' | 'joins' | 'usesCustomFields' | 'filters' | 'conditions' | 'crossFilters'>
+
+function whereClause(plan: SourcePlan): RawBuilder<boolean> {
+  return andAll([
+    ...scopePredicates(plan),
+    ...filtersPredicate(plan.filters),
+    ...(plan.conditions ?? []).map(conditionPredicate),
+    ...(plan.crossFilters ?? []).map((cross) => crossFilterPredicate(plan, cross)),
+  ])
+}
+
+function fromClause(plan: SourcePlan): RawBuilder<unknown> {
+  const joins: RawBuilder<unknown>[] = []
+  if (plan.usesCustomFields) joins.push(indexDocJoin(plan))
+  for (const join of plan.joins) joins.push(joinClause(plan, join))
+  const joinSql = joins.length ? sql` ${sql.join(joins, sql` `)}` : sql``
+  return sql`${sql.table(assertIdentifier(plan.baseTable, 'table'))} as ${sql.id('b')}${joinSql}`
+}
+
+function scopePredicates(plan: SourcePlan): RawBuilder<boolean>[] {
   const out: RawBuilder<boolean>[] = [sql<boolean>`${sql.ref('b.tenant_id')} = ${plan.scope.tenantId}`]
   if (plan.scope.hasOrganization) out.push(sql<boolean>`${sql.ref('b.organization_id')} = ${plan.scope.organizationId}`)
   if (plan.scope.hasDeletedAt) out.push(sql<boolean>`${sql.ref('b.deleted_at')} is null`)
   return out
 }
 
-function joinClause(plan: AggregatePlan, join: PlanJoin): RawBuilder<unknown> {
+function joinClause(plan: SourcePlan, join: PlanJoin): RawBuilder<unknown> {
   const alias = joinAlias(join.id)
   const conditions: RawBuilder<boolean>[] = [
     sql<boolean>`${sql.ref(`${alias}.${assertIdentifier(join.remoteColumn, 'column')}`)} = ${sql.ref(`b.${assertIdentifier(join.localColumn, 'column')}`)}`,
@@ -274,7 +378,7 @@ function joinClause(plan: AggregatePlan, join: PlanJoin): RawBuilder<unknown> {
   return sql`left join ${sql.table(assertIdentifier(join.table, 'table'))} as ${sql.id(alias)} on ${sql.join(conditions, sql` and `)}`
 }
 
-function indexDocJoin(plan: AggregatePlan): RawBuilder<unknown> {
+function indexDocJoin(plan: SourcePlan): RawBuilder<unknown> {
   const conditions: RawBuilder<boolean>[] = [
     sql<boolean>`${sql.ref('ei.entity_type')} = ${plan.entityType}`,
     sql<boolean>`${sql.ref('ei.entity_id')} = (${sql.ref('b.id')})::text`,
@@ -300,15 +404,8 @@ function sourceCte(plan: AggregatePlan): RawBuilder<unknown> {
     projection.push(sql`${fieldExpression(check.currency)} as ${sql.id(columnNames.currency(index))}`)
   })
   if (projection.length === 0) projection.push(sql`1 as ${sql.id('_one')}`)
-
-  const joins: RawBuilder<unknown>[] = []
-  if (plan.usesCustomFields) joins.push(indexDocJoin(plan))
-  for (const join of plan.joins) joins.push(joinClause(plan, join))
-
-  const where = andAll([...scopePredicates(plan), ...filtersPredicate(plan.filters)])
   const sample = typeof plan.sampleRows === 'number' && plan.sampleRows > 0 ? sql` limit ${Math.floor(plan.sampleRows)}` : sql``
-  const joinSql = joins.length ? sql` ${sql.join(joins, sql` `)}` : sql``
-  return sql`select ${sql.join(projection, sql`, `)} from ${sql.table(assertIdentifier(plan.baseTable, 'table'))} as ${sql.id('b')}${joinSql} where ${where}${sample}`
+  return sql`select ${sql.join(projection, sql`, `)} from ${fromClause(plan)} where ${whereClause(plan)}${sample}`
 }
 
 function groupedCte(plan: AggregatePlan): RawBuilder<unknown> {
@@ -460,4 +557,42 @@ export function buildAggregateStatement(plan: AggregatePlan): RawBuilder<Record<
 /** `EXPLAIN (FORMAT JSON)` wrapper over the same statement (cost guard, spec 3). */
 export function buildExplainStatement(plan: AggregatePlan): RawBuilder<Record<string, unknown>> {
   return sql<Record<string, unknown>>`explain (format json) ${buildAggregateStatement(plan)}`
+}
+
+// ---------------------------------------------------------------------------
+// Detail (flat list) statement
+// ---------------------------------------------------------------------------
+
+/**
+ * Flat lists that use authoring features (filter logic with OR, joins,
+ * cross filters, buckets, formulas) page through SQL: the statement returns
+ * row ids in report order plus the computed / joined columns; base fields
+ * are read afterwards through the QueryEngine (decryption, enrichers).
+ */
+export type DetailPlan = SourcePlan & {
+  /** Computed / joined output columns (`c<i>`), keyed back by `alias`. */
+  columns: { alias: string; field: ResolvedField }[]
+  sort: { field: ResolvedField; dir: 'asc' | 'desc' }[]
+  limit: number
+  offset: number
+}
+
+export const detailColumnName = (index: number) => `c${index}`
+export const DETAIL_ID_COLUMN = '_id'
+
+export function buildDetailStatement(plan: DetailPlan): RawBuilder<Record<string, unknown>> {
+  if (!plan.scope.tenantId) throw new Error('[internal] detail plan without tenant scope')
+  if (plan.scope.hasOrganization && !plan.scope.organizationId) throw new Error('[internal] detail plan without organization scope')
+  if (!Number.isInteger(plan.limit) || plan.limit < 1) throw new Error('[internal] detail plan limit must be a positive integer')
+  const projection: RawBuilder<unknown>[] = [sql`${sql.ref('b.id')} as ${sql.id(DETAIL_ID_COLUMN)}`]
+  plan.columns.forEach((column, index) => projection.push(sql`${fieldExpression(column.field)} as ${sql.id(detailColumnName(index))}`))
+  const order: RawBuilder<unknown>[] = plan.sort.map((entry) => sql`${fieldExpression(entry.field)} ${direction(entry.dir)}`)
+  order.push(sql`${sql.ref('b.id')} asc`)
+  const offset = Math.max(0, Math.floor(plan.offset))
+  return sql<Record<string, unknown>>`select ${sql.join(projection, sql`, `)} from ${fromClause(plan)} where ${whereClause(plan)} order by ${sql.join(order, sql`, `)} limit ${plan.limit} offset ${offset}`
+}
+
+export function buildDetailCountStatement(plan: SourcePlan): RawBuilder<Record<string, unknown>> {
+  if (!plan.scope.tenantId) throw new Error('[internal] detail plan without tenant scope')
+  return sql<Record<string, unknown>>`select count(*) as ${sql.id('n')} from ${fromClause(plan)} where ${whereClause(plan)}`
 }

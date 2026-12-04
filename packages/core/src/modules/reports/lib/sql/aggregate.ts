@@ -4,9 +4,13 @@ import {
   fieldGranularities,
   isFieldAggregatable,
   isFieldGroupable,
+  type BucketDef,
   type Dataset,
   type DatasetField,
+  type DatasetFieldKind,
+  type DatasetRelation,
   type FilterExpr,
+  type FormulaDef,
 } from '@open-mercato/shared/modules/reports/dsl'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { Filter as EngineFilter, QueryOptions } from '@open-mercato/shared/lib/query/types'
@@ -26,11 +30,25 @@ import { getEnrichersForEntity } from '@open-mercato/shared/lib/crud/enricher-re
 import { listEntityMetadataFromRegistry } from '@open-mercato/shared/lib/db/entityMetadata'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { findEntityIdsBySearchTokens } from '@open-mercato/shared/lib/search/tokenLookup'
-import { translateFilterExprs, UnsupportedFilterError } from '../query-translator'
+import { splitFilterExprs, translateFilterExprs, translateFilterTree, UnsupportedFilterError, type FilterCondition } from '../query-translator'
+import { datasetIdentifierResolver, FormulaError, validateFormula, type FormulaValueType } from '../formula'
+import { compileBucketSql, compileFormulaSql } from './formula-sql'
 import {
+  booleanExpression,
   buildAggregateStatement,
+  buildDetailCountStatement,
+  buildDetailStatement,
   buildExplainStatement,
   columnNames,
+  DETAIL_ID_COLUMN,
+  detailColumnName,
+  fieldExpression,
+  numericExpression,
+  temporalExpression,
+  type DetailPlan,
+  type PlanCondition,
+  type PlanCrossFilter,
+  type SourcePlan,
   isDateGranularity,
   isSafeIdentifier,
   planHasOtherRow,
@@ -63,6 +81,18 @@ export type AggregateDimension = {
 
 export type AggregateMeasure = { fn: AggregateFunction; field?: string; alias: string }
 
+/** Buckets and row formulas, addressable by alias wherever a field ref is accepted. */
+export type ComputedFields = { buckets?: BucketDef[]; formulas?: FormulaDef[] }
+
+/** A cross filter with its relation and the (visible) related dataset resolved. */
+export type ResolvedCrossFilter = {
+  relation: DatasetRelation
+  dataset: Dataset
+  with: boolean
+  /** Bound literal conditions on related-dataset fields (AND). */
+  filters: FilterExpr[]
+}
+
 export type AggregateRequest = {
   dataset: Dataset
   /** Datasets reachable through `dataset.joins[].dataset`, keyed by dataset id. Needed for `<joinId>.<field>` refs. */
@@ -71,8 +101,10 @@ export type AggregateRequest = {
   organizationId: string
   userId?: string
   userFeatures: readonly string[]
-  /** Already parameter-bound. */
+  /** Already parameter-bound. OR groups (custom filter logic) compile to a condition tree. */
   filters: FilterExpr[]
+  computed?: ComputedFields
+  crossFilters?: ResolvedCrossFilter[]
   dimensions: AggregateDimension[]
   measures: AggregateMeasure[]
   rollup?: boolean
@@ -216,6 +248,29 @@ type FieldContext = {
   joins: Map<string, { join: PlanJoin; dataset: Dataset; schema: TableSchema }>
   em: EntityManager
   joinedDatasets: Readonly<Record<string, Dataset>>
+  computed: ComputedFields
+  computedCache: Map<string, ResolvedField>
+  resolving: Set<string>
+  /** Field uses checked by the encryption guard before the statement runs. */
+  guarded: GuardedUse[]
+  usesCustomFields: boolean
+  timezone: string
+}
+
+function createFieldContext(em: EntityManager, req: Pick<AggregateRequest, 'dataset' | 'joinedDatasets' | 'computed' | 'timezone'>): FieldContext {
+  return {
+    dataset: req.dataset,
+    base: resolveTableSchema(em, req.dataset.entityType),
+    joins: new Map(),
+    em,
+    joinedDatasets: req.joinedDatasets ?? {},
+    computed: req.computed ?? {},
+    computedCache: new Map(),
+    resolving: new Set(),
+    guarded: [],
+    usesCustomFields: false,
+    timezone: validateTimezone(req.timezone || 'UTC'),
+  }
 }
 
 function datasetField(dataset: Dataset, key: string): DatasetField | undefined {
@@ -257,8 +312,91 @@ function resolveJoin(ctx: FieldContext, joinId: string) {
   return entry
 }
 
-/** Resolve a dataset-declared field reference into a SQL source. */
+/** Resolve a field reference (dataset field, `cf:`, `<joinId>.<field>`, bucket or formula alias) into a SQL source. */
 function resolveDatasetField(ctx: FieldContext, ref: string): ResolvedField {
+  const computed = resolveComputedField(ctx, ref)
+  if (computed) return computed
+  const field = resolveDeclaredField(ctx, ref)
+  if (field.source === 'cf') ctx.usesCustomFields = true
+  return field
+}
+
+const NUMERIC_KINDS = new Set<DatasetFieldKind>(['integer', 'float', 'money'])
+
+function formulaResultKind(kind: FormulaDef['kind']): DatasetFieldKind {
+  switch (kind) {
+    case 'money':
+      return 'money'
+    case 'date':
+      return 'datetime'
+    case 'text':
+      return 'text'
+    default:
+      return 'float'
+  }
+}
+
+function typedFieldSql(field: ResolvedField, type: FormulaValueType) {
+  switch (type) {
+    case 'number':
+      return numericExpression(field)
+    case 'date':
+      return temporalExpression(field)
+    case 'boolean':
+      return booleanExpression(field)
+    default:
+      return fieldExpression(field)
+  }
+}
+
+/**
+ * Buckets and row formulas compile once per statement. Their inputs go
+ * through the regular field resolution (so joins, custom fields and scope
+ * apply) and through the encryption guard.
+ */
+function resolveComputedField(ctx: FieldContext, ref: string): ResolvedField | null {
+  const cached = ctx.computedCache.get(ref)
+  if (cached) return cached
+  const bucket = ctx.computed.buckets?.find((entry) => entry.alias === ref)
+  const formula = bucket ? undefined : ctx.computed.formulas?.find((entry) => entry.alias === ref)
+  if (!bucket && !formula) return null
+  if (ctx.resolving.has(ref)) throw new FieldNotAggregatableError([ref], 'computed field references itself')
+  ctx.resolving.add(ref)
+  try {
+    let field: ResolvedField
+    if (bucket) {
+      if (bucket.field === ref) throw new FieldNotAggregatableError([ref], 'bucket references itself')
+      const input = resolveDatasetField(ctx, bucket.field)
+      ctx.guarded.push({ field: input, use: 'dimension' })
+      const numericInput = NUMERIC_KINDS.has(input.kind) || (input.source === 'cf' && (input.valueKind === 'integer' || input.valueKind === 'float'))
+      if (bucket.kind === 'ranges' && !numericInput) throw new FieldNotAggregatableError([ref], 'range buckets need a numeric field')
+      field = { ref, kind: 'text', source: 'expr', expr: compileBucketSql(bucket, fieldExpression(input), numericExpression(input)) }
+    } else {
+      const definition = formula as FormulaDef
+      let ast
+      try {
+        ast = validateFormula(definition.expr, definition.kind, datasetIdentifierResolver(ctx.dataset, ctx.joinedDatasets)).ast
+      } catch (err) {
+        if (err instanceof FormulaError) throw new FieldNotAggregatableError([ref], `formula: ${err.message}`)
+        throw err
+      }
+      const resolver = datasetIdentifierResolver(ctx.dataset, ctx.joinedDatasets)
+      const expr = compileFormulaSql(ast, (name) => {
+        const input = resolveDatasetField(ctx, name)
+        ctx.guarded.push({ field: input, use: 'measure' })
+        const type = resolver(name) ?? 'text'
+        return { sql: typedFieldSql(input, type), type }
+      }, ctx.timezone)
+      field = { ref, kind: formulaResultKind(definition.kind), source: 'expr', expr }
+    }
+    ctx.computedCache.set(ref, field)
+    return field
+  } finally {
+    ctx.resolving.delete(ref)
+  }
+}
+
+function resolveDeclaredField(ctx: FieldContext, ref: string): ResolvedField {
   const declared = datasetField(ctx.dataset, ref)
   if (declared?.kind === 'custom_field' && 'customField' in declared) {
     const key = declared.customField.key
@@ -297,7 +435,7 @@ function resolveDatasetField(ctx: FieldContext, ref: string): ResolvedField {
  * filter would widen the aggregate.
  */
 function resolveFilterField(ctx: FieldContext, ref: string): ResolvedField {
-  if (datasetField(ctx.dataset, ref) || ref.startsWith('cf:') || ref.includes('.')) {
+  if (datasetField(ctx.dataset, ref) || ref.startsWith('cf:') || ref.includes('.') || isComputedRef(ctx, ref)) {
     return resolveDatasetField(ctx, ref)
   }
   for (const candidate of [ref, snakeCase(ref)]) {
@@ -306,6 +444,10 @@ function resolveFilterField(ctx: FieldContext, ref: string): ResolvedField {
     }
   }
   throw new UnsupportedFilterError(`Filter field '${ref}' cannot be applied by SQL aggregation`)
+}
+
+function isComputedRef(ctx: FieldContext, ref: string): boolean {
+  return Boolean(ctx.computed.buckets?.some((entry) => entry.alias === ref) || ctx.computed.formulas?.some((entry) => entry.alias === ref))
 }
 
 // ---------------------------------------------------------------------------
@@ -438,7 +580,7 @@ const TEXT_MATCH_OPS = new Set(['like', 'ilike'])
  * so — like the query engine — resolve ids through the `search_tokens` index
  * and filter by id. When the index was not consulted the run fails closed.
  */
-async function resolveEncryptedTextMatch(db: Kysely<any>, req: AggregateRequest, field: ResolvedField, value: unknown): Promise<string[]> {
+async function resolveEncryptedTextMatch(db: Kysely<any>, req: Pick<AggregateRequest, 'dataset' | 'tenantId' | 'organizationId'>, field: ResolvedField, value: unknown): Promise<string[]> {
   const term = String(value ?? '').replace(/%/g, ' ').trim()
   const result = await findEntityIdsBySearchTokens({
     db,
@@ -488,56 +630,38 @@ function measureNeedsCurrency(field: ResolvedField | undefined, fn: AggregateFun
 
 type PreparedAggregate = { plan: AggregatePlan; moneyAliases: Set<string>; countAliases: Set<string> }
 
-async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Promise<PreparedAggregate> {
-  if (!req.tenantId) throw new Error('[internal] runAggregate: tenantId is required')
-  if (!req.organizationId) throw new Error('[internal] runAggregate: organizationId is required')
+function kyselyOf(em: EntityManager): Kysely<any> {
+  return (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+}
+
+type SourceRequest = Pick<
+  AggregateRequest,
+  'dataset' | 'tenantId' | 'organizationId' | 'userId' | 'userFeatures' | 'filters' | 'crossFilters'
+>
+
+/**
+ * FROM / WHERE side shared by aggregate and detail statements: definition
+ * filters (AND leaves through `*.querying` subscribers, OR trees compiled
+ * directly), row-level RBAC, encrypted text matches and cross filters.
+ * Field uses land in `ctx.guarded`; the caller runs the encryption guard.
+ */
+async function prepareSource(
+  deps: AggregateDeps,
+  req: SourceRequest,
+  ctx: FieldContext,
+  queryFields: string[],
+): Promise<SourcePlan> {
   const em = deps.em
-  const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
-
-  assertRowSafe(req.dataset.entityType)
-  const base = resolveTableSchema(em, req.dataset.entityType)
-  const ctx: FieldContext = { dataset: req.dataset, base, joins: new Map(), em, joinedDatasets: req.joinedDatasets ?? {} }
-
-  const guarded: GuardedUse[] = []
-  const dimensions = req.dimensions.map((dimension) => {
-    const field = resolveDatasetField(ctx, dimension.field)
-    const declared = field.source === 'join' ? undefined : datasetField(req.dataset, dimension.field)
-    if (declared?.groupable === false) throw new FieldNotAggregatableError([dimension.field], 'field is not groupable')
-    if (dimension.granularity !== undefined) {
-      if (!isDateGranularity(dimension.granularity)) throw new UnsupportedFilterError(`Unknown granularity '${String(dimension.granularity)}'`)
-      const temporal = field.kind === 'date' || field.kind === 'datetime' ||
-        (field.source === 'cf' && (field.valueKind === 'date' || field.valueKind === 'datetime'))
-      if (!temporal) throw new FieldNotAggregatableError([dimension.field], 'granularity applies to date fields only')
-    }
-    guarded.push({ field, use: 'dimension' })
-    return { field, granularity: dimension.granularity, alias: dimension.alias }
-  })
-  const measures = req.measures.map((measure) => {
-    const wantsField = measure.fn !== 'count' && typeof measure.field === 'string' && measure.field.length > 0 && measure.field !== '*'
-    const field = wantsField ? resolveDatasetField(ctx, measure.field as string) : undefined
-    if (field) guarded.push({ field, use: 'measure' })
-    return { fn: measure.fn, field, alias: measure.alias }
-  })
-
-  const dimensionRefs = new Set(req.dimensions.map((dimension) => dimension.field))
-  const currencyChecks: AggregatePlan['currencyChecks'] = []
-  const moneyAliases = new Set<string>()
-  for (const measure of measures) {
-    if (measure.field?.kind === 'money') moneyAliases.add(measure.alias)
-    if (!measureNeedsCurrency(measure.field, measure.fn)) continue
-    const declared = measure.field && measure.field.source === 'base' ? datasetField(req.dataset, measure.field.ref) : undefined
-    const currencyField = declared?.currencyField
-    if (!currencyField || dimensionRefs.has(currencyField)) continue
-    currencyChecks.push({ measureAlias: measure.alias, currency: resolveDatasetField(ctx, currencyField) })
-  }
-
-  const engineFilters: EngineFilter[] = translateFilterExprs(req.filters)
+  const db = kyselyOf(em)
+  const { flat, trees } = splitFilterExprs(req.filters)
+  const engineFilters: EngineFilter[] = translateFilterExprs(flat)
+  const conditionTrees: FilterCondition[] = trees.map(translateFilterTree)
   const eventEntity = entityIdToEventEntity(req.dataset.entityType)
   const query: QueryOptions = {
     filters: engineFilters,
     tenantId: req.tenantId,
     organizationId: req.organizationId,
-    fields: Array.from(new Set([...dimensions.map((d) => d.field.ref), ...measures.flatMap((m) => (m.field ? [m.field.ref] : []))])),
+    fields: queryFields,
     extensions: { userId: req.userId, userFeatures: [...req.userFeatures] },
   }
   const before = await runBeforeQueryEvent(
@@ -559,22 +683,174 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
   const effective = reapplyScopeGuards(before.modifiedQuery ? { ...query, ...before.modifiedQuery } : query, req.tenantId, req.organizationId)
 
   const normalized = normalizeFilters(effective.filters)
-  const textMatchesBase = normalized.some((filter) => TEXT_MATCH_OPS.has(String(filter.op)))
-  const baseEncrypted = textMatchesBase ? await encryptedFieldSet(deps, req.dataset.entityType, req.tenantId) : new Set<string>()
-  const filters: PlanFilter[] = []
-  for (const filter of normalized) {
+  let baseEncrypted: ReadonlySet<string> | null = null
+  const encryptedBase = async () => {
+    if (!baseEncrypted) baseEncrypted = await encryptedFieldSet(deps, req.dataset.entityType, req.tenantId)
+    return baseEncrypted
+  }
+  const toPlanFilter = async (filter: { field: unknown; op: unknown; value?: unknown; orGroup?: string }): Promise<PlanFilter> => {
     const field = resolveFilterField(ctx, String(filter.field))
     const orGroup = filter.orGroup ? { orGroup: filter.orGroup } : {}
-    if (TEXT_MATCH_OPS.has(String(filter.op)) && field.source === 'base' && isEncryptedLikeField(baseEncrypted, field.column)) {
+    if (TEXT_MATCH_OPS.has(String(filter.op)) && field.source === 'base' && isEncryptedLikeField(await encryptedBase(), field.column)) {
       const ids = await resolveEncryptedTextMatch(db, req, field, filter.value)
-      filters.push({ field: { ref: 'id', kind: 'id', source: 'base', column: 'id' }, op: 'in', value: ids, ...orGroup })
-      continue
+      return { field: { ref: 'id', kind: 'id', source: 'base', column: 'id' }, op: 'in', value: ids, ...orGroup }
     }
-    if (RANGE_OPS.has(String(filter.op)) || TEXT_MATCH_OPS.has(String(filter.op))) guarded.push({ field, use: 'range_filter' })
-    filters.push({ field, op: filter.op, value: filter.value, ...orGroup })
+    if (RANGE_OPS.has(String(filter.op)) || TEXT_MATCH_OPS.has(String(filter.op))) ctx.guarded.push({ field, use: 'range_filter' })
+    return { field, op: filter.op as PlanFilter['op'], value: filter.value, ...orGroup }
+  }
+  const filters: PlanFilter[] = []
+  for (const filter of normalized) filters.push(await toPlanFilter(filter))
+  const toCondition = async (node: FilterCondition): Promise<PlanCondition> => {
+    if (node.kind === 'filter') return { kind: 'filter', filter: await toPlanFilter(node.filter) }
+    const children: PlanCondition[] = []
+    for (const child of node.children) children.push(await toCondition(child))
+    return { kind: node.kind, children }
+  }
+  const conditions: PlanCondition[] = []
+  for (const tree of conditionTrees) conditions.push(await toCondition(tree))
+
+  const crossFilters: PlanCrossFilter[] = []
+  for (const [index, cross] of (req.crossFilters ?? []).entries()) {
+    crossFilters.push(await resolveCrossFilter(deps, ctx, req, cross, index))
   }
 
-  await assertNoEncryptedUse(deps, db, ctx, req.tenantId, guarded)
+  return {
+    baseTable: ctx.base.table,
+    entityType: req.dataset.entityType,
+    scope: {
+      tenantId: effective.tenantId ?? req.tenantId,
+      organizationId: req.organizationId,
+      hasOrganization: ctx.base.columns.has('organization_id'),
+      hasDeletedAt: ctx.base.columns.has('deleted_at'),
+    },
+    joins: [],
+    usesCustomFields: false,
+    filters,
+    ...(conditions.length ? { conditions } : {}),
+    ...(crossFilters.length ? { crossFilters } : {}),
+  }
+}
+
+/** Finish a source plan once every field is resolved (joins and custom fields are known). */
+function finalizeSource(source: SourcePlan, ctx: FieldContext): SourcePlan {
+  return { ...source, joins: Array.from(ctx.joins.values()).map((entry) => entry.join), usesCustomFields: ctx.usesCustomFields }
+}
+
+/**
+ * `[NOT] EXISTS` over a declared one-to-many relation. The related entity must
+ * be row-safe and free of row-level RBAC (a hidden related record must not
+ * decide whether a base row shows); its conditions use declared, unencrypted
+ * columns only (equality on encrypted columns stays allowed, as for base filters).
+ */
+async function resolveCrossFilter(
+  deps: AggregateDeps,
+  ctx: FieldContext,
+  req: SourceRequest,
+  cross: ResolvedCrossFilter,
+  index: number,
+): Promise<PlanCrossFilter> {
+  const relation = cross.relation
+  const related = cross.dataset
+  assertRowSafe(related.entityType)
+  if (joinHasRowRbac(related.entityType)) throw new FieldNotAggregatableError([relation.id], 'related entity applies row-level RBAC')
+  const schema = resolveTableSchema(ctx.em, related.entityType)
+  if (!isSafeIdentifier(relation.on.local) || !isSafeIdentifier(relation.on.remote)) {
+    throw new DatasetNotAggregatableError('relation_unresolved', `Relation '${relation.id}' columns are not safe identifiers`)
+  }
+  if (!ctx.base.columns.has(relation.on.local) || !schema.columns.has(relation.on.remote)) {
+    throw new DatasetNotAggregatableError('relation_unresolved', `Relation '${relation.id}' columns are not mapped`)
+  }
+  let through: PlanCrossFilter['through']
+  if (relation.through) {
+    const link = relation.through
+    if (![link.table, link.local, link.remote].every(isSafeIdentifier)) {
+      throw new DatasetNotAggregatableError('relation_unresolved', `Relation '${relation.id}' link table is not a safe identifier`)
+    }
+    const columns = readTableColumns(ctx.em, link.table)
+    if (!columns || !columns.has(link.local) || !columns.has(link.remote)) {
+      throw new DatasetNotAggregatableError('relation_unresolved', `Relation '${relation.id}' link table is not mapped`)
+    }
+    through = {
+      table: link.table,
+      local: link.local,
+      remote: link.remote,
+      hasTenant: columns.has('tenant_id'),
+      hasOrganization: columns.has('organization_id'),
+      hasDeletedAt: columns.has('deleted_at'),
+    }
+  }
+  const engineFilters = translateFilterExprs(cross.filters)
+  const encrypted = engineFilters.length ? await encryptedFieldSet(deps, related.entityType, req.tenantId) : new Set<string>()
+  const filters: PlanFilter[] = engineFilters.map((filter) => {
+    const key = String(filter.field)
+    const declared = datasetField(related, key)
+    if (!declared || key.startsWith('cf:') || declared.kind === 'custom_field' || !schema.columns.has(key)) {
+      throw new FieldNotAggregatableError([`${relation.id}.${key}`], 'cross filter conditions use columns of the related dataset only')
+    }
+    const op = String(filter.op)
+    const isEncrypted = declared.encrypted === true || isEncryptedLikeField(encrypted, key)
+    if (isEncrypted && (RANGE_OPS.has(op) || TEXT_MATCH_OPS.has(op))) {
+      throw new FieldNotAggregatableError([`${relation.id}.${key}`], 'encrypted fields cannot be range- or text-filtered')
+    }
+    return { field: { ref: `${relation.id}.${key}`, kind: declared.kind, source: 'rel', relIndex: index, column: key }, op: filter.op, value: filter.value }
+  })
+  return {
+    index,
+    negate: !cross.with,
+    table: schema.table,
+    localColumn: relation.on.local,
+    remoteColumn: relation.on.remote,
+    hasOrganization: schema.columns.has('organization_id'),
+    hasDeletedAt: schema.columns.has('deleted_at'),
+    ...(through ? { through } : {}),
+    filters,
+  }
+}
+
+async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Promise<PreparedAggregate> {
+  if (!req.tenantId) throw new Error('[internal] runAggregate: tenantId is required')
+  if (!req.organizationId) throw new Error('[internal] runAggregate: organizationId is required')
+  const em = deps.em
+  const db = kyselyOf(em)
+
+  assertRowSafe(req.dataset.entityType)
+  const ctx = createFieldContext(em, req)
+
+  const dimensions = req.dimensions.map((dimension) => {
+    const field = resolveDatasetField(ctx, dimension.field)
+    const declared = field.source === 'join' ? undefined : datasetField(req.dataset, dimension.field)
+    if (declared?.groupable === false) throw new FieldNotAggregatableError([dimension.field], 'field is not groupable')
+    if (dimension.granularity !== undefined) {
+      if (!isDateGranularity(dimension.granularity)) throw new UnsupportedFilterError(`Unknown granularity '${String(dimension.granularity)}'`)
+      const temporal = field.kind === 'date' || field.kind === 'datetime' ||
+        (field.source === 'cf' && (field.valueKind === 'date' || field.valueKind === 'datetime'))
+      if (!temporal) throw new FieldNotAggregatableError([dimension.field], 'granularity applies to date fields only')
+    }
+    ctx.guarded.push({ field, use: 'dimension' })
+    return { field, granularity: dimension.granularity, alias: dimension.alias }
+  })
+  const measures = req.measures.map((measure) => {
+    const wantsField = measure.fn !== 'count' && typeof measure.field === 'string' && measure.field.length > 0 && measure.field !== '*'
+    const field = wantsField ? resolveDatasetField(ctx, measure.field as string) : undefined
+    if (field) ctx.guarded.push({ field, use: 'measure' })
+    return { fn: measure.fn, field, alias: measure.alias }
+  })
+
+  const dimensionRefs = new Set(req.dimensions.map((dimension) => dimension.field))
+  const currencyChecks: AggregatePlan['currencyChecks'] = []
+  const moneyAliases = new Set<string>()
+  for (const measure of measures) {
+    if (measure.field?.kind === 'money') moneyAliases.add(measure.alias)
+    if (!measureNeedsCurrency(measure.field, measure.fn)) continue
+    const declared = measure.field && measure.field.source === 'base' ? datasetField(req.dataset, measure.field.ref) : undefined
+    const currencyField = declared?.currencyField
+    if (!currencyField || dimensionRefs.has(currencyField)) continue
+    currencyChecks.push({ measureAlias: measure.alias, currency: resolveDatasetField(ctx, currencyField) })
+  }
+
+  const queryFields = Array.from(new Set([...dimensions.map((d) => d.field.ref), ...measures.flatMap((m) => (m.field ? [m.field.ref] : []))]))
+  const source = await prepareSource(deps, req, ctx, queryFields)
+  await assertNoEncryptedUse(deps, db, ctx, req.tenantId, ctx.guarded)
 
   const maxGroups = readMaxGroups()
   const requestedLimit = typeof req.limit === 'number' && req.limit > 0 ? Math.floor(req.limit) : maxGroups
@@ -585,21 +861,8 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
   }
   const sort = (req.sort ?? []).filter((entry) => aliases.has(entry.alias))
 
-  const usesCustomFields = [...dimensions.map((d) => d.field), ...measures.flatMap((m) => (m.field ? [m.field] : [])), ...filters.map((f) => f.field), ...currencyChecks.map((c) => c.currency)]
-    .some((field) => field.source === 'cf')
-
   const plan: AggregatePlan = {
-    baseTable: base.table,
-    entityType: req.dataset.entityType,
-    scope: {
-      tenantId: effective.tenantId ?? req.tenantId,
-      organizationId: req.organizationId,
-      hasOrganization: base.columns.has('organization_id'),
-      hasDeletedAt: base.columns.has('deleted_at'),
-    },
-    joins: Array.from(ctx.joins.values()).map((entry) => entry.join),
-    usesCustomFields,
-    filters,
+    ...finalizeSource(source, ctx),
     dimensions,
     measures,
     currencyChecks,
@@ -608,7 +871,7 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
     sort,
     limit: Math.min(requestedLimit, maxGroups),
     otherBucket: req.otherBucket === true,
-    timezone: validateTimezone(req.timezone || 'UTC'),
+    timezone: ctx.timezone,
     sampleRows: req.sampleRows,
   }
   const countAliases = new Set(measures.filter((m) => m.fn === 'count' || m.fn === 'count_distinct').map((m) => m.alias))
@@ -799,3 +1062,91 @@ export async function prepareAggregatePlan(deps: AggregateDeps, req: AggregateRe
 }
 
 export type { PreparedAggregate }
+
+// ---------------------------------------------------------------------------
+// Detail rows (flat lists with authoring features)
+// ---------------------------------------------------------------------------
+
+export type DetailRequest = SourceRequest &
+  Pick<AggregateRequest, 'joinedDatasets' | 'computed' | 'timezone' | 'timeoutMs' | 'signal'> & {
+    /** Computed / joined columns returned with each row id (base fields are read through the QueryEngine). */
+    columns: string[]
+    sort: { field: string; dir: 'asc' | 'desc' }[]
+    pageSize: number
+    offset: number
+    /** Also run `count(*)` over the same FROM / WHERE. */
+    withTotal?: boolean
+    /** Only `EXPLAIN` the count statement (cost guard). */
+    explainOnly?: boolean
+  }
+
+export type DetailResponse = {
+  rows: { id: string; values: Record<string, unknown> }[]
+  hasMore: boolean
+  total?: number
+  estimate?: AggregateEstimate
+}
+
+function normalizeDetailValue(value: unknown, field: ResolvedField): unknown {
+  if (value === null || value === undefined) return null
+  if (field.kind === 'money') return typeof value === 'number' ? String(value) : value
+  if ((field.kind === 'float' || field.kind === 'integer') && typeof value === 'string' && /^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(value.trim())) {
+    return Number(value)
+  }
+  return value
+}
+
+/**
+ * One page of row ids in report order (filter logic, cross filters, joins,
+ * computed sort keys), with computed / joined column values. Row-level RBAC
+ * (`*.querying` subscribers) and the row-safety rule apply as for aggregates.
+ */
+export async function runDetail(deps: AggregateDeps, req: DetailRequest): Promise<DetailResponse> {
+  if (!req.tenantId) throw new Error('[internal] runDetail: tenantId is required')
+  if (!req.organizationId) throw new Error('[internal] runDetail: organizationId is required')
+  const db = kyselyOf(deps.em)
+  assertRowSafe(req.dataset.entityType)
+  const ctx = createFieldContext(deps.em, req)
+  const columns = req.columns.map((alias) => {
+    const field = resolveDatasetField(ctx, alias)
+    ctx.guarded.push({ field, use: 'dimension' })
+    return { alias, field }
+  })
+  const sort = req.sort.map((entry) => {
+    const field = resolveDatasetField(ctx, entry.field)
+    ctx.guarded.push({ field, use: 'range_filter' })
+    return { field, dir: entry.dir }
+  })
+  const source = await prepareSource(deps, req, ctx, Array.from(new Set([...req.columns, ...req.sort.map((entry) => entry.field)])))
+  await assertNoEncryptedUse(deps, db, ctx, req.tenantId, ctx.guarded)
+  const finalized = finalizeSource(source, ctx)
+  if (req.explainOnly) {
+    const rows = await executeGuarded(db, { execute: (executor: Kysely<any>) => sql<Record<string, unknown>>`explain (format json) ${buildDetailCountStatement(finalized)}`.execute(executor) }, req.timeoutMs, req.signal)
+    const first = rows[0] ?? {}
+    return { rows: [], hasMore: false, estimate: parseExplain(first['QUERY PLAN'] ?? Object.values(first)[0]) }
+  }
+  const pageSize = Math.min(100, Math.max(1, Math.floor(req.pageSize)))
+  const plan: DetailPlan = { ...finalized, columns, sort, limit: pageSize + 1, offset: Math.max(0, Math.floor(req.offset)) }
+  const raw = await executeGuarded(db, buildDetailStatement(plan), req.timeoutMs, req.signal)
+  const rows = raw.slice(0, pageSize).map((row) => ({
+    id: String(row[DETAIL_ID_COLUMN]),
+    values: Object.fromEntries(columns.map((column, index) => [column.alias, normalizeDetailValue(row[detailColumnName(index)], column.field)])),
+  }))
+  const out: DetailResponse = { rows, hasMore: raw.length > pageSize }
+  if (req.withTotal) {
+    const counted = await executeGuarded(db, buildDetailCountStatement(finalized), req.timeoutMs, req.signal)
+    out.total = Number(counted[0]?.n ?? 0)
+  }
+  return out
+}
+
+/** Test seam: assemble the detail plan without executing it. */
+export async function prepareDetailPlan(deps: AggregateDeps, req: DetailRequest): Promise<DetailPlan> {
+  assertRowSafe(req.dataset.entityType)
+  const ctx = createFieldContext(deps.em, req)
+  const columns = req.columns.map((alias) => ({ alias, field: resolveDatasetField(ctx, alias) }))
+  const sort = req.sort.map((entry) => ({ field: resolveDatasetField(ctx, entry.field), dir: entry.dir }))
+  const source = await prepareSource(deps, req, ctx, req.columns)
+  await assertNoEncryptedUse(deps, kyselyOf(deps.em), ctx, req.tenantId, ctx.guarded)
+  return { ...finalizeSource(source, ctx), columns, sort, limit: Math.max(1, req.pageSize) + 1, offset: req.offset }
+}

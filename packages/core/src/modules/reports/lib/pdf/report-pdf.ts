@@ -3,6 +3,7 @@ import type {
   FilterExpr,
   ParameterDef,
   ReportColumnDescriptor,
+  RelativeDateFilter,
   ReportDefinition,
 } from '@open-mercato/shared/modules/reports/dsl'
 import { readFieldValue } from '../aggregator'
@@ -103,6 +104,16 @@ function opWords(op: string, values: string, translate: Translate): string {
   }
 }
 
+/** "Within today − 30 days", "On start of month − 1 month". */
+export function describeRelativeDate(filter: RelativeDateFilter, translate: Translate): string {
+  const op = translate(`reports.relativeDate.op.${filter.op}`, filter.op)
+  const anchor = translate(`reports.relativeDate.anchor.${filter.anchor}`, filter.anchor.replace(/_/g, ' '))
+  const offset = Math.trunc(Number(filter.offset ?? 0))
+  if (!offset) return `${op} ${anchor}`
+  const unit = translate(`reports.relativeDate.unit.${filter.unit ?? 'day'}`, filter.unit ?? 'day')
+  return `${op} ${anchor} ${offset > 0 ? '+' : '−'} ${Math.abs(offset)} ${unit}`
+}
+
 /**
  * Parameters and filters in plain words for the PDF / email header:
  * "Placed at: Last quarter", "Status: Open, Won". Parameter-bound filters
@@ -131,6 +142,10 @@ export function describeCriteria(input: {
           ? `${filter.from ?? '…'} – ${filter.to ?? '…'}`
           : translate(`reports.detail.filters.dateRangeToken.${filter.token}`, filter.token)
       out.push({ label, value })
+      continue
+    }
+    if (filter.kind === 'relative_date') {
+      out.push({ label, value: describeRelativeDate(filter, translate) })
       continue
     }
     if (filter.kind === 'parameter') {
