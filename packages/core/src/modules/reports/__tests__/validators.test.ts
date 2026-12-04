@@ -154,6 +154,25 @@ describe('reportDefinitionSchema (grouped)', () => {
     }
   })
 
+  test('accepts an aggregate-only grouped definition without detail fields', () => {
+    const withEmpty = reportDefinitionSchema.safeParse({
+      type: 'grouped',
+      fields: [],
+      groupBy: ['region'],
+      measures: [{ field: 'id', aggregation: 'count' }],
+    })
+    expect(withEmpty.success).toBe(true)
+    const withoutKey = reportDefinitionSchema.safeParse({
+      type: 'grouped',
+      groupBy: ['region'],
+      measures: [{ field: 'id', aggregation: 'count' }],
+    })
+    expect(withoutKey.success).toBe(true)
+    if (withoutKey.success && withoutKey.data.type === 'grouped') {
+      expect(withoutKey.data.fields).toEqual([])
+    }
+  })
+
   test('rejects grouped without measures', () => {
     expect(
       reportDefinitionSchema.safeParse({

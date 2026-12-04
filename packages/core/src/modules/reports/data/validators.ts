@@ -365,7 +365,9 @@ export const chartSpecSchema = z
   })
 export type ChartSpecInput = z.infer<typeof chartSpecSchema>
 
-const fieldsListSchema = z.array(z.string().min(1)).min(1).max(100)
+// Detail columns of a grouped report are optional: an aggregate-only report (group keys + measures)
+// has none, and the builder emits `fields: []` when switching a flat list to grouped.
+const fieldsListSchema = z.array(z.string().min(1)).max(100).default([])
 const granularitySchema = z.record(z.string().min(1), z.enum(['day', 'week', 'month', 'quarter', 'year']))
 const havingSchema = z.array(literalFilterSchema).max(20)
 
