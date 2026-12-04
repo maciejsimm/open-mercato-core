@@ -151,7 +151,11 @@ const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string 
 
     if (input.name !== undefined) report.name = input.name
     if (input.description !== undefined) report.description = input.description ?? null
-    if (input.definition !== undefined) report.definitionJson = input.definition
+    if (input.definition !== undefined) {
+      report.definitionJson = input.definition
+      // The builder switches type by changing the definition; the column follows it.
+      report.type = input.definition.type
+    }
     if (input.parameters !== undefined) report.parametersJson = input.parameters
     if (input.cacheTtlSeconds !== undefined) report.cacheTtlSeconds = input.cacheTtlSeconds
     const shapeChanged = input.definition !== undefined || input.parameters !== undefined

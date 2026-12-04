@@ -540,6 +540,11 @@ export const reportCreateSchema = z.object({
   datasetId: datasetIdSchema,
   definition: reportDefinitionSchema,
   parameters: z.array(parameterDefSchema).optional(),
+}).superRefine((value, ctx) => {
+  // `type` is the listed / filtered report type; it always equals the definition type.
+  if (value.definition && value.type !== value.definition.type) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['type'], message: `type '${value.type}' must match definition.type '${value.definition.type}'` })
+  }
 })
 export type ReportCreateInput = z.infer<typeof reportCreateSchema>
 
