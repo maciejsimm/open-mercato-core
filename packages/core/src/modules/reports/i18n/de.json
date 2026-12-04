@@ -803,7 +803,7 @@
   "reports.embeds.validation.unknown_spot": "Wählen Sie eine Datensatzseite aus der Liste.",
   "reports.embeds.validation.unsupported_placement": "Diese Seite unterstützt die Platzierung {param} nicht.",
   "reports.export.currencyColumn": "Währung",
-  "reports.format.mixedCurrency": "Gemischte Währungen — nicht über Währungen summiert",
+  "reports.format.mixedCurrency": "Gemischte Währungen: Summen addieren Beträge in verschiedenen Währungen",
   "reports.format.no": "Nein",
   "reports.format.yes": "Ja",
   "reports.list.actions.delete": "Löschen",

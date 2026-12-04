@@ -803,7 +803,7 @@
   "reports.embeds.validation.unknown_spot": "Wybierz stronę rekordu z listy.",
   "reports.embeds.validation.unsupported_placement": "Ta strona nie obsługuje umiejscowienia {param}.",
   "reports.export.currencyColumn": "Waluta",
-  "reports.format.mixedCurrency": "Różne waluty — nie sumowano między walutami",
+  "reports.format.mixedCurrency": "Różne waluty: sumy dodają kwoty w różnych walutach",
   "reports.format.no": "Nie",
   "reports.format.yes": "Tak",
   "reports.list.actions.delete": "Usuń",

@@ -36,6 +36,7 @@ import {
 } from '../lib/sql/errors'
 import { UnsupportedFilterError } from '../lib/query-translator'
 import { classifyRunError, runErrorStatus } from '../lib/run-errors'
+import { rowMatchesFilters } from '../lib/snapshot-query'
 
 const tokenLookupMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/search/tokenLookup', () => ({
@@ -665,5 +666,39 @@ describe('describeDatasetAggregation', () => {
     const info = await describeDatasetAggregation(deps(), ordersDataset, 'tenant-1')
     expect(info.aggregatable).toBe(false)
     expect(info.blockers).toEqual(['subscriber:hide'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Builder QA fixes (BUILDER-02, BUILDER-05, BUILDER-09)
+// ---------------------------------------------------------------------------
+
+describe('builder QA: ne semantics, ROLLUP limit, ROLLUP currency check', () => {
+  beforeEach(() => {
+    registerSyncSubscribers([])
+    registerResponseEnrichers([])
+    clearEncryptedLikeFieldsCache()
+  })
+
+  test('BUILDER-02: ne compiles to <> (drops NULL rows like the QueryEngine), never IS DISTINCT FROM', () => {
+    const compiled = compile(plan({ filters: [{ field: base('status', 'enum'), op: 'ne', value: 'draft' }] }))
+    expect(compiled.sql).toContain('"b"."status" <> $')
+    expect(compiled.sql).not.toContain('is distinct from $')
+    const having = compile(plan({ having: [{ alias: 'count', op: 'ne', value: 3 }] }))
+    expect(having.sql).toContain('"m1" <> $')
+  })
+
+})
+
+describe('BUILDER-02: ne drops NULL rows on snapshot datasets too', () => {
+  test('rowMatchesFilters: ne keeps other values, drops NULL', () => {
+    const options = { now: new Date('2026-12-04T00:00:00Z'), timezone: 'UTC', kindOf: () => 'integer' }
+    const ne = [{ kind: 'literal' as const, field: 'p', op: 'ne' as const, value: 50 }]
+    expect(rowMatchesFilters({ p: 10 }, ne, options)).toBe(true)
+    expect(rowMatchesFilters({ p: 50 }, ne, options)).toBe(false)
+    expect(rowMatchesFilters({ p: null }, ne, options)).toBe(false)
+    const neNull = [{ kind: 'literal' as const, field: 'p', op: 'ne' as const, value: null }]
+    expect(rowMatchesFilters({ p: null }, neNull, options)).toBe(false)
+    expect(rowMatchesFilters({ p: 1 }, neNull, options)).toBe(true)
   })
 })

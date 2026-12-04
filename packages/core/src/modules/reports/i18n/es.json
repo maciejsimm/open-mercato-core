@@ -803,7 +803,7 @@
   "reports.embeds.validation.unknown_spot": "Elige una página de registro de la lista.",
   "reports.embeds.validation.unsupported_placement": "Esta página no admite la ubicación {param}.",
   "reports.export.currencyColumn": "Moneda",
-  "reports.format.mixedCurrency": "Monedas mixtas — no se suman entre monedas",
+  "reports.format.mixedCurrency": "Monedas mixtas: los totales suman importes en distintas monedas",
   "reports.format.no": "No",
   "reports.format.yes": "Sí",
   "reports.list.actions.delete": "Eliminar",

@@ -128,7 +128,8 @@ function matchesLiteral(row: Row, field: string, op: string, value: unknown, kin
     }
     default: {
       const expected = toComparable(value, kind)
-      if (op === 'ne') return actual === null ? expected !== null : expected === null || compare(actual, expected) !== 0
+      // `ne` drops NULL rows (SQL `<>`), the same semantics as the live engines.
+      if (op === 'ne') return expected === null ? actual !== null : actual !== null && compare(actual, expected) !== 0
       if (actual === null || expected === null) return false
       const cmp = compare(actual, expected)
       if (op === 'eq') return cmp === 0

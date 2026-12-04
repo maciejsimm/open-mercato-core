@@ -803,7 +803,7 @@
   "reports.embeds.validation.unknown_spot": "목록에서 레코드 페이지를 선택하세요.",
   "reports.embeds.validation.unsupported_placement": "이 페이지는 {param} 배치를 지원하지 않습니다.",
   "reports.export.currencyColumn": "통화",
-  "reports.format.mixedCurrency": "혼합 통화 — 통화 간 합산되지 않음",
+  "reports.format.mixedCurrency": "혼합 통화: 합계에 서로 다른 통화의 금액이 더해짐",
   "reports.format.no": "아니요",
   "reports.format.yes": "예",
   "reports.list.actions.delete": "Delete",

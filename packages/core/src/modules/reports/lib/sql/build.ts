@@ -259,7 +259,9 @@ export function filterPredicate(filter: PlanFilter): RawBuilder<boolean> {
     case 'eq':
       return value === null ? sql<boolean>`${expr} is null` : sql<boolean>`${expr} = ${value}`
     case 'ne':
-      return value === null ? sql<boolean>`${expr} is not null` : sql<boolean>`${expr} is distinct from ${value}`
+      // `<>` drops NULL rows, like the QueryEngine's `!=`: an aggregate and its
+      // "Show records" list (QueryEngine) must count the same rows.
+      return value === null ? sql<boolean>`${expr} is not null` : sql<boolean>`${expr} <> ${value}`
     case 'gt':
     case 'gte':
     case 'lt':
@@ -450,7 +452,7 @@ function havingPredicate(plan: AggregatePlan, having: PlanHaving): RawBuilder<bo
     case 'eq':
       return having.value === null ? sql<boolean>`${ref} is null` : sql<boolean>`${ref} = ${having.value}`
     case 'ne':
-      return having.value === null ? sql<boolean>`${ref} is not null` : sql<boolean>`${ref} is distinct from ${having.value}`
+      return having.value === null ? sql<boolean>`${ref} is not null` : sql<boolean>`${ref} <> ${having.value}`
     case 'gt':
     case 'gte':
     case 'lt':
