@@ -146,6 +146,8 @@ describe('executeFlatList', () => {
     }
     const items = Array.from({ length: 3 }, (_, i) => ({ id: `p_${i}`, status: 'active', created_at: `2026-01-0${3 - i}` }))
     const { engine, calls } = mockEngine(items, 1_000_000)
+    // No encrypted sort column in the tenant encryption map: keyset applies.
+    const aggregateDeps = { em: {}, container: { resolve: () => ({ getEncryptedFieldNames: async () => [] }) } } as never
     const first = await executeFlatList(engine, {
       dataset,
       definition: def,
@@ -153,6 +155,7 @@ describe('executeFlatList', () => {
       tenantId: 't1',
       organizationId: 'o1',
       pageSize: 3,
+      aggregateDeps,
     })
     expect(first.meta.truncated).toBe(false)
     expect(first.meta.pageSize).toBe(3)
@@ -166,6 +169,7 @@ describe('executeFlatList', () => {
       organizationId: 'o1',
       pageSize: 3,
       cursor: first.meta.nextCursor,
+      aggregateDeps,
     })
     expect(calls[1].opts?.page).toEqual({ page: 1, pageSize: 3 })
     expect(calls[1].opts?.filters).toEqual([

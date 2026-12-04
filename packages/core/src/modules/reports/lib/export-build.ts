@@ -93,6 +93,8 @@ export async function streamFlatListPages(
     read += rows.length
     await onPage(rows === page.rows ? page : { ...page, rows }, read)
     if (!page.meta.nextCursor || page.rows.length === 0) break
+    // Safety stop: a cursor that does not advance would loop forever.
+    if (page.meta.nextCursor === cursor) break
     cursor = page.meta.nextCursor
   }
   return { read, total, totalIsFloor }

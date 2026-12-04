@@ -471,18 +471,33 @@ function tryResolve<T>(container: AggregateDeps['container'], name: string): T |
   }
 }
 
-async function encryptedFieldSet(deps: Pick<AggregateDeps, 'container'>, entityType: string, tenantId: string): Promise<ReadonlySet<string>> {
+/**
+ * Encrypted base columns of `entityType` (name-shape expanded, see
+ * `isEncryptedLikeField`). Empty when tenant data encryption is off; `null`
+ * when it is on but the encryption map cannot be read.
+ */
+export async function readEncryptedFieldSet(
+  container: AggregateDeps['container'],
+  entityType: string,
+  tenantId: string,
+): Promise<ReadonlySet<string> | null> {
   if (!isTenantDataEncryptionEnabled()) return new Set()
-  const service = tryResolve<EncryptionServiceLike>(deps.container, 'tenantEncryptionService')
+  const service = tryResolve<EncryptionServiceLike>(container, 'tenantEncryptionService')
   const read = service?.getEncryptedFieldNames?.bind(service)
-  if (!read) {
-    throw new DatasetNotAggregatableError('encryption_unknown', 'Encryption is enabled but the encryption map cannot be read')
-  }
+  if (!read) return null
   return resolveEncryptedLikeFieldSet(
     () => read(entityType, tenantId, null, { ignoreRuntimeHealth: true }),
     entityType,
     tenantId,
   )
+}
+
+async function encryptedFieldSet(deps: Pick<AggregateDeps, 'container'>, entityType: string, tenantId: string): Promise<ReadonlySet<string>> {
+  const encrypted = await readEncryptedFieldSet(deps.container, entityType, tenantId)
+  if (!encrypted) {
+    throw new DatasetNotAggregatableError('encryption_unknown', 'Encryption is enabled but the encryption map cannot be read')
+  }
+  return encrypted
 }
 
 async function encryptedCustomFieldKeys(db: Kysely<any>, entityType: string, tenantId: string, keys: string[]): Promise<Set<string>> {

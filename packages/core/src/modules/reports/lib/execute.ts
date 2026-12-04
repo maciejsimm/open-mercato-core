@@ -20,7 +20,7 @@ import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
 import { collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
 import { PIVOT_OTHER_COLUMN, pivotGroupRows, readPivotMaxCols } from './pivot'
-import { buildKeysetFilters, cursorAfterRow, decodeCursor, encodeCursor, keysetSort, KEYSET_TIEBREAKER } from './keyset'
+import { buildKeysetFilters, cursorAfterRow, decodeCursor, encodeCursor, keysetSort, KEYSET_TIEBREAKER, type KeysetSort } from './keyset'
 import {
   applyRollupVisibility,
   applySummaryFormulas,
@@ -40,7 +40,10 @@ import { listSnapshotRows, readSnapshotDatasetRows, runSnapshotAggregate } from 
 import { UnsupportedFilterError } from './query-translator'
 import { readTierConfig, type CostEstimate } from './tiers'
 import { DatasetNotAggregatableError, ReportTimeoutError } from './sql/errors'
+import { isEncryptedLikeField } from '@open-mercato/shared/lib/query/engine'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
+  readEncryptedFieldSet,
   readMaxGroups,
   runAggregate,
   runDetail,
@@ -302,7 +305,7 @@ export async function executeFlatList(
       readAllTruncated = read.hitCap && rows.length < (limit ?? Number.POSITIVE_INFINITY)
     } else {
       const cursor = decodeCursor(input.cursor)
-      const keysetFilters = cursor ? buildKeysetFilters(order, cursor) : null
+      const keysetFilters = cursor && !(await keysetBlockedByEncryption(input, order)) ? buildKeysetFilters(order, cursor) : null
       const offset = cursor ? cursor.o : (Math.max(1, input.page ?? 1) - 1) * pageSize
       if (limit !== undefined && offset >= limit) {
         rows = []
@@ -352,6 +355,26 @@ export async function executeFlatList(
     profiler.end({ error: err instanceof Error ? err.message : String(err) })
     throw err
   }
+}
+
+/**
+ * Keyset predicates compare the cursor's plaintext values in SQL, which cannot
+ * narrow a column stored as ciphertext: pages would restart and never end.
+ * True when a leading sort field is encrypted (declared on the dataset or in
+ * the tenant encryption map) or when encryption is on and the map cannot be
+ * read; the caller then pages by offset (`cursor.o`).
+ */
+async function keysetBlockedByEncryption(input: ExecutionInput, order: readonly KeysetSort[]): Promise<boolean> {
+  const leading = order.slice(0, -1).map((entry) => entry.field)
+  if (!leading.length) return false
+  const declared = new Map(input.dataset.fields.map((field) => [field.key, field]))
+  if (leading.some((field) => declared.get(field)?.encrypted === true)) return true
+  if (!isTenantDataEncryptionEnabled()) return false
+  const container = input.aggregateDeps?.container
+  if (!container) return true
+  const encrypted = await readEncryptedFieldSet(container, input.dataset.entityType, input.tenantId)
+  if (!encrypted) return true
+  return leading.some((field) => isEncryptedLikeField(encrypted, field))
 }
 
 /**
