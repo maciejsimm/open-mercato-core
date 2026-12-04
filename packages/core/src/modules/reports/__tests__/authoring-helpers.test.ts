@@ -268,3 +268,22 @@ describe('metric tiles keep authoring features', () => {
     expect(bound.formulas).toEqual(definition.formulas)
   })
 })
+
+describe('builder chart reconcile keeps summary-formula series', () => {
+  test('a summary alias survives as a Y series; single-series charts keep one', () => {
+    const { reconcileChartDefinition } = jest.requireActual('../lib/definition-migrate') as typeof import('../lib/definition-migrate')
+    const chart = {
+      type: 'chart' as const,
+      chart: { type: 'bar' as const, xField: 'status', yFields: ['sum_grand_total', 'double'] },
+      groupBy: ['status'],
+      measures: [{ field: 'grand_total', aggregation: 'sum' as const }],
+      filters: [],
+      summaryFormulas: [{ alias: 'double', expr: 'sum_grand_total * 2', kind: 'number' }],
+    }
+    expect(reconcileChartDefinition(chart, chart)).toBe(chart)
+    const changed = { ...chart, measures: [{ field: 'grand_total', aggregation: 'avg' as const }] }
+    expect(reconcileChartDefinition(chart, changed).type === 'chart' && (reconcileChartDefinition(chart, changed) as typeof chart).chart.yFields).toEqual(['avg_grand_total', 'double'])
+    const pie = { ...chart, chart: { ...chart.chart, type: 'pie' as const, yFields: ['double'] } }
+    expect((reconcileChartDefinition(pie, pie) as typeof chart).chart.yFields).toEqual(['double'])
+  })
+})

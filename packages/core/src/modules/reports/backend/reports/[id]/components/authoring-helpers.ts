@@ -510,12 +510,7 @@ export function showRecordsDrill(
   groupKeys: readonly string[],
   granularity?: Partial<Record<string, DateGranularity>>,
 ): DrillFilter[] | null {
-  if (row._other === true) return null
-  const info = rollupRowInfo(row)
-  if (info.kind === 'total') return null
-  const keys = info.kind === 'subtotal' ? groupKeys.slice(0, info.level) : groupKeys
-  const { _level: _ignored, ...rest } = row
-  return drillFiltersForRow(rest, keys, granularity)
+  return drillFiltersForRow(row, groupKeys, granularity)
 }
 
 /** Body of `POST /api/reports/reports/:id/run` (drill, "Show records" and paging). */

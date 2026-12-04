@@ -290,7 +290,17 @@ function parseDefinition(raw: unknown, fallbackType: ReportType): Definition {
   const columnFormats = parseColumnFormats(obj.columnFormats)
   const parsed = parseDefinitionSlots(obj, fallbackType)
   const extras = parseAuthoringExtras(obj, parsed.type)
-  return { ...parsed, ...(columnFormats ? { columnFormats } : {}), ...extras } as Definition
+  return { ...parsed, ...(columnFormats ? { columnFormats } : {}), ...parseAggregationOptions(obj, parsed.type), ...extras } as Definition
+}
+
+function parseAggregationOptions(obj: Record<string, unknown>, type: ReportType): Record<string, unknown> {
+  if (type !== 'grouped' && type !== 'chart') return {}
+  const out: Record<string, unknown> = {}
+  if (obj.granularity && typeof obj.granularity === 'object' && !Array.isArray(obj.granularity)) out.granularity = obj.granularity
+  if (Array.isArray(obj.having) && obj.having.length) out.having = obj.having
+  if (typeof obj.otherBucket === 'boolean') out.otherBucket = obj.otherBucket
+  if (type === 'grouped' && typeof obj.rollup === 'boolean') out.rollup = obj.rollup
+  return out
 }
 
 function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: ReportType): Definition {

@@ -1,6 +1,6 @@
 # Reports: Authoring Parity with Salesforce
 
-> **Status:** In progress (2026-12-04) — engine, API, exports, AI tool and tests landed on PR #1; builder / result UI tracked below. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
+> **Status:** Implemented on PR #1 (2026-12-04) — all five phases (engine, API, builder / result UI, exports, AI tool). Pending: manual QA and running TC-REPORTS-007 in a test environment. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
 
 ## TLDR
 
@@ -96,10 +96,10 @@ AI/MCP tools: dataset description tool returns joins, relations and formula func
 | 3 | Cross filters: dataset `relations` (customers.entities → deals / activities, sales.orders → lines / invoices / payments / shipments, sales.quotes → lines), `[NOT] EXISTS` with scope guards and optional link table | Done (engine + API) |
 | 4 | Buckets, row formulas (`lib/formula.ts`, `lib/sql/formula-sql.ts`), `POST /api/reports/formulas/validate` | Done (engine + API) |
 | 5 | Summary formulas, `showSubtotals` / `showGrandTotal` / `hideDetails`, conditional formats (UI tokens + XLSX fills + PDF), "Show records" (`run` with `records: true`) | Done (engine + API + exports) |
-| UI | Builder panels (filter logic, relative date picker, joined fields, cross filters, bucket / formula editors, subtotal toggles, conditional format menu), result view tones and "Show records" | In progress (separate task on this branch) |
+| UI | Builder: numbered filters + live-validated filter logic, relative date picker, joined fields grouped under the join label, cross-filter section, bucket / formula editors (server-validated), summary formula editor, Subtotals / Grand total / Hide details toggles, column-menu conditional formats. Results: tone classes, styled collapsible subtotal rows, per-group "Show records" (drill + `records: true`) with Back to groups; record-embed result view applies tones | Done |
 | AI | `reports.describe_dataset` tool (fields, many-to-one joins, relations, formula functions) | Done |
 
-Verification: reports jest suite (57 suites / 983 tests) and a targeted `tsc` of `packages/core` reports + touched modules pass. New unit suites: `authoring-filter-logic`, `authoring-relative-dates` (Europe/Warsaw DST days), `authoring-formula` (parser, checker, injection attempts, fuzz, JS evaluation, SQL compile with bound literals), `authoring-sql` (cross filters with link table and scope guards, OR condition trees, bucket-over-formula dimensions, detail paging), `authoring-helpers` (rollup visibility, summary formulas, "Show records", save-time checks, conditional formats, XLSX tones, metric tiles). Integration: `__integration__/TC-REPORTS-007.spec.ts` (companies without deals, filter logic, formula column + sort + relative date, summary formula, formula validation) — written, not executed in this environment (no test app available).
+Verification: reports jest suite (60 suites / 1008 tests, including `authoring-ui-editors`, `authoring-ui-results`, `authoring-ui-builder`) and a targeted `tsc` of `packages/core` reports + touched modules pass. New unit suites: `authoring-filter-logic`, `authoring-relative-dates` (Europe/Warsaw DST days), `authoring-formula` (parser, checker, injection attempts, fuzz, JS evaluation, SQL compile with bound literals), `authoring-sql` (cross filters with link table and scope guards, OR condition trees, bucket-over-formula dimensions, detail paging), `authoring-helpers` (rollup visibility, summary formulas, "Show records", save-time checks, conditional formats, XLSX tones, metric tiles). Integration: `__integration__/TC-REPORTS-007.spec.ts` (companies without deals, filter logic, formula column + sort + relative date, summary formula, formula validation) — written, not executed in this environment (no test app available).
 
 ## As-built notes
 
@@ -117,12 +117,16 @@ Verification: reports jest suite (57 suites / 983 tests) and a targeted `tsc` of
 - **Subtotals:** explicit `showSubtotals` / `showGrandTotal` override the legacy `rollup` flag; `hideDetails` drops innermost-level rows server-side and only when there are 2+ group keys.
 - **Conditional formats** map tones to DS status tokens in the UI and to static hex fills in XLSX and PDF (files cannot read CSS tokens).
 - **Metric / gauge tiles** apply the report's filter logic before appending dashboard filters and carry cross filters, buckets and formulas.
+- **Builder types:** `lib/definition-migrate.ts` `BuilderFilter` / `BuilderDefinition` do not model `relative_date` or the authoring extras yet; the page uses a local `AuthoringDefinition` type with casts at lib boundaries, and type switches re-attach the extras. Folding them into the lib types is a follow-up.
+- **Drill on ROLLUP rows (fix):** `drillFiltersForRow` refused every row with `_level` (detail rows too), so drilling a report with subtotals never worked; detail rows now drill on all keys, subtotal rows on their key prefix, the grand total not at all.
+- **Builder load (fix):** loading a grouped / chart report dropped `granularity`, `rollup`, `having` and `otherBucket`, so saving from the builder stripped them; they are now kept.
+- **Chart series:** the builder keeps summary-formula aliases as chart Y series (single-series kinds keep one).
 - **AI:** `reports.describe_dataset` requires `reports.view` + `reports.author` and returns only fields visible to the caller.
 
 ## Changelog
 
 ### 2026-12-04
-- Implemented phases 1–5 (engine, API, exports, AI tool), unit tests and TC-REPORTS-007; status, Implementation Status and As-built notes added.
+- Implemented phases 1–5 (engine, API, builder / result UI, exports, AI tool), unit + UI tests and TC-REPORTS-007; fixed ROLLUP drill and builder load stripping aggregation options; status, Implementation Status and As-built notes added.
 
 ### 2026-12-02
 - Draft created.

@@ -278,7 +278,12 @@ describe('drill-down', () => {
       { field: 'month', op: 'lte', value: '2026-03-31T23:59:59.999Z' },
     ])
     expect(drillFiltersForRow({ status: 'x', _other: true }, ['status'])).toBeNull()
-    expect(drillFiltersForRow({ status: 'x', _level: 0 }, ['status', 'owner'])).toBeNull()
+    expect(drillFiltersForRow({ status: 'x', owner: 'u1', _level: 0 }, ['status', 'owner'])).toEqual([
+      { field: 'status', op: 'eq', value: 'x' },
+      { field: 'owner', op: 'eq', value: 'u1' },
+    ])
+    expect(drillFiltersForRow({ status: 'x', owner: null, _level: 1 }, ['status', 'owner'])).toEqual([{ field: 'status', op: 'eq', value: 'x' }])
+    expect(drillFiltersForRow({ status: null, owner: null, _level: -1 }, ['status', 'owner'])).toBeNull()
   })
 
   it('computes inclusive date bucket bounds', () => {

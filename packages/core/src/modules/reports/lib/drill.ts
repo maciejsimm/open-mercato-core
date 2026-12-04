@@ -61,17 +61,21 @@ export function drillToFilterExprs(filters: readonly DrillFilter[]): FilterExpr[
 
 /**
  * Drill filters for a clicked result row: one `eq` per group key with a value
- * (`null` group keys drill to `is_null`; the rollup "Other" bucket and total
- * rows do not drill).
+ * (`null` group keys drill to `is_null`; ROLLUP subtotal rows drill on
+ * their key prefix (`_level` = prefix length); the "Other" bucket and the
+ * grand total (`_level = -1`) do not drill).
  */
 export function drillFiltersForRow(
   row: Record<string, unknown>,
   groupKeys: readonly string[],
   granularity?: Partial<Record<string, DateGranularity>>,
 ): DrillFilter[] | null {
-  if (row._other === true || (typeof row._level === 'number' && row._level < groupKeys.length)) return null
+  if (row._other === true) return null
+  const level = typeof row._level === 'number' ? row._level : 0
+  if (level < 0) return null
+  const keys = level > 0 ? groupKeys.slice(0, level) : groupKeys
   const out: DrillFilter[] = []
-  for (const key of groupKeys) {
+  for (const key of keys) {
     if (!(key in row)) continue
     const value = row[key]
     const bucket = granularity?.[key]

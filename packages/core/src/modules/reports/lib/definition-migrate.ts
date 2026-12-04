@@ -369,13 +369,27 @@ export function switchDefinitionType(
  * X field that is no longer a group key falls back to the first one.
  * Non-chart definitions pass through unchanged.
  */
+function summaryFormulaAliases(definition: BuilderDefinition): string[] {
+  const formulas = (definition as { summaryFormulas?: unknown }).summaryFormulas
+  if (!Array.isArray(formulas)) return []
+  return formulas
+    .map((formula) => (formula && typeof formula === 'object' ? (formula as { alias?: unknown }).alias : undefined))
+    .filter((alias): alias is string => typeof alias === 'string' && alias.length > 0)
+}
+
+/** Chart Y series may be measure aliases or summary-formula aliases. */
 export function reconcileChartDefinition(prev: BuilderDefinition, next: BuilderDefinition): BuilderDefinition {
   if (next.type !== 'chart') return next
   const prevMeasures = prev.type === 'chart' ? prev.measures : next.measures
   const aliases = next.measures.map((m) => measureAlias(m))
-  const yFields = prevMeasures === next.measures
-    ? limitChartYFields(next.chart.type, next.chart.yFields, aliases)
-    : syncChartYFields(next.chart, prevMeasures, next.measures)
+  const summaryAliases = summaryFormulaAliases(next)
+  const synced = prevMeasures === next.measures
+    ? limitChartYFields(next.chart.type, next.chart.yFields, [...aliases, ...summaryAliases])
+    : [
+        ...syncChartYFields(next.chart, prevMeasures, next.measures),
+        ...next.chart.yFields.filter((y) => summaryAliases.includes(y)),
+      ]
+  const yFields = SINGLE_SERIES_CHART_KINDS.has(next.chart.type) ? synced.slice(0, 1) : synced
   const xField = resolveChartXField(next.chart.xField, next.groupBy)
   const unchanged = xField === next.chart.xField
     && yFields.length === next.chart.yFields.length
