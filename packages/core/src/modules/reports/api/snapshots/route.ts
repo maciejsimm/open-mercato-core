@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { deleteByIdAction } from '../../lib/crud-delete'
 import { Report, ReportSnapshot } from '../../data/entities'
 import { resolveReportsRequestAccess, type ReportsAccess } from '../../lib/access'
 import { isReportsAdmin } from '../../lib/folder-acl'
@@ -58,10 +59,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       mapInput: ({ parsed }) => parsed,
       response: () => ({ ok: true }),
     },
-    delete: {
-      commandId: 'reports.snapshot.delete',
-      response: () => ({ ok: true }),
-    },
+    delete: deleteByIdAction('reports.snapshot.delete'),
   },
 })
 

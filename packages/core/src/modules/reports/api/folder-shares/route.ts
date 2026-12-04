@@ -4,6 +4,7 @@ import { canShareFolder } from '../../lib/folder-acl'
 import { loadFolderRecord, loadFolderShares } from '../../commands/shared'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { deleteByIdAction } from '../../lib/crud-delete'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ReportFolderShare } from '../../data/entities'
 import { reportsTag, reportsErrorSchema } from '../openapi'
@@ -45,10 +46,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       response: ({ result }) => ({ id: String((result as { shareId: string }).shareId) }),
       status: 201,
     },
-    delete: {
-      commandId: 'reports.folder.share.delete',
-      response: () => ({ ok: true }),
-    },
+    delete: deleteByIdAction('reports.folder.share.delete'),
   },
 })
 
