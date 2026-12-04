@@ -45,7 +45,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   if (definition.type !== 'flat_list') {
     return NextResponse.json({ error: { code: 'REPORT_NOT_FLAT_LIST', message: 'Count all applies to flat lists only' } }, { status: 400 })
   }
-  const dataset = await loadDataset(report.datasetId, access.userFeatures)
+  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) {
     return NextResponse.json({ error: { code: 'REPORT_DATASET_NOT_FOUND', message: 'Dataset not found or not visible' } }, { status: 404 })
   }

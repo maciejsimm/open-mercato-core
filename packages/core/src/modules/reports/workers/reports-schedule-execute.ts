@@ -36,6 +36,15 @@ import { planRecipientDelivery, type RecipientEvaluation } from '../lib/schedule
 import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { parseCadence, computeNextRunAt } from '../lib/schedule-cadence'
 import { REPORTS_SCHEDULE_EXECUTE_QUEUE, type ScheduleExecuteJob } from '../lib/queues'
+import { alertConditionSchema, type AlertCondition } from '../data/validators'
+import {
+  alertChannels,
+  alertMeasuresOf,
+  evaluateAlertCondition,
+  readAlertState,
+  type AlertState,
+} from '../lib/alert-condition'
+import { definitionGroupKeys } from '../lib/execute'
 
 const logger = createLogger('reports').child({ component: 'workers/schedule-execute' })
 
@@ -74,6 +83,14 @@ export class ScheduleRunError extends Error {
 
 /** A policy violation retrying cannot fix: the schedule is disabled at once and the owner notified. */
 export class DisableScheduleError extends ScheduleRunError {}
+
+/** Stored condition, or null when absent / unreadable (an unreadable condition never blocks delivery silently: it fails the run). */
+export function readScheduleCondition(raw: unknown): AlertCondition | null {
+  if (raw === null || raw === undefined) return null
+  const parsed = alertConditionSchema.safeParse(raw)
+  if (!parsed.success) throw new DisableScheduleError('alert_condition_invalid')
+  return parsed.data
+}
 
 async function translateFailureReason(code: string): Promise<string> {
   try {
@@ -197,6 +214,15 @@ export default async function handle(
     }
 
     const definition = report.definitionJson as ReportDefinition
+    const condition = readScheduleCondition(schedule.conditionJson)
+    const alertMeasure = condition ? alertMeasuresOf(definition).find((measure) => measure.alias === condition.measure) ?? null : null
+    if (condition && !alertMeasure) throw new DisableScheduleError('alert_measure_missing')
+    const channels = alertChannels(condition)
+    const previousAlertState = readAlertState(schedule.lastConditionValue)
+    const nextAlertState: AlertState = {}
+    const alertGroupKeys = definition.type === 'flat_list' ? [] : definitionGroupKeys(definition)
+    let triggeredGroups = 0
+    let inAppNotified = 0
     const requestedFormats = (schedule.formatsJson as unknown[] | undefined) ?? ['csv']
     const wantsPdf = requestedFormats.includes('pdf')
     const formats = requestedFormats.filter(isReportExportFormat) as ReportExportFormat[]
@@ -305,12 +331,65 @@ export default async function handle(
       }
     }
 
+    const formatObserved = (value: number | null) =>
+      value === null ? '—' : new Intl.NumberFormat(defaultLocale, { maximumFractionDigits: 2 }).format(value)
+    /**
+     * Conditional alerts (spec 8): evaluate the condition on this identity's
+     * own result; deliver (email and / or in-app) only when it triggers.
+     */
+    const deliverIfTriggered = async (
+      identity: string,
+      result: ExecutionResult,
+      emails: readonly string[],
+      group: { access: ReportsAccess; dataset: Dataset; recipientUserIds: readonly string[] },
+    ) => {
+      if (!condition || !alertMeasure) {
+        await deliver(result, emails, group)
+        return
+      }
+      const evaluation = evaluateAlertCondition({
+        condition,
+        measure: alertMeasure,
+        rows: result.rows,
+        groupKeys: alertGroupKeys,
+        previous: previousAlertState[identity] ?? null,
+        now,
+      })
+      nextAlertState[identity] = evaluation.state
+      maxRows = Math.max(maxRows, result.rows.length)
+      if (!evaluation.triggered) return
+      triggeredGroups += 1
+      if (channels.includes('email')) await deliver(result, emails, group)
+      if (channels.includes('in_app')) {
+        for (const userId of group.recipientUserIds) {
+          await notifyReportsUser(
+            ctx,
+            'reports.alert_triggered',
+            {
+              recipientUserId: userId,
+              bodyVariables: {
+                scheduleName: schedule.name,
+                reportName: report.name,
+                measure: condition.measure,
+                value: formatObserved(evaluation.observed),
+              },
+              sourceEntityType: 'reports:report',
+              sourceEntityId: report.id,
+              groupKey: `reports:alert:${schedule.id}`,
+            },
+            scope,
+          )
+          inAppNotified += 1
+        }
+      }
+    }
+
     const skipped: string[] = []
     if (runAs === 'owner') {
-      const dataset = await loadDataset(report.datasetId, ownerAccess.userFeatures)
+      const dataset = await loadDataset(report.datasetId, ownerAccess.userFeatures, { em, access: ownerAccess })
       if (!dataset) throw new ScheduleRunError('dataset_not_visible')
       const result = await runFor(ownerAccess, dataset)
-      await deliver(result, [...recipients.users.map((user) => user.email), ...recipients.externalEmails], {
+      await deliverIfTriggered('owner', result, [...recipients.users.map((user) => user.email), ...recipients.externalEmails], {
         access: ownerAccess,
         dataset,
         recipientUserIds: recipients.users.map((user) => user.userId),
@@ -324,7 +403,7 @@ export default async function handle(
         const access = await resolveAccessForUser(ctx, em, recipient.userId, scope)
         const dataset =
           hasReportFeature(access.userFeatures, 'reports.view') && (await canRunReport(em, report, access))
-            ? await loadDataset(report.datasetId, access.userFeatures)
+            ? await loadDataset(report.datasetId, access.userFeatures, { em, access })
             : null
         if (dataset) {
           accessByUser.set(recipient.userId, access)
@@ -340,7 +419,7 @@ export default async function handle(
         const dataset = datasetByUser.get(group.runAsUserId)
         if (!access || !dataset) continue
         try {
-          await deliver(await runFor(access, dataset), group.emails, { access, dataset, recipientUserIds: group.userIds })
+          await deliverIfTriggered(group.runAsUserId, await runFor(access, dataset), group.emails, { access, dataset, recipientUserIds: group.userIds })
         } catch (err) {
           if (!(err instanceof FieldAclDeniedError)) throw err
           skipped.push(...group.emails)
@@ -349,13 +428,30 @@ export default async function handle(
     }
     if (attempted > 0 && delivered === 0) throw new ScheduleRunError('email_delivery_failed')
 
-    execution.status = 'completed'
+    if (condition) schedule.lastConditionValue = nextAlertState
+    const alertSkipped = Boolean(condition) && triggeredGroups === 0
+    execution.status = alertSkipped ? 'skipped' : 'completed'
     execution.completedAt = new Date()
     execution.rowCount = maxRows
     execution.durationMs = Date.now() - started
     schedule.failureCount = 0
     schedule.lastRunAt = new Date()
     await em.flush()
+    if (alertSkipped) return
+    if (condition) {
+      await emitReportsEvent('reports.alert.triggered', {
+        id: schedule.id,
+        scheduleId: schedule.id,
+        reportId: report.id,
+        executionId: execution.id,
+        measure: condition.measure,
+        triggeredGroups,
+        emailRecipients: delivered,
+        inAppRecipients: inAppNotified,
+        tenantId,
+        organizationId,
+      }, { persistent: true }).catch((err: unknown) => logger.warn('Failed to emit alert triggered event', { err }))
+    }
 
     await emitReportsEvent('reports.schedule.delivered', {
       id: schedule.id,

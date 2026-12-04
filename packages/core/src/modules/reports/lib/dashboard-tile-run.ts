@@ -123,9 +123,9 @@ function readAsOf(result: ExecutionResult, now: Date): string {
 
 /** Visible dataset for both identities (the viewer must be allowed to discover it too). */
 async function loadTileDataset(datasetId: string, ctx: TileRunContext): Promise<Dataset | null> {
-  const dataset = await loadDataset(datasetId, ctx.runAccess.userFeatures)
+  const dataset = await loadDataset(datasetId, ctx.runAccess.userFeatures, { em: ctx.em, access: ctx.runAccess })
   if (!dataset) return null
-  if (ctx.runAccess.userId !== ctx.viewerAccess.userId && !(await loadDataset(datasetId, ctx.viewerAccess.userFeatures))) return null
+  if (ctx.runAccess.userId !== ctx.viewerAccess.userId && !(await loadDataset(datasetId, ctx.viewerAccess.userFeatures, { em: ctx.em, access: ctx.viewerAccess }))) return null
   return dataset
 }
 

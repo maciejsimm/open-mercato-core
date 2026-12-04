@@ -83,11 +83,11 @@ const createReportCommand: CommandHandler<ReportCreateInput, { reportId: string 
     const input = reportCreateSchema.parse(rawInput)
     const { tenantId, organizationId, userId } = requireTenant(ctx)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const { folder, acl } = await loadAclContext(ctx, em, input.folderId, tenantId, organizationId)
+    const { folder, acl, access } = await loadAclContext(ctx, em, input.folderId, tenantId, organizationId)
     if (!canEditFolder(folder, acl)) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
-    await assertDefinitionSavable(input.datasetId, input.definition as ReportDefinition, acl.userFeatures)
+    await assertDefinitionSavable(input.datasetId, input.definition as ReportDefinition, acl.userFeatures, { em, access })
     const report = em.create(Report, {
       organizationId,
       tenantId,
@@ -143,7 +143,7 @@ const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string 
       throw new CrudHttpError(409, { error: 'Conflict — reload and retry' })
     }
 
-    const { folder, acl } = await loadAclContext(ctx, em, report.folderId, tenantId, organizationId)
+    const { folder, acl, access } = await loadAclContext(ctx, em, report.folderId, tenantId, organizationId)
     const perm = resolveArtifactPermission({
       folder,
       artifactOwnerUserId: report.ownerUserId,
@@ -151,7 +151,7 @@ const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string 
     })
     if (perm !== 'edit') throw new CrudHttpError(403, { error: 'Forbidden' })
     if (input.definition !== undefined) {
-      await assertDefinitionSavable(report.datasetId, input.definition as ReportDefinition, acl.userFeatures)
+      await assertDefinitionSavable(report.datasetId, input.definition as ReportDefinition, acl.userFeatures, { em, access })
     }
 
     if (input.name !== undefined) report.name = input.name
@@ -300,13 +300,13 @@ const updateMaterializationCommand: CommandHandler<ReportMaterializationUpdateIn
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const report = await em.findOne(Report, { id: input.id, tenantId, organizationId, deletedAt: null } as Record<string, unknown>)
     if (!report) throw new CrudHttpError(404, { error: 'Report not found' })
-    const { folder, acl } = await loadAclContext(ctx, em, report.folderId, tenantId, organizationId)
+    const { folder, acl, access } = await loadAclContext(ctx, em, report.folderId, tenantId, organizationId)
     const perm = resolveArtifactPermission({ folder, artifactOwnerUserId: report.ownerUserId, ctx: acl })
     if (perm !== 'edit') throw new CrudHttpError(403, { error: 'Forbidden' })
     if (!hasFeature([...acl.userFeatures], 'reports.materialize')) throw new CrudHttpError(403, { error: 'Forbidden' })
     const policy = input.policy ? parseMaterializationPolicy(input.policy) : null
     if (input.policy && !policy) throw new CrudHttpError(400, { error: 'Invalid materialisation policy' })
-    const dataset = await loadDataset(report.datasetId, acl.userFeatures)
+    const dataset = await loadDataset(report.datasetId, acl.userFeatures, { em, access })
     if (!dataset) throw new CrudHttpError(404, { error: 'Dataset not found' })
     let materializationIds: string[]
     try {

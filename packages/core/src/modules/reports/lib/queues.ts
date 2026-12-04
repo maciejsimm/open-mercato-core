@@ -18,6 +18,16 @@ export const REPORTS_SCHEDULE_EXECUTE_QUEUE = 'reports-schedule-execute'
 export const REPORTS_ASYNC_EXECUTE_QUEUE = 'reports-async-execute'
 export const REPORTS_EXPORT_BUILD_QUEUE = 'reports-export-build'
 export const REPORTS_MATERIALIZE_REFRESH_QUEUE = 'reports-materialize-refresh'
+/** One job per due reporting snapshot (spec 8); enqueued by the schedule runner tick. */
+export const REPORTS_SNAPSHOT_CAPTURE_QUEUE = 'reports-snapshot-capture'
+
+export type SnapshotCaptureJob = {
+  snapshotId: string
+  tenantId: string
+  organizationId: string
+  /** Runner tick time; a job older than the snapshot's `next_run_at` is stale and skipped. */
+  runAt?: string
+}
 
 /** Refresh job: empty payload = scheduler tick (find due rows); `materializationId` = refresh one row now. */
 export type MaterializeRefreshJob = {
@@ -119,6 +129,10 @@ export function getAsyncExecuteQueue(): Queue<AsyncExecuteJob> {
 
 export function getExportBuildQueue(): Queue<ExportBuildJob> {
   return getQueue(REPORTS_EXPORT_BUILD_QUEUE, 3) as unknown as Queue<ExportBuildJob>
+}
+
+export function getSnapshotCaptureQueue(): Queue<SnapshotCaptureJob> {
+  return getQueue(REPORTS_SNAPSHOT_CAPTURE_QUEUE, 2) as unknown as Queue<SnapshotCaptureJob>
 }
 
 export function getMaterializeRefreshQueue(): Queue<MaterializeRefreshJob> {

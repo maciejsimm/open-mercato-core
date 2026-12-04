@@ -20,6 +20,21 @@ import { resolveScheduleRecipients } from '../lib/recipients'
 import { canRunReport } from '../lib/report-access'
 import type { ReportsAccess } from '../lib/access'
 import { loadCommandAccess, requireTenant } from './shared'
+import { validateAlertCondition } from '../lib/alert-condition'
+import type { AlertCondition } from '../data/validators'
+import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
+
+/** A condition must reference an output measure of an aggregated (non-pivot) report. */
+function assertConditionValid(condition: AlertCondition | null | undefined, report: Report): void {
+  if (!condition) return
+  const issue = validateAlertCondition(condition, report.definitionJson as ReportDefinition)
+  if (issue === 'report_not_aggregated') {
+    throw new CrudHttpError(400, { error: 'Alert conditions need a grouped, chart or summary report', code: 'REPORT_ALERT_NOT_SUPPORTED' })
+  }
+  if (issue === 'unknown_measure') {
+    throw new CrudHttpError(400, { error: `Unknown measure '${condition.measure}' for this report`, code: 'REPORT_ALERT_UNKNOWN_MEASURE' })
+  }
+}
 
 type RecipientLike = { type: string }
 
@@ -127,6 +142,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: s
     const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
     const runAs: ScheduleRunAsValue = input.runAs ?? 'recipient'
     await assertScheduleAllowed(em, access, report, input.recipients, runAs)
+    assertConditionValid(input.condition, report)
 
     const schedule = em.create(ReportSchedule, {
       organizationId,
@@ -141,6 +157,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: s
       formatsJson: (input.formats ?? ['csv']) as unknown,
       runAs,
       enabled: input.enabled ?? true,
+      conditionJson: input.condition ?? null,
       failureCount: 0,
       nextRunAt: nextRunFor(input.cadence, input.timezone, new Date()) ?? undefined,
       createdAt: new Date(),
@@ -213,6 +230,11 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: s
     if (input.params !== undefined) schedule.paramsJson = input.params
     if (input.formats !== undefined) schedule.formatsJson = input.formats
     if (input.runAs !== undefined) schedule.runAs = input.runAs
+    if (input.condition !== undefined) {
+      if (input.condition && report) assertConditionValid(input.condition, report)
+      if (JSON.stringify(input.condition ?? null) !== JSON.stringify(schedule.conditionJson ?? null)) schedule.lastConditionValue = null
+      schedule.conditionJson = input.condition ?? null
+    }
     if (input.enabled !== undefined) {
       schedule.enabled = input.enabled
       if (input.enabled && schedule.nextRunAt == null) cadenceChanged = true

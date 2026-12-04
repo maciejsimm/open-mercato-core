@@ -298,7 +298,7 @@ export async function refreshMaterialization(ctx: Resolver, em: EntityManager, m
   try {
     const access = await resolveAccessForUser(ctx, em, row.runAsUserId, scope)
     if (!(await canRunReport(em, report, access))) return fail('report_access_denied')
-    const dataset = await loadDataset(report.datasetId, access.userFeatures)
+    const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
     if (!dataset) return fail('dataset_not_visible')
     const fingerprint = visibilityFingerprint({ dataset, userFeatures: access.userFeatures, userId: access.userId })
     if (fingerprint !== row.visibilityFingerprint) return fail('visibility_changed')

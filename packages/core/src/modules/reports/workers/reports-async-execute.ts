@@ -90,7 +90,7 @@ export default async function handle(
   if (!report) return fail('report_not_found')
   const access = await resolveAccessForUser(ctx, em, requestedByUserId, scope)
   if (!(await canRunReport(em, report, access))) return fail('report_access_denied')
-  const dataset = await loadDataset(report.datasetId, access.userFeatures)
+  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) return fail('dataset_not_visible')
 
   const abort = new AbortController()

@@ -119,6 +119,7 @@ export async function GET(req: Request) {
     params: s.paramsJson ?? {},
     formats: s.formatsJson ?? ['csv'],
     runAs: s.runAs ?? 'recipient',
+    condition: s.conditionJson ?? null,
     enabled: s.enabled,
     lastRunAt: s.lastRunAt?.toISOString() ?? null,
     nextRunAt: s.nextRunAt?.toISOString() ?? null,

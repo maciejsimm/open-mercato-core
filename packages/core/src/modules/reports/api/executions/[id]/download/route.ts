@@ -98,7 +98,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
 
   const meta = execution.resultMetaJson as ExecutionResult['meta'] & { definition?: ReportDefinition; total?: number }
   const definition = meta.definition ?? (report.definitionJson as ReportDefinition)
-  const dataset = await loadDataset(report.datasetId, access.userFeatures)
+  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) return notFound()
   try {
     validateDefinitionAgainstAcl(definition, dataset, access.userFeatures)

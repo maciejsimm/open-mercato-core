@@ -35,9 +35,11 @@ import {
   summaryFormulasOf,
 } from './authoring'
 import { logicalFilters } from './filter-logic'
+import { isSnapshotDatasetId } from './snapshots'
+import { listSnapshotRows, readSnapshotDatasetRows, runSnapshotAggregate } from './snapshot-query'
 import { UnsupportedFilterError } from './query-translator'
 import { readTierConfig, type CostEstimate } from './tiers'
-import { ReportTimeoutError } from './sql/errors'
+import { DatasetNotAggregatableError, ReportTimeoutError } from './sql/errors'
 import {
   readMaxGroups,
   runAggregate,
@@ -234,6 +236,7 @@ export async function executeFlatList(
     throw new Error(`executeFlatList only supports flat_list (got '${input.definition.type}')`)
   }
   const flatDefinition = input.definition
+  if (isSnapshotDatasetId(input.dataset.id)) return executeSnapshotFlatList(input, flatDefinition)
   if (flatListNeedsSql(flatDefinition, input.dataset)) return executeFlatListSql(queryEngine, input, flatDefinition)
   const profiler = createReportsProfiler(input.definition, input.dataset)
   try {
@@ -348,6 +351,53 @@ export async function executeFlatList(
   } catch (err) {
     profiler.end({ error: err instanceof Error ? err.message : String(err) })
     throw err
+  }
+}
+
+/**
+ * Flat list over a snapshot dataset (spec 8): rows are read decrypted and
+ * filtered / sorted / paged in memory (bounded by `OM_REPORTS_SNAPSHOT_READ_CAP`).
+ */
+async function executeSnapshotFlatList(
+  input: ExecutionInput,
+  definition: Extract<ReportDefinition, { type: 'flat_list' }>,
+): Promise<ExecutionResult> {
+  validateDefinitionAgainstAcl(definition, input.dataset, input.userFeatures)
+  if (definition.crossFilters?.length || definition.buckets?.length || definition.formulas?.length) {
+    throw new DatasetNotAggregatableError('snapshot_unsupported', 'Buckets, row formulas and cross filters are not supported on snapshot datasets')
+  }
+  const now = input.now ?? new Date()
+  const started = Date.now()
+  const filters = bindDefinitionFilters(input, now)
+  const all = await readSnapshotDatasetRows(input.aggregateDeps?.em, input.dataset, { tenantId: input.tenantId, organizationId: input.organizationId })
+  const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
+  const pageSize = input.readAllPages ? cap : Math.min(100, Math.max(1, Math.floor(input.pageSize ?? 100)))
+  const offset = input.readAllPages ? 0 : (Math.max(1, input.page ?? 1) - 1) * pageSize
+  const out = listSnapshotRows(all, {
+    dataset: input.dataset,
+    fields: definition.fields,
+    filters,
+    sort: definition.sort ?? [],
+    timezone: input.timezone ?? 'UTC',
+    pageSize,
+    offset,
+    limit: definition.limit,
+  }, now)
+  return {
+    mode: 'sync',
+    rows: out.rows,
+    total: out.total,
+    meta: {
+      duration_ms: Date.now() - started,
+      truncated: Boolean(input.readAllPages) && out.total > cap,
+      cap,
+      pageSize,
+      columns: definition.fields.map((key) => {
+        const descriptor = describeField(input.dataset, key)
+        const override = definition.columnFormats?.[key]
+        return override ? { ...descriptor, format: { ...(descriptor.format ?? {}), ...override } } : descriptor
+      }),
+    },
   }
 }
 
@@ -776,8 +826,11 @@ async function executeReportRows(
 
     const shape = buildAggregateShape(definition)
     const started = Date.now()
+    const aggregateRun = isSnapshotDatasetId(input.dataset.id)
+      ? (req: AggregateRequest) => runSnapshotAggregate((input.aggregateDeps as AggregateDeps).em, req, readMaxGroups(), now)
+      : (req: AggregateRequest) => runAggregate(input.aggregateDeps as AggregateDeps, req)
     const aggregate = await profiler.measure('sql.aggregate', () =>
-      runAggregate(input.aggregateDeps as AggregateDeps, {
+      aggregateRun({
         dataset: input.dataset,
         joinedDatasets,
         tenantId: input.tenantId,
@@ -912,6 +965,7 @@ const DEFAULT_EXPLAIN_TIMEOUT_MS = 2_000
  * `statement_timeout` is then the only guard.
  */
 export async function estimateReportCost(input: ExecutionInput): Promise<CostEstimate | null> {
+  if (isSnapshotDatasetId(input.dataset.id)) return null
   const deps = requireAggregateDeps(input)
   const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
   const shape =
@@ -950,6 +1004,11 @@ export async function estimateReportCost(input: ExecutionInput): Promise<CostEst
  */
 export async function countFlatList(input: ExecutionInput): Promise<{ total: number; durationMs: number }> {
   if (input.definition.type !== 'flat_list') throw new Error('[internal] countFlatList only supports flat_list')
+  if (isSnapshotDatasetId(input.dataset.id)) {
+    const started = Date.now()
+    const out = await executeSnapshotFlatList({ ...input, readAllPages: true, inMemoryCap: Number.MAX_SAFE_INTEGER }, input.definition)
+    return { total: out.total, durationMs: Date.now() - started }
+  }
   const deps = requireAggregateDeps(input)
   const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
   const started = Date.now()

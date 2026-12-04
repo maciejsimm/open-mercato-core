@@ -993,6 +993,42 @@ export const SCHEDULE_RUN_AS = ['recipient', 'owner'] as const
 export type ScheduleRunAs = (typeof SCHEDULE_RUN_AS)[number]
 const scheduleRunAsSchema = z.enum(SCHEDULE_RUN_AS)
 
+// ---------- Conditional alerts (spec 8) ----------
+
+export const ALERT_CONDITION_OPS = ['>', '>=', '<', '<=', '=', 'changed_by_pct'] as const
+export type AlertConditionOp = (typeof ALERT_CONDITION_OPS)[number]
+export const ALERT_CONDITION_SCOPES = ['total', 'any_group', 'all_groups'] as const
+export type AlertConditionScope = (typeof ALERT_CONDITION_SCOPES)[number]
+export const ALERT_CHANNELS = ['email', 'in_app'] as const
+export type AlertChannel = (typeof ALERT_CHANNELS)[number]
+
+/**
+ * Send a schedule only when a condition on a summary measure holds.
+ * `measure` is an output column of the report (measure or summary-formula
+ * alias). `compareTo: 'previous_run'` compares against the value observed on
+ * the previous run instead of `value` (`changed_by_pct` always does).
+ */
+export const alertConditionSchema = z
+  .object({
+    measure: z.string().trim().min(1).max(200),
+    op: z.enum(ALERT_CONDITION_OPS),
+    value: z.number().finite(),
+    compareTo: z.literal('previous_run').optional(),
+    scope: z.enum(ALERT_CONDITION_SCOPES).optional(),
+    notifyOnce: z.boolean().optional(),
+    channels: z
+      .array(z.enum(ALERT_CHANNELS))
+      .min(1)
+      .max(ALERT_CHANNELS.length)
+      .refine((channels) => new Set(channels).size === channels.length, { message: 'Channels must be unique' })
+      .optional(),
+  })
+  .refine((condition) => condition.op !== 'changed_by_pct' || condition.value >= 0, {
+    message: 'changed_by_pct needs a non-negative percentage',
+    path: ['value'],
+  })
+export type AlertCondition = z.infer<typeof alertConditionSchema>
+
 export const scheduleCreateSchema = z.object({
   reportId: uuid(),
   name: nameSchema,
@@ -1003,6 +1039,7 @@ export const scheduleCreateSchema = z.object({
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
   runAs: scheduleRunAsSchema.optional(),
+  condition: alertConditionSchema.nullable().optional(),
 })
 export type ScheduleCreateInput = z.infer<typeof scheduleCreateSchema>
 
@@ -1016,6 +1053,7 @@ export const scheduleUpdateSchema = z.object({
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
   runAs: scheduleRunAsSchema.optional(),
+  condition: alertConditionSchema.nullable().optional(),
 })
 export type ScheduleUpdateInput = z.infer<typeof scheduleUpdateSchema>
 
@@ -1023,3 +1061,38 @@ export const scheduleDeleteSchema = z.object({
   id: uuid(),
 })
 export type ScheduleDeleteInput = z.infer<typeof scheduleDeleteSchema>
+
+// ---------- Reporting snapshots (spec 8) ----------
+
+export const SNAPSHOT_RETENTION_DEFAULT_DAYS = 730
+export const SNAPSHOT_RETENTION_MAX_DAYS = 3650
+const retentionDaysSchema = z.number().int().min(1).max(SNAPSHOT_RETENTION_MAX_DAYS)
+
+export const snapshotCreateSchema = z.object({
+  reportId: uuid(),
+  name: nameSchema,
+  cadence: cadenceSchema,
+  timezone: timezoneSchema,
+  params: z.record(z.string(), z.unknown()).optional(),
+  retentionDays: retentionDaysSchema.optional(),
+  enabled: z.boolean().optional(),
+})
+export type SnapshotCreateInput = z.infer<typeof snapshotCreateSchema>
+
+export const snapshotUpdateSchema = z.object({
+  id: uuid(),
+  name: nameSchema.optional(),
+  cadence: cadenceSchema.optional(),
+  timezone: timezoneSchema.optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
+  retentionDays: retentionDaysSchema.optional(),
+  enabled: z.boolean().optional(),
+  /** Queue a capture at the next runner tick. */
+  captureNow: z.boolean().optional(),
+})
+export type SnapshotUpdateInput = z.infer<typeof snapshotUpdateSchema>
+
+export const snapshotDeleteSchema = z.object({
+  id: uuid(),
+})
+export type SnapshotDeleteInput = z.infer<typeof snapshotDeleteSchema>

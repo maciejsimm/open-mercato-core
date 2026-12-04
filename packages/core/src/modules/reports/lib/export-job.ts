@@ -322,7 +322,7 @@ async function buildDashboardFile(args: {
       const title = tile.title || report?.name || translate('reports.pdf.untitledTile', 'Report')
       if (!report) return fail(title, 'not_found')
       if (!(await canRunReport(args.em, report, access))) return fail(title, 'forbidden')
-      const dataset = await loadDataset(report.datasetId, access.userFeatures)
+      const dataset = await loadDataset(report.datasetId, access.userFeatures, { em: args.em, access })
       if (!dataset) return fail(title, 'forbidden')
       const definition = report.definitionJson as ReportDefinition
       const { result, total } = await readPdfResult(
@@ -524,7 +524,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
       const report = await loadScopedReport(em, targetId, scope)
       if (!report) throw new ExportJobError('report_not_found')
       if (!(await canRunReport(em, report, access))) throw new ExportJobError('report_access_denied')
-      const dataset = await loadDataset(report.datasetId, access.userFeatures)
+      const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
       if (!dataset) throw new ExportJobError('dataset_not_visible')
       baseName = report.name || `report_${report.id.slice(0, 8)}`
       built = await buildReportFile({

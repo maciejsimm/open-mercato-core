@@ -25,6 +25,13 @@ const events = [
   { id: 'reports.schedule.deleted', label: 'Schedule Deleted', entity: 'schedule', category: 'crud' },
   { id: 'reports.schedule.delivered', label: 'Schedule Delivered', entity: 'schedule', category: 'lifecycle' },
 
+  // Snapshots + alerts (spec 8)
+  { id: 'reports.snapshot.created', label: 'Snapshot Created', entity: 'snapshot', category: 'crud' },
+  { id: 'reports.snapshot.updated', label: 'Snapshot Updated', entity: 'snapshot', category: 'crud' },
+  { id: 'reports.snapshot.deleted', label: 'Snapshot Deleted', entity: 'snapshot', category: 'crud' },
+  { id: 'reports.snapshot.captured', label: 'Snapshot Captured', entity: 'snapshot', category: 'lifecycle' },
+  { id: 'reports.alert.triggered', label: 'Report Alert Triggered', entity: 'alert', category: 'lifecycle' },
+
   // Embeds
   { id: 'reports.embed.created', label: 'Embed Created', entity: 'embed', category: 'crud' },
   { id: 'reports.embed.updated', label: 'Embed Updated', entity: 'embed', category: 'crud' },

@@ -37,7 +37,7 @@ export async function GET(req: Request) {
 
   const userFeatures = access.userFeatures
 
-  const datasets = await listVisibleDatasets(userFeatures)
+  const datasets = await listVisibleDatasets(userFeatures, { em, access })
   return NextResponse.json({ items: datasets.map(summarize), total: datasets.length })
 }
 

@@ -30,7 +30,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   })
   if (!parsed.success) return NextResponse.json({ error: { code: 'BAD_REQUEST', message: 'field is required; limit ≤ 200' } }, { status: 400 })
 
-  const dataset = await loadDataset(id, access.userFeatures)
+  const dataset = await loadDataset(id, access.userFeatures, { em, access })
   if (!dataset) {
     return NextResponse.json({ error: { code: 'REPORT_DATASET_NOT_FOUND', message: `Dataset '${id}' not found or not visible` } }, { status: 404 })
   }

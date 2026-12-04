@@ -27,7 +27,7 @@ export function isExecutionFileOwner(execution: Pick<ReportExecution, 'requested
 async function canStillSeeReport(em: EntityManager, reportId: string, access: ReportsAccess, definition?: ReportDefinition): Promise<boolean> {
   const report = await loadScopedReport(em, reportId, access)
   if (!report || !(await canRunReport(em, report, access))) return false
-  const dataset = await loadDataset(report.datasetId, access.userFeatures)
+  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) return false
   try {
     validateDefinitionAgainstAcl(definition ?? (report.definitionJson as ReportDefinition), dataset, access.userFeatures)

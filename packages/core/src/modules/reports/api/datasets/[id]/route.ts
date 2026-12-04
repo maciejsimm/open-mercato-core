@@ -25,7 +25,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
 
   const userFeatures = access.userFeatures
 
-  const dataset = await loadDataset(id, userFeatures)
+  const dataset = await loadDataset(id, userFeatures, { em, access })
   if (!dataset) {
     return NextResponse.json(
       { error: { code: 'REPORT_DATASET_NOT_FOUND', message: `Dataset '${id}' not found or not visible` } },

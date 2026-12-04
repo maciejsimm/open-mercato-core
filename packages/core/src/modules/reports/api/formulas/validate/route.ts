@@ -30,7 +30,7 @@ export const metadata = {
 export async function POST(req: Request) {
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
-  const { access } = resolved
+  const { access, em } = resolved
 
   let body: unknown = {}
   try {
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
     )
   }
   const input = parsed.data
-  const dataset = await loadDataset(input.datasetId, access.userFeatures)
+  const dataset = await loadDataset(input.datasetId, access.userFeatures, { em, access })
   if (!dataset) {
     return NextResponse.json(
       { error: { code: 'REPORT_DATASET_NOT_FOUND', message: `Dataset '${input.datasetId}' not found or not visible` } },

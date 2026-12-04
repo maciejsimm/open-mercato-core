@@ -5,7 +5,7 @@ import { ReportFolder, ReportFolderShare } from '../data/entities'
 import type { Dataset, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { FolderAclContext, ReportFolderRecord, ReportFolderShareRecord } from '../lib/folder-acl'
 import { buildFolderAclContext, resolveAccessForUser, type ReportsAccess } from '../lib/access'
-import { loadDataset } from '../lib/datasets-registry'
+import { loadDataset, type DatasetScope } from '../lib/datasets-registry'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-redact'
 import { AuthoringError, assertAuthoringValid } from '../lib/authoring'
@@ -64,12 +64,12 @@ export async function loadAclContext(
   folderId: string,
   tenantId: string,
   organizationId: string,
-): Promise<{ folder: ReportFolderRecord; acl: FolderAclContext }> {
+): Promise<{ folder: ReportFolderRecord; acl: FolderAclContext; access: ReportsAccess }> {
   const folder = await loadFolderRecord(em, folderId, tenantId, organizationId)
   if (!folder) throw new CrudHttpError(404, { error: 'Folder not found' })
   const shares = await loadFolderShares(em, folderId)
   const access = await loadCommandAccess(ctx, em, tenantId, organizationId)
-  return { folder, acl: buildFolderAclContext(access, shares) }
+  return { folder, acl: buildFolderAclContext(access, shares), access }
 }
 
 /**
@@ -132,8 +132,9 @@ export async function assertDefinitionSavable(
   datasetId: string,
   definition: ReportDefinition,
   userFeatures: ReadonlySet<string>,
+  scope?: DatasetScope,
 ): Promise<void> {
-  const dataset = await loadDataset(datasetId, userFeatures)
+  const dataset = await loadDataset(datasetId, userFeatures, scope)
   if (!dataset) throw new CrudHttpError(400, { error: 'Dataset not found or not visible', code: 'REPORT_DATASET_NOT_FOUND' })
   try {
     validateDefinitionAgainstAcl(definition, dataset, userFeatures)
@@ -175,7 +176,7 @@ export async function assertRecordListTilesVisible(
   const access = await loadCommandAccess(ctx, em, scope.tenantId, scope.organizationId)
   for (const tile of tiles) {
     const config = tile.recordList!
-    const dataset = await loadDataset(config.datasetId, access.userFeatures)
+    const dataset = await loadDataset(config.datasetId, access.userFeatures, { em, access })
     if (!dataset) throw new CrudHttpError(403, { error: 'Forbidden — dataset not visible', code: 'tile_dataset_forbidden', tileId: tile.id })
     const definition = { type: 'flat_list', fields: config.columns, filters: config.filters ?? [], sort: config.sort ?? [] } as ReportDefinition
     try {

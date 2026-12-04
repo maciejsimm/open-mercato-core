@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { ReportExecution } from '../data/entities'
+import { ReportExecution, ReportSnapshot, ReportSnapshotRow } from '../data/entities'
+import { snapshotRetentionCutoff } from '../lib/snapshots'
 import {
   REPORTS_EXECUTIONS_PRUNE_QUEUE,
   calculateOrphanCutoff,
@@ -74,18 +75,43 @@ export default async function handle(job: unknown, ctx: HandlerContext): Promise
     await em.flush()
   }
 
-  if (prunedCount > 0 || reapedCount > 0 || filesReleased.failed > 0) {
+  const snapshotRowsPruned = await pruneSnapshotRows(em, now, tenantScope)
+
+  if (prunedCount > 0 || reapedCount > 0 || filesReleased.failed > 0 || snapshotRowsPruned > 0) {
     logger.info('Executions prune completed', {
       prunedCount,
       reapedCount,
       filesReleased: filesReleased.releasedExecutionIds.length,
       filesKept: filesReleased.failed,
+      snapshotRowsPruned,
       retentionCutoff: retentionCutoff.toISOString(),
       orphanCutoff: orphanCutoff.toISOString(),
     })
   }
 
   return { prunedCount, reapedCount, retentionCutoff, orphanCutoff }
+}
+
+const SNAPSHOT_PRUNE_LIMIT_PER_RUN = 1000
+
+/**
+ * Snapshot retention (spec 8): rows older than each snapshot's
+ * `retention_days` (default 730) are deleted; rows of deleted snapshots are
+ * deleted outright.
+ */
+export async function pruneSnapshotRows(em: EntityManager, now: Date, tenantScope: { tenantId?: string }): Promise<number> {
+  const snapshots = await em.find(
+    ReportSnapshot,
+    { ...tenantScope } as Record<string, unknown>,
+    { fields: ['id', 'tenantId', 'organizationId', 'retentionDays', 'deletedAt'] as never, limit: SNAPSHOT_PRUNE_LIMIT_PER_RUN, orderBy: { lastRunAt: 'ASC' } },
+  )
+  let pruned = 0
+  for (const snapshot of snapshots) {
+    const where: Record<string, unknown> = { snapshotId: snapshot.id, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+    if (!snapshot.deletedAt) where.snapshotAt = { $lt: snapshotRetentionCutoff(now, snapshot.retentionDays) }
+    pruned += await em.nativeDelete(ReportSnapshotRow, where)
+  }
+  return pruned
 }
 
 const RELEASE_LIMIT_PER_RUN = 2000

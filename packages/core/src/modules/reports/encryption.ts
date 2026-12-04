@@ -19,6 +19,10 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     ],
   },
   {
+    entityId: 'reports:report_snapshot_row',
+    fields: [{ field: 'row_json' }],
+  },
+  {
     entityId: 'reports:report_materialization',
     fields: [
       { field: 'result_json' },

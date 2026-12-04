@@ -80,6 +80,46 @@ export const notificationTypes: NotificationTypeDefinition[] = [
     linkHref: '/backend/reports/schedules',
     expiresAfterHours: 336,
   },
+  {
+    type: 'reports.alert_triggered',
+    module: 'reports',
+    titleKey: 'reports.notifications.alert_triggered.title',
+    bodyKey: 'reports.notifications.alert_triggered.body',
+    icon: 'bell-ring',
+    severity: 'warning',
+    actions: [
+      {
+        id: 'view',
+        labelKey: 'reports.notifications.actions.viewReport',
+        variant: 'outline',
+        href: '/backend/reports/{sourceEntityId}',
+        icon: 'external-link',
+      },
+    ],
+    primaryActionId: 'view',
+    linkHref: '/backend/reports/{sourceEntityId}',
+    expiresAfterHours: 336,
+  },
+  {
+    type: 'reports.snapshot_failed',
+    module: 'reports',
+    titleKey: 'reports.notifications.snapshot_failed.title',
+    bodyKey: 'reports.notifications.snapshot_failed.body',
+    icon: 'alert-triangle',
+    severity: 'warning',
+    actions: [
+      {
+        id: 'view',
+        labelKey: 'reports.notifications.actions.viewSnapshots',
+        variant: 'outline',
+        href: '/backend/reports/snapshots',
+        icon: 'external-link',
+      },
+    ],
+    primaryActionId: 'view',
+    linkHref: '/backend/reports/snapshots',
+    expiresAfterHours: 336,
+  },
 ]
 
 export default notificationTypes

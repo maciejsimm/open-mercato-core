@@ -51,7 +51,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   if (!report || !(await canRunReport(em, report, access))) {
     return NextResponse.json({ error: { code: 'REPORT_NOT_FOUND', message: 'Report not found' } }, { status: 404 })
   }
-  const dataset = await loadDataset(report.datasetId, access.userFeatures)
+  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   const viewerFingerprint = dataset ? visibilityFingerprint({ dataset, userFeatures: access.userFeatures, userId: access.userId }) : null
   const rows = await em.find(
     ReportMaterialization,

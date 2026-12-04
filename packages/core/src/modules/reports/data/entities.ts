@@ -275,6 +275,14 @@ export class ReportSchedule {
   @Property({ name: 'failure_count', type: 'int', default: 0 })
   failureCount: number = 0
 
+  /** Conditional alert (spec 8): send only when the condition on a measure holds. Null = always send. */
+  @Property({ name: 'condition_json', type: 'json', nullable: true })
+  conditionJson?: unknown | null
+
+  /** Alert state per run identity (last observed values, whether the condition held) for `changed_by_pct` and notify-once. */
+  @Property({ name: 'last_condition_value', type: 'json', nullable: true })
+  lastConditionValue?: unknown | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 
@@ -283,6 +291,107 @@ export class ReportSchedule {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+/**
+ * Reporting snapshot (spec 8): captures an aggregated report's result on a
+ * cadence into `reports_snapshot_rows`, exposed as the synthetic dataset
+ * `reports.snapshot_<id>` for trend reports over history.
+ */
+@Entity({ tableName: 'reports_snapshots' })
+@Index({ name: 'reports_snapshots_scope_idx', properties: ['tenantId', 'organizationId'] })
+@Index({ name: 'reports_snapshots_report_idx', properties: ['reportId'] })
+@Index({
+  name: 'reports_snapshots_next_run_idx',
+  expression:
+    'create index "reports_snapshots_next_run_idx" on "reports_snapshots" ("next_run_at") where "enabled" = true and "deleted_at" is null',
+})
+export class ReportSnapshot {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'report_id', type: 'uuid' })
+  reportId!: string
+
+  /** Principal the capture runs as (live ACL at capture time). */
+  @Property({ name: 'owner_user_id', type: 'uuid' })
+  ownerUserId!: string
+
+  @Property({ type: 'text' })
+  name!: string
+
+  /** Schedule cadence string (`daily@09:00`, `weekly:mon@09:00`, `monthly:1@09:00`, `cron:…`). */
+  @Property({ type: 'text' })
+  cadence!: string
+
+  @Property({ type: 'text' })
+  timezone!: string
+
+  @Property({ name: 'params_json', type: 'json' })
+  paramsJson: unknown = {}
+
+  @Property({ name: 'retention_days', type: 'int', default: 730 })
+  retentionDays: number = 730
+
+  @Property({ type: 'boolean', default: true })
+  enabled: boolean = true
+
+  @Property({ name: 'next_run_at', type: Date, nullable: true })
+  nextRunAt?: Date | null
+
+  @Property({ name: 'last_run_at', type: Date, nullable: true })
+  lastRunAt?: Date | null
+
+  @Property({ name: 'last_row_count', type: 'int', nullable: true })
+  lastRowCount?: number | null
+
+  @Property({ name: 'last_error', type: 'text', nullable: true })
+  lastError?: string | null
+
+  @Property({ name: 'failure_count', type: 'int', default: 0 })
+  failureCount: number = 0
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date | null
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+/** One captured group row of a snapshot (append-only; pruned by retention). */
+@Entity({ tableName: 'reports_snapshot_rows' })
+@Index({ name: 'reports_snapshot_rows_scope_idx', properties: ['tenantId', 'organizationId', 'snapshotId', 'snapshotAt'] })
+export class ReportSnapshotRow {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'snapshot_id', type: 'uuid' })
+  snapshotId!: string
+
+  @Property({ name: 'snapshot_at', type: Date })
+  snapshotAt!: Date
+
+  /** Group keys + measure values of one result row (encrypted at rest). */
+  @Property({ name: 'row_json', type: 'json' })
+  rowJson: unknown = {}
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
 }
 
 @Entity({ tableName: 'reports_reports' })
@@ -396,8 +505,9 @@ export class ReportExecution {
   @Property({ name: 'params_hash', type: 'text' })
   paramsHash!: string
 
+  /** `skipped`: a conditional-alert schedule ran but its condition did not hold (spec 8). */
   @Property({ type: 'text' })
-  status!: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
+  status!: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'
 
   /** Execution tier (`async` for background runs; null on rows written before tiers). */
   @Property({ type: 'text', nullable: true })

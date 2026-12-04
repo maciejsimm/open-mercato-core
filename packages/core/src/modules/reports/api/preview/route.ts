@@ -69,7 +69,7 @@ export async function POST(req: Request) {
 
   const userFeatures = access.userFeatures
 
-  const dataset = await loadDataset(parsed.data.datasetId, userFeatures)
+  const dataset = await loadDataset(parsed.data.datasetId, userFeatures, { em, access })
   if (!dataset) {
     return NextResponse.json(
       { error: { code: 'REPORT_DATASET_NOT_FOUND', message: `Dataset '${parsed.data.datasetId}' not found or not visible` } },
