@@ -507,7 +507,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     setViewMode('view')
   }, [confirm, dashboard, isDirty, t])
 
-  const viewAsUsers = usePrincipalUsers(Boolean(runAs.mode === 'specified_user' && runAs.allowViewAs && features.canViewDashboardAs && features.isAdmin))
+  const viewAsUsers = usePrincipalUsers(Boolean(runAs.mode === 'specified_user' && runAs.allowViewAs && features.canViewDashboardAs && features.isAdmin), 'subtree')
 
   const drillTo = React.useCallback((tile: Tile, clicked: DrillFilter[]) => {
     if (!tile.reportId) return

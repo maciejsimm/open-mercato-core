@@ -118,7 +118,7 @@ async function resolveDashboardIdentity(
   }
   if (identity.userId === viewer.userId) return { identity, runAccess: viewer }
   // The running user is evaluated live: deleted or moved users stop the dashboard instead of widening access.
-  const candidate = await loadRunAsCandidate(em, identity.userId, scope)
+  const candidate = await loadRunAsCandidate(em, identity.userId, scope, { includeDescendantOrganizations: identity.kind === 'view_as' })
   if (!candidate) {
     return NextResponse.json({ error: { code: 'run_as_user_invalid', message: 'The user this dashboard runs as is no longer available' } }, { status: 409 })
   }

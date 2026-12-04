@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveReportsRequestAccess } from '../../lib/access'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
@@ -10,6 +11,11 @@ export const metadata = {
 }
 
 const MAX_PRINCIPALS = 500
+
+const principalsQuerySchema = z.object({
+  /** `subtree` also lists users whose home organization is below the active one (view-as picker). */
+  scope: z.enum(['organization', 'subtree']).default('organization'),
+})
 
 const principalsResponseSchema = z.object({
   users: z.array(z.object({ id: z.string().uuid(), label: z.string(), email: z.string().nullable() })),
@@ -20,13 +26,23 @@ const principalsResponseSchema = z.object({
  * Users and roles a report folder can be shared with: people of the caller's
  * tenant whose home organization is the active organization (or tenant-wide
  * users), and the tenant's roles. Gated by `reports.share` so sharing does
- * not require the auth administration features.
+ * not require the auth administration features. `?scope=subtree` adds users
+ * of organizations below the active one (dashboard view-as candidates).
  */
 export async function GET(req: Request) {
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
   const { access, em } = resolved
   const scope = { tenantId: access.tenantId, organizationId: access.organizationId }
+  const query = principalsQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
+  if (!query.success) {
+    return NextResponse.json({ error: { code: 'VALIDATION_FAILED', message: 'Invalid principals query' } }, { status: 400 })
+  }
+  const organizationIds = new Set<string>([access.organizationId])
+  if (query.data.scope === 'subtree') {
+    const organization = await em.findOne(Organization, { id: access.organizationId, tenant: access.tenantId } as Record<string, unknown>)
+    for (const id of Array.isArray(organization?.descendantIds) ? organization!.descendantIds : []) organizationIds.add(id)
+  }
 
   const users = await findWithDecryption(
     em,
@@ -48,7 +64,7 @@ export async function GET(req: Request) {
       .filter((user) => {
         const kind = (user as { kind?: string }).kind
         if (kind && kind !== 'human') return false
-        return !user.organizationId || user.organizationId === access.organizationId
+        return !user.organizationId || organizationIds.has(user.organizationId)
       })
       .map((user) => {
         const email = typeof user.email === 'string' ? user.email : null
@@ -67,8 +83,12 @@ export const openApi = {
     GET: {
       summary: 'List users and roles for folder sharing',
       tags: [reportsTag],
+      query: principalsQuerySchema,
       responses: [{ status: 200, description: 'Users and roles of the tenant', schema: principalsResponseSchema }],
-      errors: [{ status: 401, description: 'Auth required', schema: reportsErrorSchema }],
+      errors: [
+        { status: 400, description: 'Invalid query', schema: reportsErrorSchema },
+        { status: 401, description: 'Auth required', schema: reportsErrorSchema },
+      ],
     },
   },
 }

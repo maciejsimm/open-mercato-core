@@ -28,17 +28,22 @@ function nextFilterId(filters: readonly DashboardFilterInput[]): string {
   return `filter_${counter}`
 }
 
-/** Users the dashboard can run as / be viewed as (requires `reports.share`, as folder sharing does). */
-export function usePrincipalUsers(enabled: boolean): PrincipalUser[] {
+/**
+ * Users the dashboard can run as (`organization`) or be viewed as (`subtree`:
+ * also users of organizations below the active one). Requires `reports.share`,
+ * as folder sharing does.
+ */
+export function usePrincipalUsers(enabled: boolean, scope: 'organization' | 'subtree' = 'organization'): PrincipalUser[] {
   const [users, setUsers] = React.useState<PrincipalUser[]>([])
   React.useEffect(() => {
     if (!enabled) return
     let active = true
-    apiCall<{ users?: PrincipalUser[] }>('/api/reports/share-principals', undefined, { fallback: { users: [] } }).then((call) => {
+    const url = scope === 'subtree' ? '/api/reports/share-principals?scope=subtree' : '/api/reports/share-principals'
+    apiCall<{ users?: PrincipalUser[] }>(url, undefined, { fallback: { users: [] } }).then((call) => {
       if (active) setUsers(call.ok && Array.isArray(call.result?.users) ? call.result!.users! : [])
     })
     return () => { active = false }
-  }, [enabled])
+  }, [enabled, scope])
   return users
 }
 

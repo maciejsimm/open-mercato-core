@@ -102,12 +102,30 @@ export function assertViewerFieldAcl(
 
 type Scope = { tenantId: string; organizationId: string }
 
-/** A user that may be a dashboard's running user: not deleted, same tenant, home organization unset or equal to the scope's. */
-export async function loadRunAsCandidate(em: EntityManager, userId: string, scope: Scope): Promise<{ id: string; name: string | null; email: string; organizationId: string | null } | null> {
+async function descendantOrganizationIds(em: EntityManager, scope: Scope): Promise<string[]> {
+  const organization = await em.findOne(Organization, { id: scope.organizationId, tenant: scope.tenantId } as Record<string, unknown>)
+  return Array.isArray(organization?.descendantIds) ? organization!.descendantIds : []
+}
+
+/**
+ * A user that may be a dashboard's running user: not deleted, same tenant,
+ * home organization unset or equal to the scope's. A view-as target
+ * (`includeDescendantOrganizations`) may also live in an organization below
+ * the scope's, since view-as reaches users below the viewer in the org tree.
+ */
+export async function loadRunAsCandidate(
+  em: EntityManager,
+  userId: string,
+  scope: Scope,
+  options: { includeDescendantOrganizations?: boolean } = {},
+): Promise<{ id: string; name: string | null; email: string; organizationId: string | null } | null> {
   const user = await findOneWithDecryption(em, User, { id: userId, tenantId: scope.tenantId, deletedAt: null } as Record<string, unknown>, {}, scope)
   if (!user) return null
   const homeOrganizationId = user.organizationId ?? null
-  if (homeOrganizationId && homeOrganizationId !== scope.organizationId) return null
+  if (homeOrganizationId && homeOrganizationId !== scope.organizationId) {
+    if (!options.includeDescendantOrganizations) return null
+    if (!(await descendantOrganizationIds(em, scope)).includes(homeOrganizationId)) return null
+  }
   return { id: String(user.id), name: user.name ?? null, email: user.email, organizationId: homeOrganizationId }
 }
 
@@ -124,7 +142,5 @@ export async function isUserBelowInOrgTree(em: EntityManager, viewerUserId: stri
   const viewerOrg = viewer?.organizationId ?? null
   const targetOrg = target?.organizationId ?? null
   if (!viewerOrg || !targetOrg || viewerOrg === targetOrg) return false
-  const organization = await em.findOne(Organization, { id: viewerOrg, tenant: scope.tenantId } as Record<string, unknown>)
-  const descendants = Array.isArray(organization?.descendantIds) ? organization!.descendantIds : []
-  return descendants.includes(targetOrg)
+  return (await descendantOrganizationIds(em, { tenantId: scope.tenantId, organizationId: viewerOrg })).includes(targetOrg)
 }
