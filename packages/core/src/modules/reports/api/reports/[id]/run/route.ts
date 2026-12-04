@@ -7,7 +7,7 @@ import { loadDataset } from '../../../../lib/datasets-registry'
 import { type ExecutionInput } from '../../../../lib/execute'
 import { dispatchAsyncRun } from '../../../../lib/async-run'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
-import { executeReportCached, resolveCacheTtlMs, resolveReportsCache } from '../../../../lib/result-cache'
+import { executeReportCached, peekReportCache, resolveCacheTtlMs, resolveReportsCache } from '../../../../lib/result-cache'
 import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
 import { embedVisibleToUser } from '../../../../lib/embed-access'
 import { canRunReport, loadScopedEmbed, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
@@ -168,10 +168,14 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const cacheService = parsedBody.data.refresh ? null : resolveReportsCache(container)
+  const readCache = unsavedVariant ? null : cacheService
   try {
     const outcome = await runInTier({
       tier,
       input: executionInput,
+      ...(readCache
+        ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: readCache, reportId: report.id, dataset }) }
+        : {}),
       execute: (attempt) =>
         executeReportCached(queryEngine, attempt, {
           cache: unsavedVariant ? null : cacheService,

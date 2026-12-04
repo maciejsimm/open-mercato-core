@@ -18,6 +18,8 @@ export const datasets = [
     descriptionKey: 'customers.reports.datasets.entities.description',
     entityType: 'customers:customer_entity',
     requiredFeatures: ['customers.people.view', 'customers.companies.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     relations: [
       {
         id: 'company_deals',
@@ -85,6 +87,8 @@ export const datasets = [
     descriptionKey: 'customers.reports.datasets.deals.description',
     entityType: 'customers:customer_deal',
     requiredFeatures: ['customers.deals.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'customers.reports.fields.deal.id', kind: 'id' },
       { key: 'title', labelKey: 'customers.reports.fields.deal.title', kind: 'text', aggregations: ['count', 'count_distinct'] },

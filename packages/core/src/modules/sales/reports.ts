@@ -35,6 +35,8 @@ export const datasets = [
       { id: 'customer_contact', dataset: 'customers.entities', on: { local: 'customer_contact_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
     ],
     requiredFeatures: ['sales.orders.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.order.id', kind: 'id' },
       {
@@ -114,6 +116,8 @@ export const datasets = [
       { id: 'product_variant', dataset: 'catalog.variants', on: { local: 'product_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
     ],
     requiredFeatures: ['sales.orders.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.order_line.id', kind: 'id' },
       { key: 'order_id', labelKey: 'sales.reports.fields.order_line.order_id', kind: 'fk', joinTo: 'order' },
@@ -225,6 +229,8 @@ export const datasets = [
       { id: 'converted_order', dataset: 'sales.orders', on: { local: 'converted_order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
     ],
     requiredFeatures: ['sales.quotes.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.quote.id', kind: 'id' },
       {
@@ -315,6 +321,8 @@ export const datasets = [
       { id: 'product_variant', dataset: 'catalog.variants', on: { local: 'product_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
     ],
     requiredFeatures: ['sales.quotes.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.quote_line.id', kind: 'id' },
       { key: 'quote_id', labelKey: 'sales.reports.fields.quote_line.quote_id', kind: 'fk', joinTo: 'quote' },
@@ -402,6 +410,8 @@ export const datasets = [
       { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
     ],
     requiredFeatures: ['sales.invoices.manage'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.invoice.id', kind: 'id' },
       { key: 'order_id', labelKey: 'sales.reports.fields.invoice.order_id', kind: 'fk', joinTo: 'order' },
@@ -495,6 +505,8 @@ export const datasets = [
       { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
     ],
     requiredFeatures: ['sales.orders.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.payment.id', kind: 'id' },
       { key: 'order_id', labelKey: 'sales.reports.fields.payment.order_id', kind: 'fk', joinTo: 'order' },
@@ -561,6 +573,8 @@ export const datasets = [
       { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
     ],
     requiredFeatures: ['sales.orders.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.shipment.id', kind: 'id' },
       { key: 'order_id', labelKey: 'sales.reports.fields.shipment.order_id', kind: 'fk', joinTo: 'order' },

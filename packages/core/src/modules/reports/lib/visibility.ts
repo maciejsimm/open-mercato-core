@@ -1,15 +1,20 @@
 import { createHash } from 'node:crypto'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import { collectQuerySubscribers, entityIdToEventEntity } from '@open-mercato/shared/lib/query/query-extension-runner'
 
 /**
  * Row scope of a dataset. `'user'` (the default, fail-safe) means row-level
  * RBAC (`*.querying` subscribers) may narrow rows per user, so results are
  * never shared between users. `'organization'` declares that every user with
- * the same relevant features sees the same rows.
+ * the same relevant features sees the same rows; it is ignored (fail-safe
+ * `'user'`) as soon as a `*.querying` subscriber is registered for the
+ * dataset's entity, since that subscriber may narrow rows per user.
  */
-export function datasetRowScope(dataset: Pick<Dataset, 'rowScope'>): 'organization' | 'user' {
-  return dataset.rowScope === 'organization' ? 'organization' : 'user'
+export function datasetRowScope(dataset: Pick<Dataset, 'rowScope'> & Partial<Pick<Dataset, 'entityType'>>): 'organization' | 'user' {
+  if (dataset.rowScope !== 'organization') return 'user'
+  if (dataset.entityType && collectQuerySubscribers(`${entityIdToEventEntity(dataset.entityType)}.querying`).length > 0) return 'user'
+  return 'organization'
 }
 
 /** Features that decide what a user can see of `datasets` (discovery + field ACL). */

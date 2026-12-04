@@ -7,12 +7,13 @@ import type { ReportsAccess } from './access'
 import type { AggregateDeps } from './sql/aggregate'
 import { loadDataset } from './datasets-registry'
 import { FieldAclDeniedError } from './field-redact'
-import { executeReportCached, resolveCacheTtlMs, type ReportsCacheService } from './result-cache'
+import { executeReportCached, peekReportCache, resolveCacheTtlMs, type ReportsCacheService } from './result-cache'
 import { runInTier, type TieredRunOutcome } from './tiered-run'
 import { readMaterializedResult } from './materialize'
 import { getMaterializeRefreshQueue } from './queues'
 import { canRunReport, loadScopedReport } from './report-access'
 import { classifyRunError } from './run-errors'
+import { ReportsBusyError } from './concurrency'
 import { mergeTileParams } from './dashboard-params'
 import { appendDefinitionFilters, tileFilterConditions, type AppliedDashboardFilters } from './dashboard-filters'
 import { bindDefinitionFilters } from './execute'
@@ -84,7 +85,7 @@ export type TileRunResult = {
   recordList?: RecordListTileResult
   /** Dashboard filters this tile applied / ignored (unmapped). */
   filters: { applied: string[]; ignored: string[] }
-  error?: { code: string; message: string; fields?: string[]; estimateRows?: number | null }
+  error?: { code: string; message: string; fields?: string[]; estimateRows?: number | null; retryAfterSeconds?: number }
 }
 
 export type TileRunContext = {
@@ -160,6 +161,9 @@ function classifyFailure(tile: DashboardTileInput, err: unknown): TileRunResult 
     return failure(tile, 'forbidden', err.code, 'Insufficient access', { fields: err.fields })
   }
   if (err instanceof TileConfigError) return failure(tile, 'error', err.code, err.message)
+  if (err instanceof ReportsBusyError) {
+    return failure(tile, 'error', err.code, err.message, { retryAfterSeconds: err.retryAfterSeconds })
+  }
   const userError = classifyRunError(err)
   if (userError) return failure(tile, 'error', userError.error.code, userError.error.message)
   return failure(tile, 'error', 'TILE_FAILED', err instanceof Error ? err.message : 'Unknown error')
@@ -181,9 +185,13 @@ async function execute(
     signal: ctx.signal,
   }
   if (ctx.runner) return ctx.runner(full, { ...cache, dataset: input.dataset })
+  const cacheService = ctx.refresh ? null : ctx.cacheService
   return runInTier({
     tier: ctx.tier,
     input: full,
+    ...(cacheService
+      ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: cacheService, reportId: cache.reportId, dataset: input.dataset }) }
+      : {}),
     execute: (attempt) =>
       executeReportCached(ctx.queryEngine, attempt, {
         cache: ctx.refresh ? null : ctx.cacheService,

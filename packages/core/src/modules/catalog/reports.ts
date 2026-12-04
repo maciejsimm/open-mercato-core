@@ -18,6 +18,8 @@ export const datasets = [
     descriptionKey: 'catalog.reports.datasets.products.description',
     entityType: 'catalog:catalog_product',
     requiredFeatures: ['catalog.products.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'catalog.reports.fields.product.id', kind: 'id' },
       {
@@ -94,6 +96,8 @@ export const datasets = [
       { id: 'product', dataset: 'catalog.products', on: { local: 'product_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
     ],
     requiredFeatures: ['catalog.products.view'],
+    // No per-user row rule on this entity: users with the same features see the same rows.
+    rowScope: 'organization',
     fields: [
       { key: 'id', labelKey: 'catalog.reports.fields.variant.id', kind: 'id' },
       { key: 'product_id', labelKey: 'catalog.reports.fields.variant.product_id', kind: 'fk', joinTo: 'product' },

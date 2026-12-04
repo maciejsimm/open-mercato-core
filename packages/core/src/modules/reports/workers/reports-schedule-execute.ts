@@ -45,6 +45,7 @@ import {
   type AlertState,
 } from '../lib/alert-condition'
 import { definitionGroupKeys } from '../lib/execute'
+import { datasetRowScope } from '../lib/visibility'
 
 const logger = createLogger('reports').child({ component: 'workers/schedule-execute' })
 
@@ -417,7 +418,7 @@ export default async function handle(
         evaluations.push({ userId: recipient.userId, email: recipient.email, allowed: Boolean(dataset), userFeatures: access.userFeatures })
       }
       const firstDataset = datasetByUser.values().next().value as Dataset | undefined
-      const plan = planRecipientDelivery(evaluations, firstDataset?.rowScope)
+      const plan = planRecipientDelivery(evaluations, firstDataset ? datasetRowScope(firstDataset) : undefined)
       skipped.push(...plan.skipped)
       for (const group of plan.groups) {
         const access = accessByUser.get(group.runAsUserId)

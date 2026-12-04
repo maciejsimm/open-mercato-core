@@ -38,10 +38,13 @@ export async function POST(req: Request, ctx: { params?: { id?: string; tileId?:
   }
   const result = await runDashboardTile(tile, prepared.context)
   if (result.status === 'ok') await markArtifactExecuted(resolved.em, 'dashboard', prepared.dashboard.id, resolved.access)
-  return NextResponse.json({
-    ...result,
-    runAs: { kind: prepared.identity.kind, userId: prepared.identity.userId },
-  })
+  const payload = { ...result, runAs: { kind: prepared.identity.kind, userId: prepared.identity.userId } }
+  // Busy is transient: 429 + Retry-After lets the tile queue back off and retry.
+  if (result.error?.code === 'reports_busy') {
+    const retryAfter = Math.max(1, Math.ceil(result.error.retryAfterSeconds ?? 1))
+    return NextResponse.json(payload, { status: 429, headers: { 'Retry-After': String(retryAfter) } })
+  }
+  return NextResponse.json(payload)
 }
 
 export const openApi = {
@@ -60,7 +63,7 @@ export const openApi = {
         { status: 403, description: 'Folder ACL denied or `view_as_forbidden`', schema: reportsErrorSchema },
         { status: 404, description: 'Dashboard or tile not found', schema: reportsErrorSchema },
         { status: 409, description: 'The run-as user is no longer available', schema: reportsErrorSchema },
-        { status: 429, description: '`reports_busy`: tenant or user concurrency limit', schema: reportsErrorSchema },
+        { status: 429, description: '`reports_busy`: tenant or user concurrency limit; retry after `Retry-After` seconds', schema: reportsErrorSchema },
       ],
     },
   },

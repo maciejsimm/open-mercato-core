@@ -146,31 +146,9 @@ export async function executeReportCached(
     return { ...result, meta: { ...result.meta, cached: false, asOf: new Date().toISOString() } }
   }
 
-  const visibility = visibilityFingerprint({
-    dataset: options.dataset,
-    joinedDatasets: options.joinedDatasets,
-    userFeatures: input.userFeatures,
-    userId: input.userId,
-  })
-  const mode = typeof input.sampleRows === 'number' && input.sampleRows > 0 ? `sample:${input.sampleRows}` : 'full'
-  const page = input.definition.type === 'flat_list' ? `|c:${input.cursor ?? ''}|p:${input.page ?? 1}|s:${input.pageSize ?? ''}` : ''
-  const key = buildReportCacheKey({
-    reportId: options.reportId,
-    tenantId: input.tenantId,
-    organizationId: input.organizationId,
-    definition: input.definition,
-    params: input.params,
-    parameterDefs: input.parameterDefs,
-    userFeatureFingerprint: `${visibility}|m:${mode}${page}`,
-  })
-
-  const cached = await options.cache.get(key)
-  if (cached && typeof cached === 'object') {
-    const candidate = cached as CachedExecutionResult
-    if (candidate.mode === 'sync' && Array.isArray(candidate.rows)) {
-      return { ...candidate, meta: { ...candidate.meta, cached: true } }
-    }
-  }
+  const key = resultCacheKey(input, options)
+  const hit = await readCachedResult(options.cache, key)
+  if (hit) return hit
 
   const result = await executor(queryEngine, input)
   const asOf = new Date().toISOString()
@@ -193,6 +171,58 @@ export async function executeReportCached(
   const stored: CachedExecutionResult = { ...result, meta: { ...result.meta, asOf } }
   await options.cache.set(key, stored, { ttl, tags })
   return { ...stored, meta: { ...stored.meta, cached: false } }
+}
+
+/**
+ * Cache-only read with the same key as `executeReportCached`: the cached
+ * result, or `null` on a miss / without a cache / on a cache error. Lets a
+ * tiered run answer a hit before it takes a concurrency slot or runs the
+ * EXPLAIN cost guard (spec 3 §4: cache hits never queue behind queries).
+ */
+export async function peekReportCache(
+  input: ExecutionInput,
+  options: Pick<CachedExecuteOptions, 'cache' | 'reportId' | 'dataset' | 'joinedDatasets'>,
+): Promise<CachedExecutionResult | null> {
+  if (!options.cache) return null
+  try {
+    return await readCachedResult(options.cache, resultCacheKey(input, options))
+  } catch {
+    return null
+  }
+}
+
+async function readCachedResult(cache: ReportsCacheService, key: string): Promise<CachedExecutionResult | null> {
+  const cached = await cache.get(key)
+  if (cached && typeof cached === 'object') {
+    const candidate = cached as CachedExecutionResult
+    if (candidate.mode === 'sync' && Array.isArray(candidate.rows)) {
+      return { ...candidate, meta: { ...candidate.meta, cached: true } }
+    }
+  }
+  return null
+}
+
+function resultCacheKey(
+  input: ExecutionInput,
+  options: Pick<CachedExecuteOptions, 'reportId' | 'dataset' | 'joinedDatasets'>,
+): string {
+  const visibility = visibilityFingerprint({
+    dataset: options.dataset,
+    joinedDatasets: options.joinedDatasets,
+    userFeatures: input.userFeatures,
+    userId: input.userId,
+  })
+  const mode = typeof input.sampleRows === 'number' && input.sampleRows > 0 ? `sample:${input.sampleRows}` : 'full'
+  const page = input.definition.type === 'flat_list' ? `|c:${input.cursor ?? ''}|p:${input.page ?? 1}|s:${input.pageSize ?? ''}` : ''
+  return buildReportCacheKey({
+    reportId: options.reportId,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    definition: input.definition,
+    params: input.params,
+    parameterDefs: input.parameterDefs,
+    userFeatureFingerprint: `${visibility}|m:${mode}${page}`,
+  })
 }
 
 type CacheResolver = { resolve: <T = unknown>(name: string) => T }

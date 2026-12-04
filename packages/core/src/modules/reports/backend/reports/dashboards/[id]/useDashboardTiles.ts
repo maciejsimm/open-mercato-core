@@ -2,7 +2,14 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { createTileQueue, TILE_REQUESTS_IN_FLIGHT, type TileQueue } from '../../../../lib/tile-queue'
+import {
+  createTileQueue,
+  TILE_BUSY_RETRIES,
+  TILE_REQUESTS_IN_FLIGHT,
+  tileBusyRetryDelayMs,
+  waitUnlessAborted,
+  type TileQueue,
+} from '../../../../lib/tile-queue'
 
 export type TileStatus = 'ok' | 'too_heavy' | 'forbidden' | 'error'
 
@@ -47,7 +54,7 @@ export function oldestAsOf(states: ReadonlyMap<string, TileState>): string | nul
 
 /**
  * Progressive dashboard loading (spec 5 §1): one request per tile through
- * `POST /dashboards/:id/tiles/:tileId/run`, at most three in flight, visible
+ * `POST /dashboards/:id/tiles/:tileId/run`, at most two in flight, visible
  * tiles first, `interactive` tier on first paint and `run` on Refresh.
  * Parameter / filter changes re-run every tile (debounced); auto-refresh
  * fires every `refreshIntervalMinutes` while the tab is visible.
@@ -103,10 +110,18 @@ export function useDashboardTiles(input: {
           tier,
           ...(refresh ? { refresh: true } : {}),
         }
-        const call = await apiCall<TileResult & { runAs?: { kind: string; userId: string }; error?: { code?: string; message?: string } }>(
-          `/api/reports/dashboards/${encodeURIComponent(dashboardId)}/tiles/${encodeURIComponent(tileId)}/run`,
-          { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal },
-        ).catch(() => null)
+        const send = () =>
+          apiCall<TileResult & { runAs?: { kind: string; userId: string }; error?: { code?: string; message?: string } }>(
+            `/api/reports/dashboards/${encodeURIComponent(dashboardId)}/tiles/${encodeURIComponent(tileId)}/run`,
+            { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal },
+          ).catch(() => null)
+        let call = await send()
+        // Busy server: back off (Retry-After) and retry instead of rendering an error.
+        for (let attempt = 0; call?.status === 429 && attempt < TILE_BUSY_RETRIES; attempt += 1) {
+          const delay = tileBusyRetryDelayMs(call.response?.headers?.get('Retry-After'), attempt)
+          if (!(await waitUnlessAborted(delay, signal))) return
+          call = await send()
+        }
         if (signal.aborted || generation !== generationRef.current) return
         if (!call) {
           setTile(tileId, { loading: false, result: { tileId, status: 'error', error: { code: 'network' } } })

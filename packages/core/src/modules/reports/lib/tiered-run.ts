@@ -19,6 +19,11 @@ export type TieredRunOptions = {
   execute: (input: ExecutionInput) => Promise<ExecutionResult>
   /** Interactive aggregate previews may degrade to sample mode. */
   allowSample?: boolean
+  /**
+   * Cache-only lookup tried before the concurrency slot and the cost guard:
+   * a hit answers at once, so cached tiles never queue behind real queries.
+   */
+  peek?: (input: ExecutionInput) => Promise<ExecutionResult | null>
   /** Skip the `EXPLAIN` guard (e.g. a materialised read already answered). */
   skipCostGuard?: boolean
   config?: TierConfig
@@ -28,6 +33,7 @@ export type TieredRunOptions = {
 
 /**
  * Run a report inside a tier's budget (spec 3 §1-§4):
+ *   0. answer a result-cache hit (`peek`) without a slot or an `EXPLAIN`
  *   1. take the tenant (and, for `interactive`, user) concurrency slot — `ReportsBusyError` (429) when busy
  *   2. cost guard: `EXPLAIN` the statement and escalate before it starts when over the tier's scan budget
  *   3. run with the tier's `statement_timeout` (soft timeout for flat lists, which run on the QueryEngine)
@@ -40,6 +46,14 @@ export async function runInTier(options: TieredRunOptions): Promise<TieredRunOut
   const timeoutMs = tierTimeoutMs(tier, config)
   const isAggregate = input.definition.type !== 'flat_list'
   const canSample = tier === 'interactive' && options.allowSample === true && isAggregate
+  if (options.peek) {
+    const hit = await options.peek({ ...input, timeoutMs }).catch(() => null)
+    if (hit) return { status: 'ok', result: hit, mode: 'full', estimateRows: null }
+    if (canSample) {
+      const sample = await options.peek({ ...input, timeoutMs, sampleRows: config.previewSampleRows }).catch(() => null)
+      if (sample) return { status: 'ok', result: sample, mode: 'sample', estimateRows: null }
+    }
+  }
   const release = await acquireReportSlot({ tier, tenantId: input.tenantId, userId: input.userId, signal: input.signal }, config)
   try {
     let estimateRows: number | null = null
