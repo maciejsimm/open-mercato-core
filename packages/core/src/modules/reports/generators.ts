@@ -38,6 +38,15 @@ const reportsDatasetsPlugin: GeneratorPlugin = {
     `{ moduleId: '${moduleId}', datasets: ((${importName}.datasets ?? ${importName}.default ?? []) as Dataset[]) }`,
   outputFileName: 'reports-datasets.generated.ts',
   buildOutput: buildReportsDatasetsOutput,
+  // Registered at bootstrap so plain-Node processes (queue workers, CLI) resolve
+  // datasets without the Next-only `@/` alias.
+  bootstrapRegistration: {
+    entriesExportName: 'reportsDatasetConfigEntries',
+    registrationImports: [
+      "import { registerReportsDatasets } from '@open-mercato/core/modules/reports/lib/datasets-registry'",
+    ],
+    buildCall: (entries: string) => `registerReportsDatasets(${entries})`,
+  },
 }
 
 function buildReportEmbedHostsOutput({
@@ -74,6 +83,13 @@ const reportEmbedHostsPlugin: GeneratorPlugin = {
     `{ moduleId: '${moduleId}', hosts: ((${importName} as { reportEmbedHosts?: readonly ReportEmbedHostDeclaration[] }).reportEmbedHosts ?? []) as ReportEmbedHostDeclaration[] }`,
   outputFileName: 'reports-embed-hosts.generated.ts',
   buildOutput: buildReportEmbedHostsOutput,
+  bootstrapRegistration: {
+    entriesExportName: 'reportEmbedHostConfigEntries',
+    registrationImports: [
+      "import { registerReportEmbedHosts } from '@open-mercato/core/modules/reports/lib/embed-hosts-registry'",
+    ],
+    buildCall: (entries: string) => `registerReportEmbedHosts(${entries})`,
+  },
 }
 
 export const generatorPlugins: GeneratorPlugin[] = [reportsDatasetsPlugin, reportEmbedHostsPlugin]

@@ -16,11 +16,45 @@ export type DatasetSource = {
   ids(): string[]
 }
 
+export type ReportsDatasetConfigEntry = { moduleId: string; datasets: readonly Dataset[] }
+
 let cachedSource: DatasetSource | null = null
 
 /**
+ * Process-wide registry filled at bootstrap (`bootstrap-registrations.generated.ts`
+ * calls `registerReportsDatasets`). Kept on `globalThis` so the Next bundle and
+ * the plain-Node queue worker share one registry even when this module is
+ * loaded twice.
+ */
+const REGISTRY_KEY = '__openMercatoReportsDatasetRegistry__'
+
+function registeredSource(): DatasetSource | null {
+  return ((globalThis as Record<string, unknown>)[REGISTRY_KEY] as DatasetSource | undefined) ?? null
+}
+
+/** Bootstrap registration of every module's `reports.ts` datasets (generator plugin `reports.datasets`). */
+export function registerReportsDatasets(entries: readonly ReportsDatasetConfigEntry[]): void {
+  const all: Dataset[] = []
+  for (const entry of entries ?? []) {
+    if (Array.isArray(entry?.datasets)) all.push(...entry.datasets)
+  }
+  const byId = new Map(all.map((dataset) => [dataset.id, dataset]))
+  const source: DatasetSource = {
+    list: () => all,
+    get: (id) => byId.get(id),
+    ids: () => Array.from(byId.keys()),
+  }
+  ;(globalThis as Record<string, unknown>)[REGISTRY_KEY] = source
+}
+
+/** Test seam: drop the bootstrap registration. */
+export function __resetRegisteredDatasets(): void {
+  delete (globalThis as Record<string, unknown>)[REGISTRY_KEY]
+}
+
+/**
  * Override the source (used by tests). Pass `null` to fall back to the
- * generated registry.
+ * registered (or generated) registry.
  */
 export function __setDatasetSource(source: DatasetSource | null): void {
   cachedSource = source
@@ -28,6 +62,10 @@ export function __setDatasetSource(source: DatasetSource | null): void {
 
 async function resolveSource(): Promise<DatasetSource> {
   if (cachedSource) return cachedSource
+  const registered = registeredSource()
+  if (registered) return registered
+  // Fallback for hosts that did not run the bootstrap registrations. The `@/`
+  // alias resolves only inside the Next bundle, never in plain Node workers.
   const mod = (await import('@/.mercato/generated/reports-datasets.generated')) as {
     allReportsDatasets: Dataset[]
     getReportsDataset: (id: string) => Dataset | undefined
