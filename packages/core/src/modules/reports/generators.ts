@@ -71,7 +71,7 @@ const reportEmbedHostsPlugin: GeneratorPlugin = {
   conventionFile: 'extension-points.ts',
   importPrefix: 'REPORTS_EMBED_HOSTS',
   configExpr: (importName: string, moduleId: string) =>
-    `{ moduleId: '${moduleId}', hosts: ((${importName} as { reportEmbedHosts?: ReportEmbedHostDeclaration[] }).reportEmbedHosts ?? []) as ReportEmbedHostDeclaration[] }`,
+    `{ moduleId: '${moduleId}', hosts: ((${importName} as { reportEmbedHosts?: readonly ReportEmbedHostDeclaration[] }).reportEmbedHosts ?? []) as ReportEmbedHostDeclaration[] }`,
   outputFileName: 'reports-embed-hosts.generated.ts',
   buildOutput: buildReportEmbedHostsOutput,
 }

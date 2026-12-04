@@ -338,6 +338,9 @@ describe('embed host registry', () => {
     const entry = plugin.configExpr('REPORTS_EMBED_HOSTS_customers', 'customers')
     expect(entry).toContain("moduleId: 'customers'")
     expect(entry).toContain('reportEmbedHosts')
+    // Host modules declare their hosts `as const`, so the generated cast must accept
+    // a readonly array; a mutable cast fails `next build` type checking (TS2352).
+    expect(entry).toContain('reportEmbedHosts?: readonly ReportEmbedHostDeclaration[]')
     const output = plugin.buildOutput({
       importSection: "import * as REPORTS_EMBED_HOSTS_customers from '@open-mercato/core/modules/customers/extension-points'",
       entriesLiteral: entry,
