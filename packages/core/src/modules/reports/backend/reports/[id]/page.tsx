@@ -126,6 +126,7 @@ import {
 } from '../../../widgets/run-result'
 import { RunTierStatus, TooHeavyNotice } from '../../../widgets/RunTierStatus'
 import { queryShapeHash } from '../../../lib/query-shape'
+import { pruneConditionalFormats, type OutputColumnsSource } from '../../../lib/conditional-format'
 import { readJsonFromLocalStorage, writeJsonToLocalStorage } from '@open-mercato/shared/lib/browser/safeLocalStorage'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -951,7 +952,8 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           id: report.id,
           name: name.trim() || report.name,
           description: description.trim() ? description.trim() : null,
-          definition,
+          // Formats of columns removed from the report would fail validation.
+          definition: pruneConditionalFormats(definition as unknown as OutputColumnsSource),
           parameters,
           version: report.version,
         }),

@@ -7,7 +7,7 @@ import { drillFiltersSchema } from '../lib/drill'
 import { applyFilterLogic, FilterLogicError, FILTER_LOGIC_MAX_FILTERS, parseFilterLogic } from '../lib/filter-logic'
 import { FormulaError, parseFormula } from '../lib/formula'
 import { RELATIVE_DATE_ANCHORS, RELATIVE_DATE_MAX_OFFSET, RELATIVE_DATE_OPS, RELATIVE_DATE_UNITS } from '../lib/relative-dates'
-import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES } from '../lib/conditional-format'
+import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES, conditionalFormatColumns } from '../lib/conditional-format'
 
 const uuid = () => z.string().uuid()
 
@@ -223,16 +223,37 @@ const formulaSchema = z.object({
   kind: z.enum(['number', 'money', 'percent', 'date', 'text']),
 })
 
+const conditionalScalarSchema = z.union([z.string().max(500), z.number().finite(), z.boolean()])
+
+const conditionalFormatRuleSchema = z
+  .object({
+    op: z.enum(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'is_null', 'is_not_null']),
+    value: z.unknown().optional(),
+    tone: z.enum(CONDITIONAL_FORMAT_TONES as [string, ...string[]]),
+  })
+  .superRefine((rule, ctx) => {
+    const scalarOrEmpty = (value: unknown) => value === undefined || value === null || conditionalScalarSchema.safeParse(value).success
+    if (rule.op === 'is_null' || rule.op === 'is_not_null') {
+      if (rule.value !== undefined && rule.value !== null) ctx.addIssue({ code: 'custom', path: ['value'], message: `'${rule.op}' takes no value` })
+      return
+    }
+    if (rule.op === 'between') {
+      const range = rule.value as { from?: unknown; to?: unknown } | null | undefined
+      const isRange = Boolean(range) && typeof range === 'object' && !Array.isArray(range)
+      if (!isRange || !scalarOrEmpty(range!.from) || !scalarOrEmpty(range!.to) || ((range!.from ?? null) === null && (range!.to ?? null) === null)) {
+        ctx.addIssue({ code: 'custom', path: ['value'], message: "'between' needs { from, to } with at least one bound" })
+      }
+      return
+    }
+    if (!conditionalScalarSchema.safeParse(rule.value).success) {
+      ctx.addIssue({ code: 'custom', path: ['value'], message: `'${rule.op}' needs a number, text or boolean value` })
+    }
+  })
+
 const conditionalFormatSchema = z.object({
   column: z.string().min(1).max(200),
   rules: z
-    .array(
-      z.object({
-        op: z.enum(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'is_null', 'is_not_null']),
-        value: z.unknown().optional(),
-        tone: z.enum(CONDITIONAL_FORMAT_TONES as [string, ...string[]]),
-      }),
-    )
+    .array(conditionalFormatRuleSchema)
     .min(1)
     .max(CONDITIONAL_FORMAT_MAX_RULES),
 })
@@ -254,6 +275,11 @@ type AuthoringInput = {
   formulas?: Array<{ alias: string; expr: string }>
   summaryFormulas?: Array<{ alias: string; expr: string }>
   measures?: Array<{ field: string; aggregation: string; alias?: string }>
+  type?: string
+  fields?: string[]
+  groupBy?: string[]
+  chart?: { xField?: string }
+  conditionalFormats?: Array<{ column: string }>
 }
 
 /**
@@ -298,6 +324,14 @@ function authoringIssues(def: AuthoringInput, ctx: z.RefinementCtx): void {
   }
   checkFormulaSyntax(def.formulas, 'formulas')
   checkFormulaSyntax(def.summaryFormulas, 'summaryFormulas')
+  if (def.type && def.conditionalFormats?.length) {
+    const columns = conditionalFormatColumns({ ...def, type: def.type, measures: def.measures as never })
+    def.conditionalFormats.forEach((format, index) => {
+      if (columns && !columns.has(format.column)) {
+        ctx.addIssue({ code: 'custom', path: ['conditionalFormats', index, 'column'], message: `Column '${format.column}' is not an output column of the report` })
+      }
+    })
+  }
 }
 
 export const fieldFormatSchema = z.object({

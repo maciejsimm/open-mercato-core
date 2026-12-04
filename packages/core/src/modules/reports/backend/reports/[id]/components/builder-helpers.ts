@@ -6,6 +6,7 @@ import type {
   DroppedItem,
 } from '../../../../lib/definition-migrate'
 import { measureLabel, resultFieldLabel, type ResultField } from './ResultView'
+import { pruneConditionalFormats, type OutputColumnsSource } from '../../../../lib/conditional-format'
 
 export type BuilderField = ResultField & { sortable?: boolean }
 
@@ -61,7 +62,8 @@ export function buildPreviewRequestBody(
 ): string {
   return JSON.stringify({
     datasetId,
-    definition,
+    // Formats of columns removed from the report would fail validation.
+    definition: pruneConditionalFormats(definition as unknown as OutputColumnsSource),
     parameters: previewParameters(definition.filters, parameters),
     limit,
   })

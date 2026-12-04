@@ -1,7 +1,9 @@
-import type {
-  ConditionalFormat,
-  ConditionalFormatRule,
-  ConditionalFormatTone,
+import {
+  measureAlias,
+  type ConditionalFormat,
+  type ConditionalFormatRule,
+  type ConditionalFormatTone,
+  type MeasureExpr,
 } from '@open-mercato/shared/modules/reports/dsl'
 
 /**
@@ -98,4 +100,49 @@ export const TONE_FILE_COLORS: Record<ConditionalFormatTone, { fill: string; tex
   error: { fill: 'FDE8E8', text: 'A12828' },
   info: { fill: 'E6F0FD', text: '1F4E99' },
   neutral: { fill: 'F1F2F4', text: '3F4652' },
+}
+
+/** The slice of a definition that decides its output columns (any report type). */
+export type OutputColumnsSource = {
+  type: string
+  fields?: readonly string[]
+  groupBy?: readonly string[]
+  measures?: readonly MeasureExpr[]
+  summaryFormulas?: readonly { alias: string }[]
+  chart?: { xField?: string }
+  conditionalFormats?: readonly ConditionalFormat[]
+}
+
+/**
+ * Columns a conditional format may target: the report's output columns.
+ * `null` for pivots, whose value columns are the data's column keys.
+ */
+export function conditionalFormatColumns(definition: OutputColumnsSource): Set<string> | null {
+  if (definition.type === 'pivot') return null
+  const out = new Set<string>()
+  if (definition.type === 'chart') {
+    const keys = definition.groupBy?.length ? definition.groupBy : definition.chart?.xField ? [definition.chart.xField] : []
+    keys.forEach((key) => out.add(key))
+  } else {
+    definition.fields?.forEach((key) => out.add(key))
+    definition.groupBy?.forEach((key) => out.add(key))
+  }
+  if (definition.type !== 'flat_list') {
+    definition.measures?.forEach((measure) => out.add(measureAlias(measure)))
+    definition.summaryFormulas?.forEach((formula) => out.add(formula.alias))
+  }
+  return out
+}
+
+/** Drop formats whose column is no longer an output column (e.g. the column was removed in the builder). */
+export function pruneConditionalFormats<T extends OutputColumnsSource>(definition: T): T {
+  if (!definition.conditionalFormats?.length) return definition
+  const columns = conditionalFormatColumns(definition)
+  if (!columns) return definition
+  const kept = definition.conditionalFormats.filter((format) => columns.has(format.column))
+  if (kept.length === definition.conditionalFormats.length) return definition
+  const next = { ...definition }
+  if (kept.length) next.conditionalFormats = kept
+  else delete next.conditionalFormats
+  return next
 }

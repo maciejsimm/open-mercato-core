@@ -9,6 +9,7 @@ jest.mock('../lib/sql/aggregate', () => {
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../lib/field-redact'
 import { AuthoringError, assertAuthoringValid } from '../lib/authoring'
 import { classifyRunError } from '../lib/run-errors'
+import { pruneConditionalFormats } from '../lib/conditional-format'
 import { reportDefinitionSchema } from '../data/validators'
 import { defineDataset, type Dataset, type ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine, QueryResult } from '@open-mercato/shared/lib/query/types'
@@ -194,5 +195,53 @@ describe('BUILDER-07: aggregation and filter value types are checked before SQL 
     expect(classifyRunError(Object.assign(new Error('invalid input syntax for type integer'), { code: '22P02' }))).toMatchObject({ error: { code: 'definition_invalid' } })
     expect(classifyRunError(Object.assign(new Error('wrapped'), { cause: { code: '42883' } }))).toMatchObject({ error: { code: 'definition_invalid' } })
     expect(classifyRunError(Object.assign(new Error('deadlock'), { code: '40P01' }))).toBeNull()
+  })
+})
+
+describe('BUILDER-15: conditional formats are validated', () => {
+  const flatWith = (conditionalFormats: unknown) =>
+    reportDefinitionSchema.safeParse({ type: 'flat_list', fields: ['id', 'amount'], filters: [], sort: [], conditionalFormats })
+
+  test.each<[string, unknown, boolean]>([
+    ['unknown column', [{ column: 'nope', rules: [{ op: 'gt', value: 1, tone: 'success' }] }], false],
+    ['between with a scalar', [{ column: 'amount', rules: [{ op: 'between', value: 5, tone: 'success' }] }], false],
+    ['between without bounds', [{ column: 'amount', rules: [{ op: 'between', value: {}, tone: 'success' }] }], false],
+    ['gt with an object', [{ column: 'amount', rules: [{ op: 'gt', value: { a: 1 }, tone: 'success' }] }], false],
+    ['gt without a value', [{ column: 'amount', rules: [{ op: 'gt', tone: 'success' }] }], false],
+    ['is_null with a value', [{ column: 'amount', rules: [{ op: 'is_null', value: 3, tone: 'success' }] }], false],
+    ['valid comparison', [{ column: 'amount', rules: [{ op: 'gt', value: 1, tone: 'success' }] }], true],
+    ['valid open-ended between', [{ column: 'amount', rules: [{ op: 'between', value: { from: 1 }, tone: 'warning' }] }], true],
+    ['valid is_null', [{ column: 'amount', rules: [{ op: 'is_null', tone: 'error' }] }], true],
+  ])('%s', (_label, formats, ok) => {
+    expect(flatWith(formats).success).toBe(ok)
+  })
+
+  test('aggregated reports accept group keys, measure and summary aliases; pivots are not column-checked', () => {
+    const grouped = reportDefinitionSchema.safeParse({
+      type: 'grouped',
+      fields: [],
+      groupBy: ['status'],
+      measures: [{ field: 'amount', aggregation: 'sum', alias: 'v' }, { field: 'id', aggregation: 'count' }],
+      summaryFormulas: [{ alias: 'avg_v', expr: 'v / count_id', kind: 'number' }],
+      filters: [],
+      sort: [],
+      conditionalFormats: ['status', 'v', 'count_id', 'avg_v'].map((column) => ({ column, rules: [{ op: 'is_not_null', tone: 'info' }] })),
+    })
+    expect(grouped.success).toBe(true)
+    const pivot = reportDefinitionSchema.safeParse({
+      type: 'pivot',
+      rows: ['status'],
+      cols: ['kind'],
+      value: { field: 'id', aggregation: 'count', alias: 'n' },
+      filters: [],
+      conditionalFormats: [{ column: 'won', rules: [{ op: 'gt', value: 1, tone: 'success' }] }],
+    })
+    expect(pivot.success).toBe(true)
+  })
+
+  test('the builder drops formats of removed columns before preview and save', () => {
+    const def = { type: 'flat_list', fields: ['id'], conditionalFormats: [{ column: 'amount', rules: [] }, { column: 'id', rules: [] }] }
+    expect(pruneConditionalFormats(def).conditionalFormats).toEqual([{ column: 'id', rules: [] }])
+    expect(pruneConditionalFormats({ type: 'flat_list', fields: ['id'], conditionalFormats: [{ column: 'x', rules: [] }] })).not.toHaveProperty('conditionalFormats')
   })
 })
