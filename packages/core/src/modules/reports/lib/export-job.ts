@@ -12,6 +12,7 @@ import { ReportExecution, type Report, type ReportDashboard } from '../data/enti
 import { dashboardLayoutSchema, type DashboardTileInput } from '../data/validators'
 import { runDashboardTile } from './dashboard-tile-run'
 import { parseDashboardFilters } from './dashboard-filters'
+import { readParameterDefs } from './embed-spots'
 import { markdownToPlainText } from './markdown'
 import { resolveAccessForUser, type ReportsAccess } from './access'
 import { hashParams, tryResolveProgressService, type ReportsProgressService } from './async-run'
@@ -659,6 +660,7 @@ async function buildNonReportPdfTile(
     runAccess: args.access,
     viewerAccess: args.access,
     dashboardParams: args.params,
+    dashboardParameterDefs: readParameterDefs(args.dashboard.parametersJson),
     filterConfig: parseDashboardFilters(args.dashboard.filtersJson),
     tier: 'run',
     refresh: false,

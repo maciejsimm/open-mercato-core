@@ -18,7 +18,7 @@ jest.mock('../lib/queues', () => ({
 }))
 
 import type { DashboardTileInput } from '../data/validators'
-import type { ExecutionInput } from '../lib/execute'
+import { bindDefinitionFilters, type ExecutionInput } from '../lib/execute'
 import type { TieredRunOutcome } from '../lib/tiered-run'
 import { runDashboardTile, type TileRunContext } from '../lib/dashboard-tile-run'
 
@@ -74,6 +74,7 @@ function context(runner: TileRunContext['runner'], overrides: Partial<TileRunCon
     runAccess: access('viewer', ['reports.view', 'sales.margin.view']),
     viewerAccess: access('viewer', ['reports.view', 'sales.margin.view']),
     dashboardParams: {},
+    dashboardParameterDefs: [],
     filterConfig: { filters: [], mappings: {} },
     tier: 'interactive',
     refresh: false,
@@ -236,5 +237,34 @@ describe('runDashboardTile', () => {
     expect(result).toMatchObject({ status: 'ok', recordList: { columns: ['status'], recordHref: '/backend/sales/orders/{id}' } })
     expect(inputs[0].definition).toMatchObject({ type: 'flat_list' })
     expect((inputs[0].definition as { fields: string[] }).fields).toEqual(expect.arrayContaining(['status', 'id']))
+  })
+
+  it('binds record list parameter filters against the dashboard parameters (never widens the list)', async () => {
+    const inputs: ExecutionInput[] = []
+    const runner = jest.fn(async (input: ExecutionInput) => { inputs.push(input); return ok([{ id: 'o1', status: 'paid' }]) })
+    const tile = {
+      id: 'tile_r',
+      kind: 'record_list',
+      x: 0, y: 0, w: 4, h: 4,
+      mode: 'inline',
+      recordList: { datasetId: 'sales.orders', filters: [{ kind: 'parameter', field: 'region', op: 'eq', parameter: 'k' }], columns: ['status'], sort: [], limit: 5 },
+    } as DashboardTileInput
+    const result = await runDashboardTile(tile, context(runner, { dashboardParams: { k: 'emea' }, dashboardParameterDefs: [{ key: 'k', kind: 'string' }] }))
+    expect(result.status).toBe('ok')
+    expect(bindDefinitionFilters(inputs[0], NOW)).toEqual([{ kind: 'literal', field: 'region', op: 'eq', value: 'emea' }])
+  })
+
+  it('refuses a record list parameter filter the dashboard does not declare', async () => {
+    const runner = jest.fn()
+    const tile = {
+      id: 'tile_r',
+      kind: 'record_list',
+      x: 0, y: 0, w: 4, h: 4,
+      mode: 'inline',
+      recordList: { datasetId: 'sales.orders', filters: [{ kind: 'group', op: 'and', children: [{ kind: 'parameter', field: 'region', op: 'eq', parameter: 'missing' }] }], columns: ['status'], sort: [], limit: 5 },
+    } as DashboardTileInput
+    const result = await runDashboardTile(tile, context(runner, { dashboardParams: { missing: 'emea' } }))
+    expect(result).toMatchObject({ status: 'error', error: { code: 'parameter_unbound' } })
+    expect(runner).not.toHaveBeenCalled()
   })
 })

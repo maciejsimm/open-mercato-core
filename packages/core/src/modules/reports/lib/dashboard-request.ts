@@ -7,7 +7,7 @@ import { resolveAccessForUser, type ReportsAccess, type ReportsRequestAccess } f
 import { canViewDashboard, loadScopedDashboard, loadScopedEmbed } from './report-access'
 import { embedBindingMissingResponse } from './run-errors'
 import { embedVisibleToUser } from './embed-access'
-import { findMissingBoundParams, type EmbedBindings } from './embed-spots'
+import { findMissingBoundParams, readParameterDefs, type EmbedBindings } from './embed-spots'
 import { parseDashboardFilters } from './dashboard-filters'
 import { isUserBelowInOrgTree, loadRunAsCandidate, resolveTileIdentity, type ResolvedTileIdentity } from './dashboard-run-as'
 import type { ReportsCacheService } from './result-cache'
@@ -89,6 +89,7 @@ export async function prepareDashboardRun(
       runAccess,
       viewerAccess: access,
       dashboardParams,
+      dashboardParameterDefs: readParameterDefs(dashboard.parametersJson),
       filterConfig: parseDashboardFilters(dashboard.filtersJson),
       filterValues: body.filters,
       tier: body.tier ?? 'run',

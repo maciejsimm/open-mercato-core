@@ -99,6 +99,8 @@ export type TileRunContext = {
   /** The person looking at the dashboard; their field ACL is intersected with the running user's. */
   viewerAccess: ReportsAccess
   dashboardParams: Record<string, unknown>
+  /** The dashboard's declared parameters; record-list tiles bind their `parameter` filters against them. */
+  dashboardParameterDefs: ParameterDef[]
   filterConfig: DashboardFiltersInput
   filterValues?: Record<string, unknown>
   tier: 'interactive' | 'run'
@@ -331,8 +333,22 @@ async function runMeasureTile(
   }
 }
 
+function collectParameterKeys(filters: readonly FilterExpr[], into: Set<string>): Set<string> {
+  for (const filter of filters) {
+    if (filter.kind === 'group') collectParameterKeys(filter.children, into)
+    else if (filter.kind === 'parameter') into.add(filter.parameter)
+  }
+  return into
+}
+
 async function runRecordListTile(tile: DashboardTileInput, ctx: TileRunContext): Promise<TileRunResult> {
   const config = tile.recordList!
+  // Fail closed: a `parameter` filter the dashboard does not declare would be dropped and widen the list.
+  const declared = new Set(ctx.dashboardParameterDefs.map((def) => def.key))
+  const undeclared = [...collectParameterKeys(config.filters as FilterExpr[], new Set())].filter((key) => !declared.has(key))
+  if (undeclared.length) {
+    throw new TileConfigError('parameter_unbound', `The record list filters on parameters the dashboard does not declare: ${undeclared.join(', ')}`)
+  }
   const dataset = await loadTileDataset(config.datasetId, ctx)
   if (!dataset) return failure(tile, 'forbidden', 'REPORT_DATASET_NOT_FOUND', `Dataset '${config.datasetId}' is not visible`)
   const allowedFields = new Set(dataset.fields.map((field) => field.key))
@@ -348,7 +364,7 @@ async function runRecordListTile(tile: DashboardTileInput, ctx: TileRunContext):
   }
   assertViewerFieldAcl(definition, dataset, { runUserId: ctx.runAccess.userId, viewer: ctx.viewerAccess })
   const filterState = { applied: applied.applied, ignored: applied.ignored }
-  const outcome = await execute(ctx, { dataset, definition, params: ctx.dashboardParams, pageSize: config.limit }, { reportId: `dashboard-tile:${ctx.dashboardId}:${tile.id}` })
+  const outcome = await execute(ctx, { dataset, definition, params: ctx.dashboardParams, parameterDefs: ctx.dashboardParameterDefs, pageSize: config.limit }, { reportId: `dashboard-tile:${ctx.dashboardId}:${tile.id}` })
   if (outcome.status !== 'ok') return tooHeavy(tile, outcome, filterState)
   const out = outcome.result
   return {
