@@ -295,10 +295,13 @@ export async function executeFlatList(
       fields: [...(baseOpts.fields ?? []), ...extraFields],
       sort: order.map((entry) => ({ field: entry.field, dir: entry.dir === 'desc' ? SortDir.Desc : SortDir.Asc })),
     }
+    // Rows leave with the selected fields only: paging extras go, and so do keys a
+    // QueryEngine response enricher adds that the dataset does not declare (field
+    // ACL governs declared fields only). Custom fields come back as `cf_<key>`.
+    const returnedKeys = new Set((baseOpts.fields ?? []).flatMap((field) => [field, field.replace(/[^a-zA-Z0-9_]/g, '_')]))
     const stripExtras = (row: Record<string, unknown>) => {
-      if (!extraFields.length) return row
-      const out = { ...row }
-      for (const field of extraFields) delete out[field]
+      const out: Record<string, unknown> = {}
+      for (const key of Object.keys(row)) if (returnedKeys.has(key)) out[key] = row[key]
       return out
     }
 
