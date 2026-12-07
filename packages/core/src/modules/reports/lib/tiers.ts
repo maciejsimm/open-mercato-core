@@ -65,6 +65,13 @@ export type CostGuardDecision =
 /**
  * Pre-emptive escalation before an `interactive` or `run` statement starts.
  * `async` is never guarded: its budget is the statement timeout.
+ *
+ * A sequential scan reads its whole table whatever the filter keeps, so it is
+ * charged at the table size: `interactive` escalates above
+ * `OM_REPORTS_SEQSCAN_WARN_ROWS`, `run` above its own scan budget
+ * (`OM_REPORTS_RUN_MAX_SCAN`, never below the warn threshold). A flat 5M
+ * threshold on `run` escalated sub-second aggregates over a 5M-row table to
+ * async (PERF-05).
  */
 export function evaluateCostGuard(
   estimate: CostEstimate,
@@ -75,7 +82,8 @@ export function evaluateCostGuard(
   if (tier === 'async') return { ok: true, estimateRows }
   const maxScan = tier === 'interactive' ? config.interactiveMaxScan : config.runMaxScan
   if (estimateRows > maxScan) return { ok: false, reason: 'scan_rows', estimateRows }
-  const heavySeqScan = estimate.seqScans.find((scan) => scan.rows > config.seqScanWarnRows)
+  const seqScanLimit = tier === 'interactive' ? config.seqScanWarnRows : Math.max(config.seqScanWarnRows, config.runMaxScan)
+  const heavySeqScan = estimate.seqScans.find((scan) => scan.rows > seqScanLimit)
   if (heavySeqScan) return { ok: false, reason: 'seq_scan', estimateRows, table: heavySeqScan.table }
   return { ok: true, estimateRows }
 }

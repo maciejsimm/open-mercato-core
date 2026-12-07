@@ -59,8 +59,15 @@ describe('evaluateCostGuard', () => {
     expect(evaluateCostGuard({ scanRows: 25_000_000, seqScans: [] }, 'run', config)).toMatchObject({ ok: false, reason: 'scan_rows' })
   })
 
-  it('escalates a sequential scan over a table estimated above 5M rows', () => {
-    const decision = evaluateCostGuard({ scanRows: 100, seqScans: [{ table: 'sales_orders', rows: 6_000_000 }] }, 'run', config)
+  it('escalates an interactive sequential scan over a table estimated above 5M rows', () => {
+    const decision = evaluateCostGuard({ scanRows: 100, seqScans: [{ table: 'sales_orders', rows: 6_000_000 }] }, 'interactive', config)
+    expect(decision).toEqual({ ok: false, reason: 'seq_scan', estimateRows: 100, table: 'sales_orders' })
+  })
+
+  it('lets a run-tier sequential scan through up to the run scan budget (PERF-05)', () => {
+    const lines = { scanRows: 5_000_021, seqScans: [{ table: 'sales_order_lines', rows: 5_000_021 }] }
+    expect(evaluateCostGuard(lines, 'run', config)).toEqual({ ok: true, estimateRows: 5_000_021 })
+    const decision = evaluateCostGuard({ scanRows: 100, seqScans: [{ table: 'sales_orders', rows: 25_000_000 }] }, 'run', config)
     expect(decision).toEqual({ ok: false, reason: 'seq_scan', estimateRows: 100, table: 'sales_orders' })
   })
 

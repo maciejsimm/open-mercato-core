@@ -41,7 +41,7 @@ The tier is chosen by the route, never by the definition.
 
 Before `interactive` and `run`, call `runAggregate({ ..., explainOnly: true })` (or the flat-list equivalent). Escalate pre-emptively when:
 - planner rows to scan > `OM_REPORTS_INTERACTIVE_MAX_SCAN` (2 000 000) for `interactive`, or > `OM_REPORTS_RUN_MAX_SCAN` (20 000 000) for `run`; or
-- the plan has a sequential scan over a table estimated above `OM_REPORTS_SEQSCAN_WARN_ROWS` (5 000 000).
+- the plan has a sequential scan over a table estimated above `OM_REPORTS_SEQSCAN_WARN_ROWS` (5 000 000) for `interactive`, or above `OM_REPORTS_RUN_MAX_SCAN` for `run` (As-built 16).
 
 The estimate replaces the `pageSize: 1` probe. `statement_timeout` remains the hard stop when statistics are stale.
 
@@ -214,6 +214,7 @@ Deviations from the design above, and choices made where the spec was open:
 13. **Result table.** The builder keeps the existing `ResultTable` (column-format editing, FK labels) and adds server-paged Load more and Count all, instead of switching to `DataTable`.
 14. **`OM_REPORTS_BACKGROUND_TIMEOUT_MS`** (spec 1) still overrides the async tier timeout when set.
 15. **Run as async from the builder** ("Run in background" on a too-heavy preview) runs the saved version, after a confirm when there are unsaved edits.
+16. **Sequential scans are charged at the table size against the tier budget.** `OM_REPORTS_SEQSCAN_WARN_ROWS` applies to `interactive` only; `run` escalates a sequential scan when its table is estimated above `OM_REPORTS_RUN_MAX_SCAN` (never below the warn threshold). The flat 5M threshold escalated a 0.7 s top-products aggregate over 5M order lines to async in the `run` tier (QA PERF-05). `statement_timeout` stays the hard stop.
 
 ## Risks & Impact Review
 
