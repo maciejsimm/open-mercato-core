@@ -193,7 +193,9 @@ describe('buildAggregateStatement', () => {
   test('mixed-currency probe: min + count distinct of the currency per group', () => {
     const { sql } = compile(plan({ currencyChecks: [{ measureAlias: 'total', currency: base('currency_code') }] }))
     expect(sql).toContain('"b"."currency_code" as "c0"')
-    expect(sql).toContain('min("c0") as "_ccy0", count(distinct "c0") as "_ccyn0"')
+    expect(sql).toContain('min("c0") as "_ccy0", (case when min("c0") is null then 0 when min("c0") <> max("c0") then 2 else 1 end) as "_ccyn0"')
+    // No DISTINCT aggregate: it would force a sort of every source row (no hash / parallel aggregation).
+    expect(sql).not.toContain('count(distinct "c0")')
   })
 
   test('sample mode limits the source CTE after filters', () => {

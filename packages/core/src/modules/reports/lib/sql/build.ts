@@ -427,7 +427,10 @@ function groupedCte(plan: AggregatePlan): RawBuilder<unknown> {
   plan.currencyChecks.forEach((_, index) => {
     const ref = sql.ref(columnNames.currency(index))
     select.push(sql`min(${ref}) as ${sql.id(columnNames.currencyMin(index))}`)
-    select.push(sql`count(distinct ${ref}) as ${sql.id(columnNames.currencyCount(index))}`)
+    // 0 / 1 / 2 (no currency, one, several): only "more than one" is read. min/max
+    // instead of count(distinct): a DISTINCT aggregate forces a sort of every source
+    // row and rules out hash and parallel aggregation (5M lines: 2.3 s vs < 1 s).
+    select.push(sql`(case when min(${ref}) is null then 0 when min(${ref}) <> max(${ref}) then 2 else 1 end) as ${sql.id(columnNames.currencyCount(index))}`)
   })
   dimRefs.forEach((ref, index) => {
     const grouping = plan.rollup ? sql`grouping(${ref})` : sql`0`
