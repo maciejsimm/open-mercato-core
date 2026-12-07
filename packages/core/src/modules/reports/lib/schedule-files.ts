@@ -60,7 +60,7 @@ export async function storeScheduleLinkFiles(args: {
         executionId: execution.id,
         fileName,
         mimeType: artifact.contentType,
-        buffer,
+        body: buffer,
       })
       execution.status = 'completed'
       execution.completedAt = new Date()

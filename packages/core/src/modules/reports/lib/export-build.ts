@@ -16,6 +16,7 @@ import {
   createNdjsonFileWriter,
   createTempFileSink,
   createXlsxFileWriter,
+  type ExportBody,
   type ExportSink,
   type RowFileWriter,
 } from './export-writers'
@@ -105,7 +106,8 @@ export async function streamFlatListPages(
 }
 
 export type BuiltExportFile = {
-  body: Buffer
+  /** A temp file for streamed formats: the caller must `releaseExportBody` it. */
+  body: ExportBody
   contentType: string
   fileExtension: string
   rowCount: number

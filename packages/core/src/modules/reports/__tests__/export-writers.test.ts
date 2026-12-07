@@ -9,6 +9,8 @@ import {
   createNdjsonFileWriter,
   createTempFileSink,
   createXlsxFileWriter,
+  exportBodyBytes,
+  isExportTempFile,
 } from '../lib/export-writers'
 import { planExportColumns, reportExportFilename, normalizeReportFileFormat } from '../lib/export'
 import { readZip, zipMethods } from './support/zip'
@@ -64,7 +66,7 @@ describe('XLSX writers', () => {
 
   it('an empty stream still produces one valid sheet', async () => {
     const writer = createXlsxFileWriter(columns, { sheetName: 'Empty' })
-    const files = readZip(await writer.finish())
+    const files = readZip(await exportBodyBytes(await writer.finish()))
     expect(sheetNames(files)).toEqual(['xl/worksheets/sheet1.xml'])
   })
 })
@@ -79,7 +81,7 @@ describe('row file writers', () => {
     const writer = createCsvFileWriter(crudColumns, createMemorySink())
     await writer.writeRows([{ name: '=1+1', amount: '-12.50' }])
     await writer.writeRows([{ name: 'B', amount: -3 }])
-    const text = (await writer.finish()).toString('utf8')
+    const text = (await exportBodyBytes(await writer.finish())).toString('utf8')
     expect(text.charCodeAt(0)).toBe(0xfeff)
     const lines = text.slice(1).trim().split(/\r?\n/)
     expect(lines[0]).toBe('Name,Amount')
@@ -92,7 +94,7 @@ describe('row file writers', () => {
     const writer = createNdjsonFileWriter(crudColumns, createMemorySink())
     await writer.writeRows([{ name: 'A', amount: 1, hidden: 'x' }, { name: 'B', amount: 2 }])
     expect(writer.fileExtension).toBe('ndjson')
-    const lines = (await writer.finish()).toString('utf8').trim().split('\n').map((line) => JSON.parse(line))
+    const lines = (await exportBodyBytes(await writer.finish())).toString('utf8').trim().split('\n').map((line) => JSON.parse(line))
     expect(lines).toEqual([{ name: 'A', amount: 1 }, { name: 'B', amount: 2 }])
   })
 
@@ -100,10 +102,10 @@ describe('row file writers', () => {
     const writer = createJsonFileWriter(crudColumns, createMemorySink())
     await writer.writeRows([{ name: 'A', amount: 1 }])
     await writer.writeRows([{ name: 'B', amount: 2 }])
-    expect(JSON.parse((await writer.finish()).toString('utf8'))).toEqual([{ name: 'A', amount: 1 }, { name: 'B', amount: 2 }])
+    expect(JSON.parse((await exportBodyBytes(await writer.finish())).toString('utf8'))).toEqual([{ name: 'A', amount: 1 }, { name: 'B', amount: 2 }])
   })
 
-  it('the temp-file sink is private and removed after finish and discard', async () => {
+  it('the temp-file sink is private, kept after finish until released, and removed on discard', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'reports-sink-'))
     try {
       const sink = createTempFileSink(dir)
@@ -117,7 +119,15 @@ describe('row file writers', () => {
       expect((await fs.stat(path.join(dir, file))).mode & 0o077).toBe(0)
       await sink.write(Buffer.from('world'))
       expect(sink.bytes).toBe(11)
-      expect((await sink.finish()).toString('utf8')).toBe('hello world')
+      const finished = await sink.finish()
+      // The finished file stays on disk to be streamed to storage, until released.
+      expect(isExportTempFile(finished)).toBe(true)
+      if (!isExportTempFile(finished)) throw new Error('expected a temp file')
+      expect(finished.size).toBe(11)
+      expect((await exportBodyBytes(finished)).toString('utf8')).toBe('hello world')
+      expect(await fs.readdir(dir)).toEqual([file])
+      await finished.release()
+      await finished.release()
       expect(await fs.readdir(dir)).toEqual([])
       const discarded = createTempFileSink(dir)
       await discarded.write('x')

@@ -22,6 +22,7 @@ import { executeReport, readBackgroundAggregateTimeoutMs, type ExecutionResult }
 import { isReportFileFormat, PDF_CONTENT_TYPE, reportExportFilename, type ReportFileFormat } from './export'
 import { buildReportRowsFile, ExportCancelledError, streamFlatListPages, type ExportRunInput } from './export-build'
 import { ExportStorageError, storeExportFile } from './export-storage'
+import { releaseExportBody, type ExportBody } from './export-writers'
 import { FieldAclDeniedError } from './field-redact'
 import { notifyReportsUser } from './notify'
 import { buildDashboardPdfHtml, buildReportPdfHtml, pageSizeForLocale, type DashboardPdfTile } from './pdf/html'
@@ -117,7 +118,8 @@ function createProgressTracker(
 }
 
 type BuiltFile = {
-  body: Buffer
+  /** A temp file for streamed formats: released once stored (or on failure). */
+  body: ExportBody
   contentType: string
   fileExtension: string
   rowCount: number
@@ -536,6 +538,8 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
   const translate = await loadTranslator(locale)
   const timeZone = payload.timeZone || 'UTC'
   const started = Date.now()
+  // A streamed format leaves its file in a temp file until it is stored.
+  let builtBody: ExportBody | null = null
 
   try {
     const access = await resolveAccessForUser(ctx, em, principal, scope)
@@ -570,6 +574,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
         onProgress: (processed, estimate) => tracker.update(processed, estimate),
       })
     }
+    builtBody = built.body
     if (await isCancelledNow(pollEm, run.id, scope)) return settle('cancelled', null)
     const fileName = reportExportFilename(baseName, format, built.fileExtension)
     const stored = await storeExportFile(ctx, {
@@ -578,8 +583,10 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
       executionId: run.id,
       fileName,
       mimeType: built.contentType,
-      buffer: built.body,
+      body: built.body,
     })
+    await releaseExportBody(builtBody)
+    builtBody = null
     const asOf = new Date()
     run.status = 'completed'
     run.completedAt = asOf
@@ -639,6 +646,8 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
       })
     } else logger.warn('Report export failed', { executionId: run.id, code })
     await settle('failed', code)
+  } finally {
+    await releaseExportBody(builtBody)
   }
 }
 

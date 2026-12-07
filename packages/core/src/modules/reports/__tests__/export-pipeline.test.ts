@@ -32,7 +32,7 @@ import { releaseExportFile, storeExportFile } from '../lib/export-storage'
 import { buildEmailAttachments } from '../lib/email-attachments'
 import { storeScheduleLinkFiles } from '../lib/schedule-files'
 import { releaseExpiredExportFiles } from '../workers/reports-executions-prune'
-import { createMemorySink } from '../lib/export-writers'
+import { createMemorySink, exportBodyBytes } from '../lib/export-writers'
 import { readZip } from './support/zip'
 
 const mockedExecute = executeReport as jest.MockedFunction<typeof executeReport>
@@ -103,10 +103,10 @@ describe('keyset export streaming', () => {
     const progress: number[] = []
     const csv = await buildReportRowsFile(input, 'csv', { sink: createMemorySink(), onProgress: (processed) => { progress.push(processed) } })
     expect(csv.rowCount).toBe(230)
-    expect(csv.body.toString('utf8').trim().split(/\r?\n/)).toHaveLength(231)
+    expect((await exportBodyBytes(csv.body)).toString('utf8').trim().split(/\r?\n/)).toHaveLength(231)
     expect(progress).toContain(230)
     const xlsx = await buildReportRowsFile(input, 'xlsx', { sheetName: 'Rows', maxRowsPerSheet: 100 })
-    expect(Object.keys(readZip(xlsx.body)).filter((name) => name.startsWith('xl/worksheets/'))).toHaveLength(3)
+    expect(Object.keys(readZip(await exportBodyBytes(xlsx.body))).filter((name) => name.startsWith('xl/worksheets/'))).toHaveLength(3)
   })
 })
 

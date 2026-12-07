@@ -1,6 +1,7 @@
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
+import { isExportTempFile, type ExportBody } from './export-writers'
 
 /**
  * Export files live in the `attachments` module: a private partition,
@@ -57,7 +58,8 @@ export async function storeExportFile(
     executionId: string
     fileName: string
     mimeType: string
-    buffer: Buffer
+    /** A temp file is streamed to storage; the caller still releases it. */
+    body: ExportBody
   },
 ): Promise<{ attachmentId: string; fileSize: number }> {
   const service = tryResolveAttachmentService(container)
@@ -70,7 +72,7 @@ export async function storeExportFile(
       partitionCode: REPORTS_EXPORT_PARTITION,
       fileName: input.fileName,
       declaredMimeType: input.mimeType,
-      buffer: input.buffer,
+      ...(isExportTempFile(input.body) ? { sourcePath: input.body.filePath } : { buffer: input.body }),
       maxBytes: resolveExportFileMaxBytes(),
       // An export is data: no text extraction into the attachment row or search.
       skipContentExtraction: true,

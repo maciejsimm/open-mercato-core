@@ -9,13 +9,37 @@ import { createXlsxStreamWriter, XLSX_CONTENT_TYPE, type XlsxColumn } from './xl
 /**
  * Streaming export writers for background exports. Rows arrive page by
  * page; writers serialize each page immediately into a sink so the worker
- * never holds the whole row set. The temp-file sink keeps memory flat
- * until the finished file is read once for storage.
+ * never holds the whole row set. The temp-file sink keeps memory flat:
+ * the finished file is streamed to storage from disk.
  */
+
+/** A finished export left in its private temp file. Stream it from `filePath`, then `release()` it. */
+export type ExportTempFile = {
+  readonly filePath: string
+  readonly size: number
+  release(): Promise<void>
+}
+
+/** A finished export: bytes in memory (small files, XLSX, PDF) or a temp file (streamed CSV / NDJSON / JSON). */
+export type ExportBody = Buffer | ExportTempFile
+
+export function isExportTempFile(body: ExportBody): body is ExportTempFile {
+  return !Buffer.isBuffer(body)
+}
+
+/** Remove a temp-file body; a no-op for an in-memory one. Never throws. */
+export async function releaseExportBody(body: ExportBody | null | undefined): Promise<void> {
+  if (body && isExportTempFile(body)) await body.release().catch(() => undefined)
+}
+
+/** The bytes of a body, read once from disk for a temp file (tests, small files). */
+export async function exportBodyBytes(body: ExportBody): Promise<Buffer> {
+  return isExportTempFile(body) ? fs.readFile(body.filePath) : body
+}
 
 export type ExportSink = {
   write(chunk: string | Buffer): Promise<void>
-  finish(): Promise<Buffer>
+  finish(): Promise<ExportBody>
   discard(): Promise<void>
   readonly bytes: number
 }
@@ -41,7 +65,10 @@ export function createMemorySink(): ExportSink {
   }
 }
 
-/** Sink backed by a private temp file (`os.tmpdir()`); removed on finish/discard. */
+/**
+ * Sink backed by a private temp file (`os.tmpdir()`). `finish()` hands the file
+ * over (the caller streams it to storage and releases it); `discard()` removes it.
+ */
 export function createTempFileSink(dir: string = tmpdir()): ExportSink {
   const filePath = path.join(dir, `om-reports-export-${randomUUID()}.part`)
   const stream: WriteStream = createWriteStream(filePath, { mode: 0o600 })
@@ -68,9 +95,20 @@ export function createTempFileSink(dir: string = tmpdir()): ExportSink {
     async finish() {
       try {
         await close()
-        return await fs.readFile(filePath)
-      } finally {
-        await remove()
+        const { size } = await fs.stat(filePath)
+        let released = false
+        return {
+          filePath,
+          size,
+          async release() {
+            if (released) return
+            released = true
+            await remove()
+          },
+        }
+      } catch (err) {
+        await remove().catch(() => undefined)
+        throw err
       }
     },
     async discard() {
@@ -92,7 +130,7 @@ export type RowFileWriter = {
   readonly fileExtension: string
   readonly rowCount: number
   writeRows(rows: ReadonlyArray<Record<string, unknown>>): Promise<void>
-  finish(): Promise<Buffer>
+  finish(): Promise<ExportBody>
   discard(): Promise<void>
 }
 
