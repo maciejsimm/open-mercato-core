@@ -26,6 +26,13 @@ export type TieredRunOptions = {
   peek?: (input: ExecutionInput) => Promise<ExecutionResult | null>
   /** Skip the `EXPLAIN` guard (e.g. a materialised read already answered). */
   skipCostGuard?: boolean
+  /**
+   * Identity of the result (tier + result cache key). Concurrent runs with
+   * the same key share one tiered run (slot, cost guard, statement) instead
+   * of each queueing for a slot: 20 viewers opening a cold dashboard run
+   * each tile once. A shared run that fails is retried as an own run.
+   */
+  shareKey?: string
   config?: TierConfig
   /** Test seam for the planner estimate. */
   estimate?: (input: ExecutionInput) => Promise<CostEstimate | null>
@@ -54,6 +61,50 @@ export async function runInTier(options: TieredRunOptions): Promise<TieredRunOut
       if (sample) return { status: 'ok', result: sample, mode: 'sample', estimateRows: null }
     }
   }
+  if (options.shareKey) {
+    const shareKey = options.shareKey
+    const existing = inFlightTieredRuns.get(shareKey)
+    if (existing) {
+      const shared = await awaitUnlessAborted(existing, input.signal).catch(() => null)
+      if (shared) return shared
+    } else {
+      // Registered in the same tick as the lookup, so two callers cannot both lead.
+      const pending = runTiered(options, config, timeoutMs, isAggregate, canSample)
+      inFlightTieredRuns.set(shareKey, pending)
+      pending.then(
+        () => { if (inFlightTieredRuns.get(shareKey) === pending) inFlightTieredRuns.delete(shareKey) },
+        () => { if (inFlightTieredRuns.get(shareKey) === pending) inFlightTieredRuns.delete(shareKey) },
+      )
+      return pending
+    }
+  }
+  return runTiered(options, config, timeoutMs, isAggregate, canSample)
+}
+
+/** Tiered runs in flight in this process, by `shareKey`. */
+const inFlightTieredRuns = new Map<string, Promise<TieredRunOutcome>>()
+
+function awaitUnlessAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (err) => { signal.removeEventListener('abort', onAbort); reject(err) },
+    )
+  })
+}
+
+async function runTiered(
+  options: TieredRunOptions,
+  config: TierConfig,
+  timeoutMs: number,
+  isAggregate: boolean,
+  canSample: boolean,
+): Promise<TieredRunOutcome> {
+  const { tier, input } = options
   const release = await acquireReportSlot({ tier, tenantId: input.tenantId, userId: input.userId, signal: input.signal }, config)
   try {
     let estimateRows: number | null = null

@@ -7,7 +7,7 @@ import { loadDataset } from '../../../../lib/datasets-registry'
 import { type ExecutionInput } from '../../../../lib/execute'
 import { dispatchAsyncRun } from '../../../../lib/async-run'
 import { FieldAclDeniedError } from '../../../../lib/field-redact'
-import { executeReportCached, peekReportCache, resolveCacheTtlMs, resolveReportsCache } from '../../../../lib/result-cache'
+import { executeReportCached, peekReportCache, resolveCacheTtlMs, resolveReportsCache, tieredRunShareKey } from '../../../../lib/result-cache'
 import { findMissingBoundParams, type EmbedBindings } from '../../../../lib/embed-spots'
 import { embedVisibleToUser } from '../../../../lib/embed-access'
 import { canRunReport, loadScopedEmbed, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
@@ -178,6 +178,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     const outcome = await runInTier({
       tier,
       input: executionInput,
+      ...(readCache ? { shareKey: tieredRunShareKey(tier, executionInput, { reportId: report.id, dataset }) } : {}),
       ...(readCache
         ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: readCache, refresh, reportId: report.id, dataset }) }
         : {}),

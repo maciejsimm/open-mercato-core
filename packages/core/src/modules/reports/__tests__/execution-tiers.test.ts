@@ -220,6 +220,28 @@ describe('runInTier', () => {
     expect(execute.mock.calls[1][0].sampleRows).toBe(50_000)
   })
 
+  it('concurrent runs with one share key run once, beyond the tenant slot limit', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const execute = jest.fn(async () => { await gate; return ok })
+    const runs = Array.from({ length: 20 }, () =>
+      runInTier({ tier: 'interactive', input: input(), execute, config, shareKey: 'interactive:tile-a', estimate: async () => null }),
+    )
+    release()
+    const outcomes = await Promise.all(runs)
+    expect(execute).toHaveBeenCalledTimes(1)
+    for (const outcome of outcomes) expect(outcome).toMatchObject({ status: 'ok', result: ok })
+  })
+
+  it('a follower runs on its own when the shared run fails', async () => {
+    const execute = jest.fn().mockRejectedValueOnce(new Error('leader aborted')).mockResolvedValue(ok)
+    const leader = runInTier({ tier: 'run', input: input(), execute, config, shareKey: 'run:tile-b', estimate: async () => null })
+    const follower = runInTier({ tier: 'run', input: input(), execute, config, shareKey: 'run:tile-b', estimate: async () => null })
+    await expect(leader).rejects.toThrow('leader aborted')
+    await expect(follower).resolves.toMatchObject({ status: 'ok', result: ok })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
   it('interactive embeds/tiles (no sample) answer too_heavy straight away', async () => {
     const execute = jest.fn()
     const outcome = await runInTier({ tier: 'interactive', input: input(), execute, config, estimate: async () => ({ scanRows: 3_000_000, seqScans: [] }) })

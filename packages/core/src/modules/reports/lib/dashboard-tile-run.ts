@@ -7,7 +7,7 @@ import type { ReportsAccess } from './access'
 import type { AggregateDeps } from './sql/aggregate'
 import { loadDataset } from './datasets-registry'
 import { FieldAclDeniedError } from './field-redact'
-import { executeReportCached, peekReportCache, resolveCacheTtlMs, type ReportsCacheService } from './result-cache'
+import { executeReportCached, peekReportCache, resolveCacheTtlMs, tieredRunShareKey, type ReportsCacheService } from './result-cache'
 import { runInTier, type TieredRunOutcome } from './tiered-run'
 import { readMaterializedResult } from './materialize'
 import { getMaterializeRefreshQueue } from './queues'
@@ -193,6 +193,7 @@ async function execute(
   return runInTier({
     tier: ctx.tier,
     input: full,
+    ...(peekCache ? { shareKey: tieredRunShareKey(ctx.tier, full, { reportId: cache.reportId, dataset: input.dataset }) } : {}),
     ...(peekCache
       ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: peekCache, refresh: ctx.refresh, reportId: cache.reportId, dataset: input.dataset }) }
       : {}),

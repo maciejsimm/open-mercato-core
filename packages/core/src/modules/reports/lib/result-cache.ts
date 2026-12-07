@@ -266,6 +266,18 @@ async function readCachedResult(cache: ReportsCacheService, key: string): Promis
   return null
 }
 
+/**
+ * Share key for `runInTier`: the tier plus the result cache key, so only
+ * callers that would read the same cached result share a run.
+ */
+export function tieredRunShareKey(
+  tier: string,
+  input: ExecutionInput,
+  options: Pick<CachedExecuteOptions, 'reportId' | 'dataset' | 'joinedDatasets'>,
+): string {
+  return `${tier}:${resultCacheKey(input, options)}`
+}
+
 function resultCacheKey(
   input: ExecutionInput,
   options: Pick<CachedExecuteOptions, 'reportId' | 'dataset' | 'joinedDatasets'>,
