@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -50,6 +50,48 @@ const shareEvents: CrudEventsConfig<ReportFolderShare> = {
   }),
 }
 
+/** Upper bound of the parent walk: a folder tree deeper than this is treated as a cycle. */
+const MAX_FOLDER_DEPTH = 64
+
+/**
+ * A parent folder must exist in the caller's tenant and organization (404),
+ * be editable by the caller (403: another user's private folder, or a public
+ * folder for a non-admin), and have the same kind as the child (400: the UI
+ * nests private folders in private ones and public in public). On a move,
+ * the parent must not be the folder itself or one of its descendants (409).
+ */
+export async function assertParentFolderAllowed(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  input: { parentFolderId: string; kind: string; folderId?: string },
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const { folder: parent, acl } = await loadAclContext(ctx, em, input.parentFolderId, scope.tenantId, scope.organizationId)
+  if (!canEditFolder(parent, acl)) {
+    throw new CrudHttpError(403, { error: 'You cannot add folders to the parent folder', code: 'parent_folder_forbidden' })
+  }
+  if (parent.kind !== input.kind) {
+    throw new CrudHttpError(400, { error: 'A folder must have the same visibility as its parent folder', code: 'parent_folder_kind_mismatch' })
+  }
+  if (!input.folderId) return
+  let currentId: string | null = parent.id
+  for (let depth = 0; currentId && depth <= MAX_FOLDER_DEPTH; depth += 1) {
+    if (currentId === input.folderId) {
+      throw new CrudHttpError(409, { error: 'A folder cannot be moved into itself or one of its subfolders', code: 'folder_cycle' })
+    }
+    const current: ReportFolder | null = await em.findOne(ReportFolder, {
+      id: currentId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      deletedAt: null,
+    } as Record<string, unknown>)
+    currentId = current?.parentFolderId ?? null
+    if (depth === MAX_FOLDER_DEPTH && currentId) {
+      throw new CrudHttpError(409, { error: 'The folder tree is too deep', code: 'folder_cycle' })
+    }
+  }
+}
+
 const createFolderCommand: CommandHandler<FolderCreateInput, { folderId: string }> = {
   id: 'reports.folder.create',
   async execute(rawInput, ctx) {
@@ -65,6 +107,9 @@ const createFolderCommand: CommandHandler<FolderCreateInput, { folderId: string 
       }
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    if (input.parentFolderId) {
+      await assertParentFolderAllowed(ctx, em, { parentFolderId: input.parentFolderId, kind: input.kind }, { tenantId, organizationId })
+    }
     const folder = em.create(ReportFolder, {
       organizationId,
       tenantId,
@@ -116,6 +161,14 @@ const updateFolderCommand: CommandHandler<FolderUpdateInput, { folderId: string 
       acl,
     )) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    if (input.parentFolderId && input.parentFolderId !== folder.parentFolderId) {
+      await assertParentFolderAllowed(
+        ctx,
+        em,
+        { parentFolderId: input.parentFolderId, kind: folder.kind, folderId: folder.id },
+        { tenantId, organizationId },
+      )
     }
     if (input.name !== undefined) folder.name = input.name
     if (input.parentFolderId !== undefined) folder.parentFolderId = input.parentFolderId
