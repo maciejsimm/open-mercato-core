@@ -37,6 +37,8 @@ export const datasets = [
     requiredFeatures: ['sales.orders.view'],
     // No per-user row rule on this entity: users with the same features see the same rows.
     rowScope: 'organization',
+    // Columns with an index behind the organization / tenant scope (sales data/entities.ts).
+    indexedFields: ['placed_at', 'status', 'fulfillment_status', 'payment_status', 'order_number', 'customer_entity_id'],
     fields: [
       { key: 'id', labelKey: 'sales.reports.fields.order.id', kind: 'id' },
       {
