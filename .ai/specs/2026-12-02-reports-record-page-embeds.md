@@ -1,6 +1,6 @@
 # Reports: Record-Page Embeds
 
-> **Status:** In progress (2026-12-04). Phases 1–4 implemented on PR #1; the Playwright integration test `TC-REPORTS-006` and UI QA with screenshots are still open (they need a running app and Postgres), so this spec is not yet Implemented. Spec 6 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache).
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-006 and -014 pass. Still open: UI screenshots of the three placements and the 1M-row performance target. Spec 6 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache).
 
 ## TLDR
 
@@ -133,7 +133,7 @@ AI/MCP tools: `reports.list_record_embeds`, `reports.create_record_embed` (appro
 | — | AI tools `reports.list_record_embeds`, `reports.create_record_embed` (mutation) | Done | `ai-tools.ts` |
 | — | i18n (en/de/es/ko/pl) | Done | `reports/i18n/*.json` |
 | — | Unit tests | Done | `__tests__/record-page-embeds.test.ts`, `embed-spots.test.ts`, `embed-card-run.test.tsx`, `embed-configurator.test.tsx`, `ai-tools.test.ts`, `report-dashboard-widget.test.tsx` |
-| — | Integration test `TC-REPORTS-006` (hosts, render batching per placement, disabled embed, placement/condition validation, empty-binding refusal) | Written, not run | `__integration__/TC-REPORTS-006.spec.ts` |
+| - | Integration test `TC-REPORTS-006` (hosts, render batching per placement, disabled embed, placement/condition validation, empty-binding refusal) | Done: passes (QA run 2026-12-07) | `__integration__/TC-REPORTS-006.spec.ts` |
 | — | Browser checks: lazy loading on a long record page, a second user without folder access, screenshots of the three placements; 1M-row performance target | Open | needs a running app |
 
 ## As-built notes

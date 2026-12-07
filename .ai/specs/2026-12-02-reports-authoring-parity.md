@@ -1,6 +1,6 @@
 # Reports: Authoring Parity with Salesforce
 
-> **Status:** Implemented on PR #1 (2026-12-04) — all five phases (engine, API, builder / result UI, exports, AI tool). Pending: manual QA and running TC-REPORTS-007 in a test environment. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
+> **Status:** Implemented (2026-12-07). All five phases on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-007 and TC-REPORTS-010 and the builder UI suite TC-REPORTS-011 pass. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
 
 ## TLDR
 

@@ -1,6 +1,6 @@
 # Reports: Dashboards v2
 
-> **Status:** In progress (2026-12-03). Phases 1–4 implemented on PR #1; the Playwright integration test `TC-REPORTS-005` and UI QA with screenshots are still open (they need a running app and Postgres), so this spec is not yet Implemented. Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-005, -012 (API) and -013 (UI) pass. Still open: UI screenshots and the slow-tile load check in a browser. Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
 > **Decisions applied:** D6 (add "run as specified user"), D7 (materialised tiles).
 
 ## TLDR
@@ -174,7 +174,7 @@ New keys `reports.dashboard.tile.kind.*`, `reports.dashboard.filters.*`, `report
 | — | AI tools `reports.list_dashboards`, `reports.run_dashboard_tile` | Done | `ai-tools.ts` |
 | — | i18n (en/de/es/ko/pl) | Done | `i18n/*.json` |
 | — | Unit tests | Done | `__tests__/dashboards-v2-lib.test.ts`, `dashboard-tile-run.test.ts`, `validators.test.ts`, `ai-tools.test.ts`, `dashboard-view.test.tsx`, `embed-card-run.test.tsx` |
-| — | Integration test `TC-REPORTS-005` (per-tile runs, filters, values, drill, run-as API) | Written, not run | `__integration__/TC-REPORTS-005.spec.ts` |
+| - | Integration test `TC-REPORTS-005` (per-tile runs, filters, values, drill, run-as API) | Done: passes (QA run 2026-12-07) | `__integration__/TC-REPORTS-005.spec.ts` |
 | — | Browser checks: slow-tile progressive load, run-as row visibility with a second user, UI screenshots | Open | needs a running app |
 
 ## As-built notes

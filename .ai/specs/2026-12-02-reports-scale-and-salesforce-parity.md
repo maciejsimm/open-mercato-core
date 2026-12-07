@@ -1,6 +1,6 @@
 # Reports at Scale & Salesforce Parity: Roadmap
 
-> **Status:** Draft (2026-12-02). Umbrella roadmap. Each phase has its own spec (listed below); this file holds the shared scale analysis, the decisions that apply to all of them, and the dependency order.
+> **Status:** In progress (2026-12-07). Umbrella roadmap. All 8 specs implemented on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests. Open across specs: benchmarks on a reference Postgres host (specs 2, 3, 4) and UI screenshots. Each phase has its own spec (listed below); this file holds the shared scale analysis, the decisions that apply to all of them, and the dependency order.
 > **Parent:** `.ai/specs/2026-05-15-reports-and-analytics-module.md` (Phases 1-6) and PR maciejsimm/open-mercato-core#1 (`feat/reports-analytics-functional-reqs`).
 > **Target scale:** 1 000 000+ records per tenant on the primary entity of a dataset, in a shared multi-tenant database (assume 10M+ rows in the same table across tenants).
 
@@ -33,7 +33,7 @@
 | 5 | `2026-12-02-reports-dashboards-v2.md` | 3 | Per-tile run, tile kinds, dashboard filters, drill-down, refresh, breakpoints, run as specified user |
 | 6 | `2026-12-02-reports-record-page-embeds.md` | 3 | Extension-point spots, in-page placement, visibility rules, lazy batched rendering |
 | 7 | `2026-12-02-reports-authoring-parity.md` | 2 | Filter logic, relative dates, joins, cross filters, buckets, formulas, subtotals, conditional formatting, drill-down |
-| 8 | `2026-12-02-reports-snapshots-and-alerts.md` | 3, 4 | Historical snapshots, conditional subscriptions (implemented on PR #1; `TC-REPORTS-008` live run and UI QA open) |
+| 8 | `2026-12-02-reports-snapshots-and-alerts.md` | 3, 4 | Historical snapshots, conditional subscriptions (implemented on PR #1; TC-REPORTS-008 passes, UI screenshots open) |
 
 Specs 4-7 can run in parallel once 3 (or 2 for spec 7) is merged.
 

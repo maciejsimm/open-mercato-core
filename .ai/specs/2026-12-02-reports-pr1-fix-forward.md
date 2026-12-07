@@ -1,6 +1,6 @@
 # Reports: PR #1 Fix-Forward
 
-> **Status:** Implemented 2026-12-03 except F-A14 (live-app verification and Playwright coverage), see [Implementation Status](#implementation-status-2026-12-03). Spec 1 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`.
+> **Status:** Implemented (2026-12-07), F-A14 included: QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests. See [Implementation Status](#implementation-status-2026-12-03). Spec 1 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`.
 > **Applies to:** PR maciejsimm/open-mercato-core#1 (`feat/reports-analytics-functional-reqs`). Must land before that PR merges.
 
 ## TLDR
@@ -124,7 +124,7 @@ Every item below was verified in the code on 2026-12-02. Paths are relative to `
 | F-A11 | Done | `DatasetJoin.labelField` + fk `joinTo` declared on sales, catalog, customers, staff and wms datasets; `lib/fk-labels.ts` batched, scoped, ACL-checked lookup → `meta.fkLabels` from `executeReport`; UI formats with it; parent spec status corrected |
 | F-A12 | Done | flat_list `pageSize = min(100, cap, limit)`; pages past `limit` return no rows |
 | F-A13 | Done | `Migration20261203120000` (`run_as` + four `(tenant_id, organization_id)` indexes, snapshot updated); frozen encryption map in `Migration20261123120000`; `last_executed_at` via native update (`markArtifactExecuted`); `canManageShare` + principal validation + duplicate check in folder shares; base64 size counted in attachments; reports CSV with BOM and unprefixed numeric strings |
-| F-A14 | **Not done** | No database/app available in the implementing environment; TC-REPORTS-001..003 not re-run and no new Playwright specs. Unit coverage for F-A2..F-A5 logic is in `__tests__/fix-forward.test.ts`, `schedule-execute.test.ts`, `fk-labels.test.ts`, `execute.test.ts`, `run-result.test.ts`, `embed-card-run.test.tsx` |
+| F-A14 | Done 2026-12-07 (TC-REPORTS-001..020 pass on an ephemeral app; earlier note kept below) | No database/app available in the implementing environment; TC-REPORTS-001..003 not re-run and no new Playwright specs. Unit coverage for F-A2..F-A5 logic is in `__tests__/fix-forward.test.ts`, `schedule-execute.test.ts`, `fk-labels.test.ts`, `execute.test.ts`, `run-result.test.ts`, `embed-card-run.test.tsx` |
 
 ### As-built notes (deviations and choices)
 

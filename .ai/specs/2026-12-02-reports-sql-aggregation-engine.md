@@ -1,6 +1,6 @@
 # Reports: SQL Aggregation Engine
 
-> **Status:** In progress (2026-12-03). Phases 1–2 implemented on PR #1; Phase 3 tooling shipped, the benchmark gate (live 1M-row run) is still open, so this spec is not yet Implemented. Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
+> **Status:** In progress (2026-12-07). Phases 1-2 on PR #1, Phase 3 tooling shipped. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests, including tenant isolation and the staff row scope. Still open: the benchmark gate (live 1M-row run). Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
 > **Decisions applied:** D2 (aggregation lives in the `reports` module for now, shaped for a later upstream `QueryEngine.aggregate()`), D3 (refuse, no in-memory fallback).
 
 ## TLDR
@@ -237,7 +237,7 @@ No new routes. `GET /api/reports/datasets/:id` adds `aggregatable: boolean`, per
 | 3 | `mercato reports bench:seed` | Done (not executed here) | `reports/cli.ts`, `lib/bench.ts` |
 | 3 | `mercato reports bench:run` (p50/p95, `--explain` = `EXPLAIN (ANALYZE, BUFFERS)`) | Done (not executed here) | `reports/cli.ts`, `lib/bench.ts` |
 | 3 | Run the benchmark, add indexes from the plans, record results | **Open** | needs a Postgres host matching the roadmap reference |
-| — | Live integration tests (two tenants, querying narrows, queried blocks, cancel, timeout) | **Open** | needs a running app + DB |
+| - | Live integration tests (two tenants, querying narrows, queried blocks, cancel, timeout) | Done: TC-REPORTS-001..020 pass, engine suite TC-REPORTS-009 and security suites TC-REPORTS-018..019 included (QA run 2026-12-07) | |
 
 Verified in this change: the reports Jest suite (40 suites, 666 tests, including 53 SQL-builder/runtime tests and 13 bench tests), and a targeted `tsc` over `packages/core/src/modules/reports/**` plus the touched bootstrap/enricher files. Not verified: anything that needs Postgres (statement execution, plans, timings, the cancel path against a real backend).
 

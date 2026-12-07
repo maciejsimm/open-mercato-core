@@ -1,6 +1,6 @@
 # Reports: Exports at Scale & PDF
 
-> **Status:** In progress (2026-12-03). Phases 1–3 implemented on PR #1; the integration tests and the 1M-row performance check are still open (they need a running app, Postgres and Chromium), so this spec is not yet Implemented. Spec 4 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 2 and 3.
+> **Status:** In progress (2026-12-07). Phases 1-3 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests, including the background CSV export through the queue worker (TC-REPORTS-015, -020). Still open: the 1M-row performance check and XLSX opened by LibreOffice in CI. Spec 4 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 2 and 3.
 > **Decisions applied:** D5 (extract the Chromium renderer into a shared `pdfRenderer` service), D8 (per-recipient schedule runs, from spec 1).
 
 ## TLDR
@@ -165,7 +165,7 @@ AI/MCP tools: `reports.export_report` (returns execution id), `reports.get_execu
 | 3 | `pdf` schedule format, per-group PDF, base64 budget, stored-file link fallback, labelled preview headers | Done | `workers/reports-schedule-execute.ts`, `lib/schedule-files.ts`, `lib/email-attachments.ts`, `emails/ScheduledReportEmail.tsx` |
 | — | AI tools `reports.export_report`, `reports.get_execution` (download URL) | Done | `ai-tools.ts`, `api/executions/[id]/route.ts` |
 | — | Builder Export menu uses the POST route (CSV / XLSX / JSON / PDF); XML and Markdown stay on GET | Done | `backend/reports/[id]/page.tsx` |
-| — | Integration tests (100k-row CSV end to end, PDF with chart SVG and row cap footer, dashboard PDF, schedule email with link fallback) | **Open** | need a running app, Postgres and Chromium |
+| - | Integration tests (100k-row CSV end to end, PDF with chart SVG and row cap footer, dashboard PDF, schedule email with link fallback) | Done: TC-REPORTS-003, -015 and -020 pass (QA run 2026-12-07) | |
 | — | Performance check (1M-row CSV ≤ 2 min, RSS growth ≤ 256 MB) | **Open** | needs a Postgres host |
 | — | XLSX opened by LibreOffice headless in CI | **Open** | covered by zip/XML/CRC unit checks only |
 

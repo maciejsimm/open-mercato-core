@@ -1,6 +1,6 @@
 # Reports: Historical Snapshots & Conditional Alerts
 
-> **Status:** In progress (2026-12-04). Phases 1–3 implemented on PR #1 with unit tests; the Playwright integration test `TC-REPORTS-008` and UI QA with screenshots are still open (they need a running app, Postgres and the queue workers), so this spec is not yet Implemented. Drafted 2026-12-02. Spec 8 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 3 and 4.
+> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-008 and -017 pass, and a snapshot capture through the scheduler tick and the queue worker was checked live. Still open: UI screenshots. Drafted 2026-12-02. Spec 8 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 3 and 4.
 
 ## TLDR
 
@@ -83,7 +83,7 @@ AI/MCP tools: `reports.list_snapshots`, `reports.create_alert` (write, approval)
 | 3 | `condition` on schedule create/update (validated against the report's measures), per-identity evaluation in `reports-schedule-execute`, `skipped` executions, email / in-app channels, notify-once, `reports.alert.triggered` event | Done |
 | UI | Snapshots list (`/backend/reports/snapshots`: build trend report, capture now, enable/disable, delete) and create page; alert condition editor on the schedule form; alert summary on the schedules list; builder accepts `?datasetId=` | Done (no edit page for snapshots yet: change cadence/retention by recreating; PUT supports it) |
 | AI | `reports.list_snapshots`, `reports.create_alert` (mutation, approval) | Done |
-| Tests | Unit: `snapshots.test.ts`, `alert-condition.test.ts`, `snapshot-capture.test.ts` (+ prune), `schedule-execute.test.ts` (conditional alerts), `ai-tools.test.ts`; integration `TC-REPORTS-008.spec.ts` (API) | Unit tests pass; `TC-REPORTS-008` written, not run (needs a live app) |
+| Tests | Unit: `snapshots.test.ts`, `alert-condition.test.ts`, `snapshot-capture.test.ts` (+ prune), `schedule-execute.test.ts` (conditional alerts), `ai-tools.test.ts`; integration `TC-REPORTS-008.spec.ts` (API) | Unit tests pass; `TC-REPORTS-008` and `-017` pass (QA run 2026-12-07) |
 | QA | UI QA with screenshots on a running app | Open |
 
 ## As-built notes

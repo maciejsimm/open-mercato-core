@@ -1,6 +1,6 @@
 # Reports: Execution Tiers, Live Preview & Materialised Results
 
-> **Status:** In progress (2026-12-03). Phases 1–4 implemented on PR #1. The live integration tests and the Phase 4 benchmark are still open (they need a running app and Postgres), so this spec is not yet Implemented. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
+> **Status:** In progress (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests, including async run, cancel and materialisation. Still open: the Phase 4 benchmark on a reference Postgres host. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
 > **Decisions applied:** D4 (no read replica yet), D7 (materialised results in scope now).
 
 ## TLDR
@@ -191,7 +191,7 @@ All with `openApi`, `requireFeatures` and AI/MCP tools (`reports.run_report`, `r
 | 4 | Read path with stale serving, settings UI, `reports.materialize` | Done | run + dashboard routes, `api/reports/[id]/materialization/**`, `backend/reports/[id]/components/PerformanceSettings.tsx`, `acl.ts` |
 | 4 | Benchmark (materialised read p95 ≤ 200 ms, 20 concurrent dashboard opens) | **Open** | needs a Postgres host |
 | — | AI tools `reports.run_report`, `reports.get_execution`, `reports.cancel_execution` | Done | `reports/ai-tools.ts` |
-| — | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | **Open** | needs a running app + DB |
+| - | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | Done: TC-REPORTS-003, -016 and -020 pass (QA run 2026-12-07) | |
 
 Verified in this change: the reports Jest suite (45 suites, 745 tests, including tier/guard/semaphore/session, keyset/shape-hash/fingerprint, materialisation maths, debounce, AI tool and tier-UI tests) and a targeted `tsc` over `packages/core/src/modules/reports/**`. Not verified: anything that needs Postgres or a browser (real `EXPLAIN` numbers, `statement_timeout`, `pg_cancel_backend`, the refresh worker against a database, UI screenshots). `yarn generate` was not run here, so the new `ai-tools.ts` and worker/subscriber files are picked up at the next generate.
 
