@@ -1674,16 +1674,14 @@ type BuilderHeaderProps = {
   t: ReturnType<typeof useT>
 }
 
-type ExportFileFormat = 'csv' | 'xlsx' | 'json' | 'pdf'
+type ExportFileFormat = 'csv' | 'xlsx' | 'json' | 'pdf' | 'xml' | 'markdown'
 
+/** Every format goes through `POST /export` (XML and Markdown are served for small results only). */
 const EXPORT_FILE_FORMATS: Array<{ value: ExportFileFormat; labelKey: string; fallback: string }> = [
   { value: 'csv', labelKey: 'reports.detail.actions.exportCsv', fallback: 'Export CSV' },
   { value: 'xlsx', labelKey: 'reports.detail.actions.exportXlsx', fallback: 'Export Excel (XLSX)' },
   { value: 'json', labelKey: 'reports.detail.actions.exportJson', fallback: 'Export JSON' },
   { value: 'pdf', labelKey: 'reports.detail.actions.exportPdf', fallback: 'Export PDF' },
-]
-
-const EXPORT_FORMATS: Array<{ value: 'xml' | 'markdown'; labelKey: string; fallback: string }> = [
   { value: 'xml', labelKey: 'reports.detail.actions.exportXml', fallback: 'Export XML' },
   { value: 'markdown', labelKey: 'reports.detail.actions.exportMarkdown', fallback: 'Export Markdown' },
 ]
@@ -1778,20 +1776,6 @@ function BuilderHeader({
                     </Button>
                   </li>
                 ))}
-                {EXPORT_FORMATS.map((fmt) => {
-                  const href = `/api/reports/reports/${encodeURIComponent(report.id)}/export?format=${fmt.value}`
-                  return (
-                    <li key={fmt.value}>
-                      <a
-                        href={href}
-                        className="block w-full rounded-sm px-3 py-1.5 text-left text-sm hover:bg-muted"
-                        onClick={() => setExportOpen(false)}
-                      >
-                        {t(fmt.labelKey, fmt.fallback)}
-                      </a>
-                    </li>
-                  )
-                })}
               </ul>
             </div>
           ) : null}

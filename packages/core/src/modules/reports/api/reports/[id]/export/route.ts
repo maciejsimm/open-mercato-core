@@ -4,20 +4,19 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
-import { Report, ReportFolder, ReportFolderShare } from '../../../../data/entities'
 import { loadDataset } from '../../../../lib/datasets-registry'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
 import { detectLocale, loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import {
-  REPORT_EXPORT_FORMATS,
   REPORT_FILE_FORMATS,
+  isReportFileFormat,
   normalizeReportExportFormat,
   normalizeReportFileFormat,
   reportExportFilename,
-  runReportExport,
   serializeReportResult,
   type ExportTranslate,
+  type ReportExportFormat,
   type ReportFileFormat,
   type ReportSerializedExport,
 } from '../../../../lib/export'
@@ -30,7 +29,6 @@ import { isAggregateUserError } from '../../../../lib/sql/errors'
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from '../../../../lib/field-redact'
 import { runErrorResponse } from '../../../../lib/run-errors'
 import { canRunReport, loadScopedReport, markArtifactExecuted } from '../../../../lib/report-access'
-import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../../../lib/folder-acl'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -57,18 +55,39 @@ function isValidTimeZone(value: string | undefined): value is string {
   }
 }
 
+/** Formats served only from the small sync path (no background writer exists for them). */
+type SyncOnlyFormat = Exclude<ReportExportFormat, ReportFileFormat>
+type RouteExportFormat = ReportFileFormat | SyncOnlyFormat
+
+function normalizeRouteExportFormat(raw: unknown): RouteExportFormat | null {
+  return normalizeReportFileFormat(raw) ?? normalizeReportExportFormat(raw)
+}
+
+function unsupportedFormatResponse(raw: string): NextResponse {
+  return NextResponse.json(
+    {
+      error: {
+        code: 'REPORT_EXPORT_FORMAT_UNSUPPORTED',
+        message: `Format '${raw}' is not supported. Supported: ${[...REPORT_FILE_FORMATS, 'xml', 'markdown'].join(', ')}.`,
+      },
+    },
+    { status: 400 },
+  )
+}
+
 /**
- * Primary export route. Small CSV / XLSX / JSON results (one page, ≤ 1 MB)
- * return the file at once; everything else — and every PDF — runs in the
- * `reports-export-build` worker: 202 `{ executionId, progressJobId }`, a
- * `ProgressJob` in the top bar, and a `reports.export_ready` notification
- * linking to `GET /api/reports/executions/:id/download`.
+ * Primary export route. Small CSV / XLSX / JSON / XML / Markdown results (one
+ * page, at most 1 MB) return the file at once; larger CSV / XLSX / JSON
+ * results, and every PDF, run in the `reports-export-build` worker: 202
+ * `{ executionId, progressJobId }`, a `ProgressJob` in the top bar, and a
+ * `reports.export_ready` notification linking to
+ * `GET /api/reports/executions/:id/download`. XML and Markdown have no
+ * background writer: above the sync size they answer 400
+ * `REPORT_EXPORT_TOO_LARGE`.
  */
 export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   const reportId = ctx.params?.id
-  if (!reportId || !z.string().uuid().safeParse(reportId).success) {
-    return NextResponse.json({ error: { code: 'REPORT_NOT_FOUND', message: 'Report not found' } }, { status: 404 })
-  }
+  if (!reportId || !z.string().uuid().safeParse(reportId).success) return reportNotFound()
   let raw: unknown = {}
   try {
     raw = await req.json()
@@ -79,25 +98,36 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   if (!parsed.success) {
     return NextResponse.json({ error: { code: 'BAD_REQUEST', message: 'Invalid export body' } }, { status: 400 })
   }
-  const format = normalizeReportFileFormat(parsed.data.format)
-  if (!format) {
-    return NextResponse.json(
-      {
-        error: {
-          code: 'REPORT_EXPORT_FORMAT_UNSUPPORTED',
-          message: `Format '${parsed.data.format}' is not supported. Supported: ${REPORT_FILE_FORMATS.join(', ')}.`,
-        },
-      },
-      { status: 400 },
-    )
-  }
+  const format = normalizeRouteExportFormat(parsed.data.format)
+  if (!format) return unsupportedFormatResponse(parsed.data.format)
+  return exportReport(req, {
+    reportId,
+    format,
+    params: parsed.data.params ?? {},
+    mode: parsed.data.mode,
+    timeZone: isValidTimeZone(parsed.data.timeZone) ? parsed.data.timeZone : 'UTC',
+  })
+}
+
+function reportNotFound(): NextResponse {
+  return NextResponse.json({ error: { code: 'REPORT_NOT_FOUND', message: 'Report not found' } }, { status: 404 })
+}
+
+/**
+ * Shared by POST and the legacy GET: access checks, the bounded sync path,
+ * then the background export. A request never reads more than one page of a
+ * report, so it cannot hold the connection for minutes on a large report.
+ */
+async function exportReport(
+  req: Request,
+  input: { reportId: string; format: RouteExportFormat; params: Record<string, unknown>; mode?: 'auto' | 'async'; timeZone: string },
+): Promise<Response> {
+  const { format, params, timeZone } = input
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
   const { access, container, em } = resolved
-  const report = await loadScopedReport(em, reportId, access)
-  if (!report) {
-    return NextResponse.json({ error: { code: 'REPORT_NOT_FOUND', message: 'Report not found' } }, { status: 404 })
-  }
+  const report = await loadScopedReport(em, input.reportId, access)
+  if (!report) return reportNotFound()
   if (!(await canRunReport(em, report, access))) {
     return NextResponse.json(
       { error: { code: 'REPORT_FOLDER_FORBIDDEN', message: 'You do not have access to this report' } },
@@ -113,13 +143,11 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
   }
   const definition = report.definitionJson as ReportDefinition
   const parameterDefs = (report.parametersJson as ParameterDef[] | undefined) ?? undefined
-  const params = parsed.data.params ?? {}
   const locale = await detectLocale()
-  const timeZone = isValidTimeZone(parsed.data.timeZone) ? parsed.data.timeZone : 'UTC'
 
   try {
     validateDefinitionAgainstAcl(definition, dataset, access.userFeatures)
-    if (format !== 'pdf' && parsed.data.mode !== 'async') {
+    if (format !== 'pdf' && (input.mode !== 'async' || !isReportFileFormat(format))) {
       const small = await trySmallSyncExport({
         queryEngine: container.resolve('queryEngine') as QueryEngine,
         dataset,
@@ -169,6 +197,17 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     }
   }
 
+  if (!isReportFileFormat(format)) {
+    return NextResponse.json(
+      {
+        error: {
+          code: 'REPORT_EXPORT_TOO_LARGE',
+          message: `The result is too large for a direct ${format} export. Export it as CSV, XLSX or JSON instead.`,
+        },
+      },
+      { status: 400 },
+    )
+  }
   const dispatched = await dispatchExport({
     em,
     access,
@@ -197,7 +236,7 @@ async function trySmallSyncExport(input: {
   access: ReportsAccess
   em: EntityManager
   container: AggregateDeps['container']
-  format: Exclude<ReportFileFormat, 'pdf'>
+  format: Exclude<RouteExportFormat, 'pdf'>
   sheetName: string
   translate: ExportTranslate
   timeZone: string
@@ -228,163 +267,27 @@ async function trySmallSyncExport(input: {
 }
 
 
-const paramsQuerySchema = z.record(z.string(), z.string()).optional()
-
+/**
+ * Legacy export by link. Same contract as POST with the parameters taken from
+ * the query string (every key but `format`): small results come back as the
+ * file, larger CSV / XLSX / JSON results answer 202 and export in the
+ * background. It used to read up to the in-memory cap in the request (minutes
+ * on a large report, then a truncated file).
+ */
 export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   const reportId = ctx.params?.id
-  if (!reportId) {
-    return NextResponse.json(
-      { error: { code: 'BAD_REQUEST', message: 'report id is required' } },
-      { status: 400 },
-    )
-  }
-
+  if (!reportId || !z.string().uuid().safeParse(reportId).success) return reportNotFound()
   const url = new URL(req.url)
   const rawFormat = url.searchParams.get('format')
-  const format = rawFormat ? normalizeReportExportFormat(rawFormat) : 'csv'
-  if (!format) {
-    return NextResponse.json(
-      {
-        error: {
-          code: 'REPORT_EXPORT_FORMAT_UNSUPPORTED',
-          message: `Format '${rawFormat}' is not supported. Supported: ${REPORT_EXPORT_FORMATS.join(', ')}.`,
-        },
-      },
-      { status: 400 },
-    )
-  }
-
-  // Collect parameter values from the query string (everything that is not
-  // `format`). The convention matches the run route's body-shaped params map.
+  const format = rawFormat ? normalizeRouteExportFormat(rawFormat) : 'csv'
+  if (!format) return unsupportedFormatResponse(rawFormat ?? '')
+  if (format === 'pdf') return unsupportedFormatResponse('pdf')
   const params: Record<string, unknown> = {}
   for (const [key, value] of url.searchParams.entries()) {
     if (key === 'format') continue
     params[key] = value
   }
-  // Validate shape — schema is opt-in, this stays best-effort tolerant.
-  paramsQuerySchema.safeParse(params)
-
-  const resolved = await resolveReportsRequestAccess(req)
-  if (!resolved.ok) return resolved.response
-  const { auth, access, container, em } = resolved
-  const organizationId = access.organizationId
-
-
-  const userFeatures = access.userFeatures
-
-  const report = await em.findOne(Report, {
-    id: reportId,
-    tenantId: access.tenantId,
-    organizationId,
-    deletedAt: null,
-  } as Record<string, unknown>)
-  if (!report) {
-    return NextResponse.json(
-      { error: { code: 'REPORT_NOT_FOUND', message: 'Report not found' } },
-      { status: 404 },
-    )
-  }
-
-  const folder = await em.findOne(ReportFolder, {
-    id: report.folderId,
-    tenantId: access.tenantId,
-    organizationId,
-    deletedAt: null,
-  } as Record<string, unknown>)
-  if (!folder) {
-    return NextResponse.json(
-      { error: { code: 'REPORT_FOLDER_FORBIDDEN', message: 'Folder not found' } },
-      { status: 403 },
-    )
-  }
-  const shares = await em.find(ReportFolderShare, { folderId: folder.id } as Record<string, unknown>)
-  const aclCtx: FolderAclContext = {
-    userId: access.userId,
-    roleIds: access.roleIds,
-    userFeatures,
-    shares: shares.map((s) => ({
-      id: s.id,
-      folderId: s.folderId,
-      principalType: s.principalType,
-      principalId: s.principalId,
-      permission: s.permission,
-    })),
-  }
-  const folderRec = {
-    id: folder.id,
-    kind: folder.kind,
-    ownerUserId: folder.ownerUserId ?? null,
-    organizationId: folder.organizationId,
-    tenantId: folder.tenantId,
-  }
-  if (
-    !canViewFolder(folderRec, aclCtx) ||
-    !resolveArtifactPermission({ folder: folderRec, artifactOwnerUserId: report.ownerUserId, ctx: aclCtx })
-  ) {
-    return NextResponse.json(
-      { error: { code: 'REPORT_FOLDER_FORBIDDEN', message: 'You do not have access to this report' } },
-      { status: 403 },
-    )
-  }
-
-  const dataset = await loadDataset(report.datasetId, userFeatures, { em, access })
-  if (!dataset) {
-    return NextResponse.json(
-      { error: { code: 'REPORT_DATASET_NOT_FOUND', message: `Dataset '${report.datasetId}' not found or not visible` } },
-      { status: 404 },
-    )
-  }
-
-  const definition = report.definitionJson as ReportDefinition
-  const parameterDefs = (report.parametersJson as ParameterDef[] | undefined) ?? undefined
-
-  const queryEngine = container.resolve('queryEngine') as QueryEngine
-  try {
-    const artifact = await runReportExport(
-      queryEngine,
-      {
-        dataset,
-        definition,
-        userFeatures,
-        userId: access.userId,
-        tenantId: access.tenantId,
-        organizationId,
-        params,
-        parameterDefs,
-        aggregateDeps: { em, container },
-      },
-      format,
-    )
-    await markArtifactExecuted(em, 'report', report.id, access)
-    const filename = reportExportFilename(report.name || `report_${report.id.slice(0, 8)}`, format)
-    return new NextResponse(typeof artifact.body === 'string' ? artifact.body : new Uint8Array(artifact.body), {
-      status: 200,
-      headers: {
-        'content-type': artifact.contentType,
-        'content-disposition': `attachment; filename="${filename}"`,
-        'cache-control': 'no-store',
-        'x-om-report-total': String(artifact.total),
-        'x-om-report-cap': String(artifact.cap),
-        'x-om-report-truncated': artifact.truncated ? '1' : '0',
-      },
-    })
-  } catch (err) {
-    if (err instanceof FieldAclDeniedError) {
-      return NextResponse.json(
-        {
-          error: {
-            code: err.code,
-            message: 'You cannot export this report because it references fields you may not see',
-            fields: err.fields,
-          },
-        },
-        { status: 403 },
-      )
-    }
-    const userError = runErrorResponse(err)
-    if (userError) return userError
-    throw err
-  }
+  return exportReport(req, { reportId, format, params, timeZone: 'UTC' })
 }
 
 export const openApi = {
@@ -392,31 +295,32 @@ export const openApi = {
   summary: 'Export a report',
   methods: {
     POST: {
-      summary: 'Export a report to CSV / XLSX / JSON / PDF',
+      summary: 'Export a report to CSV / XLSX / JSON / PDF / XML / Markdown',
       description:
-        'Primary export route. Body `{ format: "csv" | "xlsx" | "json" | "pdf", params?, mode?: "auto" | "async", timeZone? }`. Small CSV / XLSX / JSON results (one page and ≤ 1 MB) return the file (200, `x-om-report-mode: sync`). Everything else — and every PDF — returns 202 `{ mode: "async", executionId, progressJobId }`: the `reports-export-build` worker reads flat lists with keyset pages, writes the file with a streaming writer (CSV with BOM, DEFLATE XLSX split into sheets above 1 048 575 rows, NDJSON for flat-list JSON), stores it in attachments and notifies `reports.export_ready`. Download with `GET /api/reports/executions/:id/download`.',
+        'Primary export route. Body `{ format: "csv" | "xlsx" | "json" | "pdf" | "xml" | "markdown", params?, mode?: "auto" | "async", timeZone? }`. Small CSV / XLSX / JSON / XML / Markdown results (one page and at most 1 MB) return the file (200, `x-om-report-mode: sync`). Larger CSV / XLSX / JSON results, and every PDF, return 202 `{ mode: "async", executionId, progressJobId }`: the `reports-export-build` worker reads flat lists with keyset pages, writes the file with a streaming writer (CSV with BOM, DEFLATE XLSX split into sheets above 1 048 575 rows, NDJSON for flat-list JSON), stores it in attachments and notifies `reports.export_ready`. Download with `GET /api/reports/executions/:id/download`. XML and Markdown have no background writer: larger results answer 400 `REPORT_EXPORT_TOO_LARGE`.',
       tags: [reportsTag],
       responses: [
         { status: 200, description: 'Small export served synchronously (Content-Disposition: attachment)' },
         { status: 202, description: 'Background export accepted: `{ mode, format, executionId, progressJobId }`' },
       ],
       errors: [
-        { status: 400, description: 'Invalid body, unsupported format or parameter error', schema: reportsErrorSchema },
+        { status: 400, description: 'Invalid body, unsupported format, parameter error, or too large for XML / Markdown', schema: reportsErrorSchema },
         { status: 401, description: 'Auth required', schema: reportsErrorSchema },
         { status: 403, description: 'Field-ACL or folder ACL denied', schema: reportsErrorSchema },
         { status: 404, description: 'Report or dataset not found', schema: reportsErrorSchema },
       ],
     },
     GET: {
-      summary: 'Run a report and return the result as a file (deprecated for large exports)',
+      summary: 'Export a report by link (legacy)',
       description:
-        'Deprecated for large exports — use `POST` (background export with progress and a stored file). Resolves parameters, applies field-level ACL against the **running** user, runs the report in the request (flat lists up to `OM_REPORTS_INMEMORY_CAP` rows) and serializes the rows. Supports csv / xlsx / json / xml / markdown. CSV/JSON carry raw typed values plus a currency column for money columns; XLSX writes typed cells.',
+        'Same contract as `POST` with the parameters in the query string (every key but `format`, default `csv`; `pdf` is POST only). Small results return the file (200); larger CSV / XLSX / JSON results return 202 `{ mode: "async", executionId, progressJobId }` and export in the background; larger XML / Markdown results answer 400 `REPORT_EXPORT_TOO_LARGE`. The request never reads more than one page of the report.',
       tags: [reportsTag],
       responses: [
-        { status: 200, description: 'Serialized report (Content-Disposition: attachment)' },
+        { status: 200, description: 'Small export served synchronously (Content-Disposition: attachment)' },
+        { status: 202, description: 'Background export accepted: `{ mode, format, executionId, progressJobId }`' },
       ],
       errors: [
-        { status: 400, description: 'Missing report id or unsupported format', schema: reportsErrorSchema },
+        { status: 400, description: 'Unsupported format, parameter error, or too large for XML / Markdown', schema: reportsErrorSchema },
         { status: 401, description: 'Auth required', schema: reportsErrorSchema },
         { status: 403, description: 'Field-ACL or folder ACL denied', schema: reportsErrorSchema },
         { status: 404, description: 'Report or dataset not found', schema: reportsErrorSchema },
