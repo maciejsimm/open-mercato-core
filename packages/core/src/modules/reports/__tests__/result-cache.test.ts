@@ -486,4 +486,25 @@ describe('refresh', () => {
     expect(next.meta.cached).toBe(true)
     expect(next.rows).toEqual(successResult.rows)
   })
+
+  test('peek with refresh ignores the stored entry but shares a run in flight', async () => {
+    const cache = makeCache()
+    await executeReportCached(queryEngineStub, makeInput(), { cache, reportId: 'r-refresh-peek', dataset, executor: (async () => successResult) as never })
+    expect(await peekReportCache(makeInput(), { cache, reportId: 'r-refresh-peek', dataset, refresh: true })).toBeNull()
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const fresh: ExecutionResult = { ...successResult, rows: [{ id: 'b', firstName: 'Fresh' }] }
+    const running = executeReportCached(queryEngineStub, makeInput(), {
+      cache,
+      reportId: 'r-refresh-peek',
+      dataset,
+      refresh: true,
+      executor: (async () => { await gate; return fresh }) as never,
+    })
+    const peeked = peekReportCache(makeInput(), { cache, reportId: 'r-refresh-peek', dataset, refresh: true })
+    release()
+    await running
+    expect((await peeked)?.rows).toEqual(fresh.rows)
+  })
 })

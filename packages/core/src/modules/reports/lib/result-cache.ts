@@ -240,14 +240,16 @@ async function computeAndStore(
  */
 export async function peekReportCache(
   input: ExecutionInput,
-  options: Pick<CachedExecuteOptions, 'cache' | 'reportId' | 'dataset' | 'joinedDatasets'>,
+  options: Pick<CachedExecuteOptions, 'cache' | 'reportId' | 'dataset' | 'joinedDatasets' | 'refresh'>,
 ): Promise<CachedExecutionResult | null> {
   if (!options.cache) return null
   try {
     const key = resultCacheKey(input, options)
     // A run of the same key in flight is waited for (within the caller's tier
-    // budget) before the caller takes a concurrency slot of its own.
-    return (await readCachedResult(options.cache, key)) ?? (await awaitInFlight(key, input.timeoutMs))
+    // budget) before the caller takes a concurrency slot of its own. A refresh
+    // skips the stored result but still shares a run that is computing now.
+    const stored = options.refresh ? null : await readCachedResult(options.cache, key)
+    return stored ?? (await awaitInFlight(key, input.timeoutMs))
   } catch {
     return null
   }

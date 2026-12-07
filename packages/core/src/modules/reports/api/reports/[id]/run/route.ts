@@ -173,13 +173,13 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
 
   const cacheService = resolveReportsCache(container)
   const refresh = parsedBody.data.refresh === true
-  const readCache = unsavedVariant || refresh ? null : cacheService
+  const readCache = unsavedVariant ? null : cacheService
   try {
     const outcome = await runInTier({
       tier,
       input: executionInput,
       ...(readCache
-        ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: readCache, reportId: report.id, dataset }) }
+        ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: readCache, refresh, reportId: report.id, dataset }) }
         : {}),
       execute: (attempt) =>
         executeReportCached(queryEngine, attempt, {
