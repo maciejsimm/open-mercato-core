@@ -43,8 +43,10 @@ export default function SnapshotsNewPage() {
   const defaultTimezone = React.useMemo(() => detectDefaultTimezone(), [])
   const timeZones = React.useMemo(() => listTimeZones(defaultTimezone), [defaultTimezone])
 
-  const loadReportOptions = React.useCallback(async () => {
-    const call = await apiCall<{ items?: ReportOption[] }>('/api/reports/reports?pageSize=100', undefined, { fallback: { items: [] } })
+  // Searched on the server (`q`): an organization can hold more reports than one page.
+  const loadReportOptions = React.useCallback(async (query?: string) => {
+    const search = query?.trim() ? `&q=${encodeURIComponent(query.trim())}` : ''
+    const call = await apiCall<{ items?: ReportOption[] }>(`/api/reports/reports?pageSize=100${search}`, undefined, { fallback: { items: [] } })
     if (!call.ok) return []
     const items = Array.isArray(call.result?.items) ? call.result!.items! : []
     return items
@@ -56,7 +58,8 @@ export default function SnapshotsNewPage() {
     {
       id: 'reportId',
       label: t('reports.snapshots.new.fields.report', 'Report'),
-      type: 'select',
+      type: 'combobox',
+      allowCustomValues: false,
       required: true,
       loadOptions: loadReportOptions,
       description: t('reports.snapshots.new.fields.reportHint', 'A grouped, chart or summary report. Each capture stores its result rows as they are at that moment.'),

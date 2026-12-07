@@ -12,6 +12,7 @@ import { KbdShortcut, Kbd } from '@open-mercato/ui/primitives/kbd'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { StepIndicator, type StepIndicatorStep } from '@open-mercato/ui/primitives/step-indicator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
+import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -92,6 +93,21 @@ export default function EmbedConfiguratorPage() {
   const [spotId, setSpotId] = React.useState<string>('')
   const [artifactType, setArtifactType] = React.useState<ArtifactType>('report')
   const [artifactId, setArtifactId] = React.useState<string>('')
+
+  // Searched on the server (`q`): only the first page is loaded up front, and an
+  // organization can hold more reports or dashboards than that. Results join
+  // `artifacts` so the picked one's parameters are known.
+  const searchArtifacts = React.useCallback(async (query?: string) => {
+    const path = artifactType === 'dashboard' ? '/api/reports/dashboards' : '/api/reports/reports'
+    const search = query?.trim() ? `&q=${encodeURIComponent(query.trim())}` : ''
+    const call = await apiCall<{ items?: ArtifactListItem[] }>(`${path}?pageSize=50${search}`, undefined, { fallback: { items: [] } })
+    const found = toArtifactOptions(call.ok ? call.result?.items : [], artifactType)
+    setArtifacts((previous) => {
+      const known = new Set(previous.map((item) => `${item.type}:${item.id}`))
+      return [...previous, ...found.filter((item) => !known.has(`${item.type}:${item.id}`))]
+    })
+    return found.map((item) => ({ value: item.id, label: item.name }))
+  }, [artifactType])
   const [drafts, setDrafts] = React.useState<Record<string, EmbedBindingDraft>>({})
   const [displayTitle, setDisplayTitle] = React.useState('')
   const [position, setPosition] = React.useState(0)
@@ -124,6 +140,16 @@ export default function EmbedConfiguratorPage() {
             return
           }
           setStored(found)
+          // The stored artifact may be past the first page: load it by id so its
+          // name and parameters are known.
+          const listed = found.artifactType === 'dashboard' ? dashboardsCall.result?.items : reportsCall.result?.items
+          if (!(listed ?? []).some((item) => item.id === found.artifactId)) {
+            const path = found.artifactType === 'dashboard' ? '/api/reports/dashboards' : '/api/reports/reports'
+            const one = await apiCall<{ items?: ArtifactListItem[] }>(`${path}?id=${encodeURIComponent(found.artifactId)}&pageSize=1`, undefined, { fallback: { items: [] } })
+            if (cancelled) return
+            const extra = toArtifactOptions(one.ok ? one.result?.items : [], found.artifactType)
+            if (extra.length) setArtifacts((previous) => [...previous, ...extra])
+          }
           setSpotId(found.hostSpotId)
           setArtifactType(found.artifactType)
           setArtifactId(found.artifactId)
@@ -267,6 +293,7 @@ export default function EmbedConfiguratorPage() {
   ]
   const visibleArtifacts = artifacts.filter((item) => item.type === artifactType)
 
+
   return (
     <Page>
       <PageBody>
@@ -341,16 +368,22 @@ export default function EmbedConfiguratorPage() {
                       : t('reports.embeds.configurator.what.noReports', 'No reports you can view.')}
                   </p>
                 ) : (
-                  <Select value={artifactId || undefined} onValueChange={setArtifactId}>
-                    <SelectTrigger aria-label={artifactType === 'dashboard' ? t('reports.embeds.new.fields.dashboard', 'Dashboard') : t('reports.embeds.new.fields.report', 'Report')}>
-                      <SelectValue placeholder={t('reports.embeds.configurator.what.placeholder', 'Choose…')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {visibleArtifacts.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <>
+                    <label htmlFor="embed-artifact" className="sr-only">
+                      {artifactType === 'dashboard' ? t('reports.embeds.new.fields.dashboard', 'Dashboard') : t('reports.embeds.new.fields.report', 'Report')}
+                    </label>
+                    <ComboboxInput
+                      key={artifactType}
+                      id="embed-artifact"
+                      value={artifactId}
+                      onChange={setArtifactId}
+                      placeholder={t('reports.embeds.configurator.what.placeholder', 'Choose…')}
+                      suggestions={visibleArtifacts.map((item) => ({ value: item.id, label: item.name }))}
+                      loadSuggestions={searchArtifacts}
+                      resolveLabel={(value) => artifacts.find((item) => item.id === value)?.name ?? value}
+                      allowCustomValues={false}
+                    />
+                  </>
                 )}
               </section>
 
