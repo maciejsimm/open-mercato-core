@@ -324,7 +324,7 @@ export async function executeFlatList(
       readAllTruncated = read.hitCap && rows.length < (limit ?? Number.POSITIVE_INFINITY)
     } else {
       const cursor = decodeCursor(input.cursor)
-      const keysetFilters = cursor && !(await keysetBlockedByEncryption(input, order)) ? buildKeysetFilters(order, cursor) : null
+      const keysetFilters = cursor && !(await keysetBlockedByEncryption(input, order)) ? buildKeysetFilters(order, cursor, (field) => refFieldKind(input.dataset, input.definition, field)) : null
       const offset = cursor ? cursor.o : (Math.max(1, input.page ?? 1) - 1) * pageSize
       if (limit !== undefined && offset >= limit) {
         rows = []

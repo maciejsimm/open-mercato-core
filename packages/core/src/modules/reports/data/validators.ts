@@ -108,12 +108,22 @@ const dateRangeTokenSchema = z.enum([
   'custom',
 ])
 
-const literalFilterSchema = z.object({
-  kind: z.literal('literal'),
-  field: z.string().min(1),
-  op: filterOpSchema,
-  value: z.unknown().optional(),
-})
+/** Most values one `in` / `not_in` filter may list (Postgres caps bind parameters per statement). */
+export const FILTER_IN_MAX_VALUES = 1_000
+/** Deepest nesting of filter groups a definition may carry (deeper trees exhaust the stack). */
+export const FILTER_TREE_MAX_DEPTH = 10
+
+const literalFilterSchema = z
+  .object({
+    kind: z.literal('literal'),
+    field: z.string().min(1),
+    op: filterOpSchema,
+    value: z.unknown().optional(),
+  })
+  .refine((filter) => !Array.isArray(filter.value) || filter.value.length <= FILTER_IN_MAX_VALUES, {
+    message: `A filter value list holds at most ${FILTER_IN_MAX_VALUES} entries`,
+    path: ['value'],
+  })
 
 const parameterFilterSchema = z.object({
   kind: z.literal('parameter'),
@@ -146,7 +156,25 @@ type FilterShape =
   | z.infer<typeof relativeDateFilterSchema>
   | { kind: 'group'; op: 'and' | 'or'; children: FilterShape[] }
 
-const filterSchema: z.ZodType<FilterShape> = z.lazy(() =>
+/**
+ * Nesting depth of a raw filter tree, walked iteratively so a hostile tree cannot overflow the
+ * stack before validation rejects it. Stops counting once past `limit`.
+ */
+export function filterTreeDepth(value: unknown, limit = FILTER_TREE_MAX_DEPTH): number {
+  let deepest = 0
+  const stack: Array<{ node: unknown; depth: number }> = [{ node: value, depth: 1 }]
+  while (stack.length) {
+    const { node, depth } = stack.pop()!
+    if (!node || typeof node !== 'object') continue
+    deepest = Math.max(deepest, depth)
+    if (deepest > limit) return deepest
+    const children = (node as { children?: unknown }).children
+    if (Array.isArray(children)) for (const child of children) stack.push({ node: child, depth: depth + 1 })
+  }
+  return deepest
+}
+
+const filterNodeSchema: z.ZodType<FilterShape> = z.lazy(() =>
   z.union([
     literalFilterSchema,
     parameterFilterSchema,
@@ -155,10 +183,18 @@ const filterSchema: z.ZodType<FilterShape> = z.lazy(() =>
     z.object({
       kind: z.literal('group'),
       op: z.enum(['and', 'or']),
-      children: z.array(filterSchema).min(1).max(FILTER_LOGIC_MAX_FILTERS),
+      children: z.array(filterNodeSchema).min(1).max(FILTER_LOGIC_MAX_FILTERS),
     }),
   ]),
 )
+
+/** A filter (or group tree), depth checked before the recursive parse. */
+const filterSchema: z.ZodType<FilterShape, unknown> = z
+  .unknown()
+  .refine((value) => filterTreeDepth(value) <= FILTER_TREE_MAX_DEPTH, {
+    message: `Filter groups nest at most ${FILTER_TREE_MAX_DEPTH} levels deep`,
+  })
+  .pipe(filterNodeSchema)
 
 // ---------- Authoring features (spec 7) ----------
 

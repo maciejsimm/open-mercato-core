@@ -42,11 +42,22 @@ export async function canRunReport(
   return resolveArtifactPermission({ folder: folderRec, artifactOwnerUserId: report.ownerUserId, ctx }) !== null
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Route ids are uuids. A malformed id (`not-a-uuid`) must answer 404 like a
+ * missing record, not reach Postgres as an invalid uuid literal (500).
+ */
+export function isRecordId(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value)
+}
+
 export async function loadScopedReport(
   em: EntityManager,
   reportId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<Report | null> {
+  if (!isRecordId(reportId)) return null
   return em.findOne(Report, {
     id: reportId,
     tenantId: scope.tenantId,
@@ -63,6 +74,7 @@ export async function loadScopedDashboard(
   dashboardId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<ReportDashboard | null> {
+  if (!isRecordId(dashboardId)) return null
   return em.findOne(ReportDashboard, {
     id: dashboardId,
     tenantId: scope.tenantId,
@@ -118,6 +130,7 @@ export async function loadScopedEmbed(
   artifact: { type: 'report' | 'dashboard'; id: string },
   scope: { tenantId: string; organizationId: string },
 ): Promise<ReportEmbed | null> {
+  if (!isRecordId(embedId) || !isRecordId(artifact.id)) return null
   return em.findOne(ReportEmbed, {
     id: embedId,
     tenantId: scope.tenantId,

@@ -60,18 +60,56 @@ export function keysetSort(sort: readonly Sort[] | undefined): KeysetSort[] {
 
 type OrGroupFilter = Filter & { orGroup?: string }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/
+
+/** Field kind names a cursor value is checked against (`DatasetFieldKind`). */
+export type KeysetFieldKind = string | undefined
+
+/**
+ * Whether a cursor value can be compared with a column of `kind` in SQL. A
+ * cursor is client input: a value that does not fit its sort column (a
+ * non-date for a date, a non-uuid id) would fail in Postgres (500), so the
+ * keyset predicate is skipped and paging falls back to the cursor offset.
+ */
+export function cursorValueFitsKind(value: unknown, kind: KeysetFieldKind): boolean {
+  switch (kind) {
+    case 'id':
+    case 'fk':
+      return typeof value === 'string' && UUID_RE.test(value)
+    case 'integer':
+    case 'float':
+    case 'money':
+      return (typeof value === 'number' && Number.isFinite(value)) || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))
+    case 'date':
+    case 'datetime':
+      return typeof value === 'string' && ISO_DATE_RE.test(value) && !Number.isNaN(Date.parse(value))
+    case 'boolean':
+      return typeof value === 'boolean'
+    default:
+      return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+  }
+}
+
 /**
  * Filters selecting rows strictly after `cursor` in `sort` order:
  * `(s1 > v1) OR (s1 = v1 AND s2 > v2) OR … OR (s1 = v1 AND … AND id > id0)`,
  * one OR group per disjunct. Returns `null` when keyset cannot be applied
- * (value count mismatch, a null sort value, a custom-field sort): the caller
- * falls back to offset paging with `cursor.o`.
+ * (value count mismatch, a null sort value, a custom-field sort, a value that
+ * does not fit its column kind, a non-uuid id): the caller falls back to
+ * offset paging with `cursor.o`.
  */
-export function buildKeysetFilters(sort: readonly KeysetSort[], cursor: KeysetCursor): OrGroupFilter[] | null {
+export function buildKeysetFilters(
+  sort: readonly KeysetSort[],
+  cursor: KeysetCursor,
+  kindOf: (field: string) => KeysetFieldKind = () => undefined,
+): OrGroupFilter[] | null {
   const leading = sort.slice(0, -1)
   if (cursor.v.length !== leading.length) return null
   if (leading.some((entry) => entry.field.startsWith('cf:'))) return null
   if (cursor.v.some((value) => value === null)) return null
+  if (!UUID_RE.test(cursor.id)) return null
+  if (leading.some((entry, index) => !cursorValueFitsKind(cursor.v[index], kindOf(entry.field)))) return null
   const values = [...cursor.v, cursor.id]
   const filters: OrGroupFilter[] = []
   sort.forEach((entry, index) => {
