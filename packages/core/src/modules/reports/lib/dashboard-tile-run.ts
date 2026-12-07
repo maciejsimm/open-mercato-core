@@ -189,16 +189,17 @@ async function execute(
     timezone: reportTimeZone(ctx.timezone),
   }
   if (ctx.runner) return ctx.runner(full, { ...cache, dataset: input.dataset })
-  const cacheService = ctx.refresh ? null : ctx.cacheService
+  const peekCache = ctx.refresh ? null : ctx.cacheService
   return runInTier({
     tier: ctx.tier,
     input: full,
-    ...(cacheService
-      ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: cacheService, reportId: cache.reportId, dataset: input.dataset }) }
+    ...(peekCache
+      ? { peek: (attempt: ExecutionInput) => peekReportCache(attempt, { cache: peekCache, reportId: cache.reportId, dataset: input.dataset }) }
       : {}),
     execute: (attempt) =>
       executeReportCached(ctx.queryEngine, attempt, {
-        cache: ctx.refresh ? null : ctx.cacheService,
+        cache: ctx.cacheService,
+        refresh: ctx.refresh,
         reportId: cache.reportId,
         dataset: input.dataset,
         ttlMs: cache.ttlMs,

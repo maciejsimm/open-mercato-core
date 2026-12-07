@@ -98,6 +98,12 @@ export type CachedExecuteOptions = {
   /** Joined datasets the definition reads (their field ACL is part of the visibility fingerprint). */
   joinedDatasets?: readonly Dataset[]
   ttlMs?: number
+  /**
+   * Refresh: skip the cached entry and recompute, but still store the fresh
+   * result (and share it with identical runs in flight), so the next open of
+   * the report or tile sees it.
+   */
+  refresh?: boolean
   /** Override the executor — tests pass a stub. Defaults to `executeReport`. */
   executor?: ExecuteReportFn
 }
@@ -147,9 +153,62 @@ export async function executeReportCached(
   }
 
   const key = resultCacheKey(input, options)
-  const hit = await readCachedResult(options.cache, key)
+  const hit = options.refresh ? null : await readCachedResult(options.cache, key)
   if (hit) return hit
 
+  // An identical run (same key, so the same visibility) is already computing:
+  // share its result instead of running the statement again. Its failure
+  // (an abort of the other request included) falls back to an own run.
+  const existing = inFlightRuns.get(key)
+  if (existing) {
+    const shared = await existing
+    if (shared) return shared
+  }
+
+  // Registered in the same tick as the lookup above, so two misses cannot both start.
+  let settle!: (value: CachedExecutionResult | null) => void
+  const pending = new Promise<CachedExecutionResult | null>((resolve) => { settle = resolve })
+  inFlightRuns.set(key, pending)
+  try {
+    const stored = await computeAndStore(queryEngine, input, options, options.cache, executor, key)
+    settle(stored.meta.truncated ? null : { ...stored, meta: { ...stored.meta, cached: true } })
+    return stored
+  } catch (err) {
+    settle(null)
+    throw err
+  } finally {
+    if (inFlightRuns.get(key) === pending) inFlightRuns.delete(key)
+  }
+}
+
+/**
+ * Runs in flight per cache key in this process. Concurrent viewers opening
+ * the same dashboard on a cold cache wait for one run instead of each
+ * computing it (resolves `null` when the run failed or was not cacheable).
+ */
+const inFlightRuns = new Map<string, Promise<CachedExecutionResult | null>>()
+
+async function awaitInFlight(key: string, timeoutMs?: number): Promise<CachedExecutionResult | null> {
+  const pending = inFlightRuns.get(key)
+  if (!pending) return null
+  if (!timeoutMs || timeoutMs <= 0) return pending
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs) })
+  try {
+    return await Promise.race([pending, timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function computeAndStore(
+  queryEngine: QueryEngine,
+  input: ExecutionInput,
+  options: CachedExecuteOptions,
+  cache: ReportsCacheService,
+  executor: ExecuteReportFn,
+  key: string,
+): Promise<CachedExecutionResult> {
   const result = await executor(queryEngine, input)
   const asOf = new Date().toISOString()
   // Never cache truncated results — they could mask growing datasets.
@@ -169,7 +228,7 @@ export async function executeReportCached(
   ]
   const ttl = options.ttlMs ?? REPORTS_CACHE_DEFAULT_TTL_MS
   const stored: CachedExecutionResult = { ...result, meta: { ...result.meta, asOf } }
-  await options.cache.set(key, stored, { ttl, tags })
+  await cache.set(key, stored, { ttl, tags })
   return { ...stored, meta: { ...stored.meta, cached: false } }
 }
 
@@ -185,7 +244,10 @@ export async function peekReportCache(
 ): Promise<CachedExecutionResult | null> {
   if (!options.cache) return null
   try {
-    return await readCachedResult(options.cache, resultCacheKey(input, options))
+    const key = resultCacheKey(input, options)
+    // A run of the same key in flight is waited for (within the caller's tier
+    // budget) before the caller takes a concurrency slot of its own.
+    return (await readCachedResult(options.cache, key)) ?? (await awaitInFlight(key, input.timeoutMs))
   } catch {
     return null
   }

@@ -171,8 +171,9 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     timezone,
   }
 
-  const cacheService = parsedBody.data.refresh ? null : resolveReportsCache(container)
-  const readCache = unsavedVariant ? null : cacheService
+  const cacheService = resolveReportsCache(container)
+  const refresh = parsedBody.data.refresh === true
+  const readCache = unsavedVariant || refresh ? null : cacheService
   try {
     const outcome = await runInTier({
       tier,
@@ -183,6 +184,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
       execute: (attempt) =>
         executeReportCached(queryEngine, attempt, {
           cache: unsavedVariant ? null : cacheService,
+          refresh,
           reportId: report.id,
           dataset,
           ttlMs: resolveCacheTtlMs(report.cacheTtlSeconds),
