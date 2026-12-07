@@ -173,6 +173,7 @@ describe('executeFlatList', () => {
     })
     expect(calls[1].opts?.page).toEqual({ page: 1, pageSize: 3 })
     expect(calls[1].opts?.filters).toEqual([
+      { field: 'created_at', op: 'lte', value: '2026-01-01' },
       { field: 'created_at', op: 'lt', value: '2026-01-01', orGroup: 'keyset_0' },
       { field: 'created_at', op: 'eq', value: '2026-01-01', orGroup: 'keyset_1' },
       { field: 'id', op: 'gt', value: '00000000-0000-4000-8000-000000000002', orGroup: 'keyset_1' },

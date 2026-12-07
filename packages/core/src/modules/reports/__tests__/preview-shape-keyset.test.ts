@@ -37,7 +37,7 @@ describe('keyset cursor', () => {
     expect(buildKeysetFilters([{ field: 'id', dir: 'asc' }], { v: [], id: 'x', o: 20 })).toEqual([{ field: 'id', op: 'gt', value: 'x' }])
   })
 
-  it('builds OR groups (s > v) OR (s = v AND id > id0)', () => {
+  it('builds OR groups (s > v) OR (s = v AND id > id0) behind an index bound on the leading key', () => {
     const filters = buildKeysetFilters(
       [
         { field: 'placed_at', dir: 'desc' },
@@ -46,10 +46,23 @@ describe('keyset cursor', () => {
       { v: ['2026-01-01'], id: 'x', o: 20 },
     )
     expect(filters).toEqual([
+      { field: 'placed_at', op: 'lte', value: '2026-01-01' },
       { field: 'placed_at', op: 'lt', value: '2026-01-01', orGroup: 'keyset_0' },
       { field: 'placed_at', op: 'eq', value: '2026-01-01', orGroup: 'keyset_1' },
       { field: 'id', op: 'gt', value: 'x', orGroup: 'keyset_1' },
     ])
+  })
+
+  it('bounds an ascending leading key with gte', () => {
+    const filters = buildKeysetFilters(
+      [
+        { field: 'order_number', dir: 'asc' },
+        { field: 'id', dir: 'asc' },
+      ],
+      { v: ['SO-100'], id: 'x', o: 20 },
+    )
+    expect(filters?.[0]).toEqual({ field: 'order_number', op: 'gte', value: 'SO-100' })
+    expect(filters?.filter((filter) => !('orGroup' in filter) || !filter.orGroup)).toHaveLength(1)
   })
 
   it('falls back (null) for null sort values, custom fields or mismatched cursors', () => {

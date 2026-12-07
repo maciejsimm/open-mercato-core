@@ -98,6 +98,12 @@ export function cursorValueFitsKind(value: unknown, kind: KeysetFieldKind): bool
  * (value count mismatch, a null sort value, a custom-field sort, a value that
  * does not fit its column kind, a non-uuid id): the caller falls back to
  * offset paging with `cursor.o`.
+ *
+ * With two or more sort keys an extra AND bound on the leading key
+ * (`s1 >= v1`, or `<=` for desc) is added. It is implied by the OR groups,
+ * but Postgres cannot turn an OR into an index range, so without it a deep
+ * page scans every row before the cursor (O(position) per page, quadratic
+ * over a streamed export).
  */
 export function buildKeysetFilters(
   sort: readonly KeysetSort[],
@@ -120,7 +126,8 @@ export function buildKeysetFilters(
     filters.push({ field: entry.field, op: entry.dir === 'desc' ? 'lt' : 'gt', value: values[index], orGroup: group })
   })
   if (sort.length === 1) return filters.map((filter) => ({ field: filter.field, op: filter.op, value: filter.value }))
-  return filters
+  const lead = sort[0]
+  return [{ field: lead.field, op: lead.dir === 'desc' ? 'lte' : 'gte', value: values[0] }, ...filters]
 }
 
 /** Cursor pointing after `row` (the last row of a page). `null` when the row has no id. */
