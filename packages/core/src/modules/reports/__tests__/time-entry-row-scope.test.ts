@@ -14,6 +14,13 @@ import { translateFlatList } from '../lib/query-translator'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
 
 const ctx = { resolve: jest.fn() as never }
+function ctxWithManageAll(granted: boolean) {
+  const userHasAllFeatures = jest.fn().mockResolvedValue(granted)
+  return {
+    resolve: ((name: string) => (name === 'rbacService' ? { userHasAllFeatures } : undefined)) as never,
+    userHasAllFeatures,
+  }
+}
 
 function payload(filters: SyncQueryEventPayload['query']['filters'], userId: string | null = 'u1'): SyncQueryEventPayload {
   return {
@@ -46,6 +53,7 @@ describe('SEC-02: staff time entries carry the staff row scope into every report
           { field: 'time_project_id', op: 'in', value: ['p1', 'p2'], orGroup: 'staff_time_entry_scope_projects' },
           { field: 'time_project_id', op: 'exists', value: false, orGroup: 'staff_time_entry_scope_own' },
           { field: 'staff_member_id', op: 'eq', value: 'm1', orGroup: 'staff_time_entry_scope_own' },
+          { field: 'staff_member_id', op: 'eq', value: 'm1' },
         ],
       },
     })
@@ -54,16 +62,44 @@ describe('SEC-02: staff time entries carry the staff row scope into every report
     )
   })
 
-  test('a project manager is not narrowed', async () => {
+  test('a caller with staff.timesheets.manage_all who manages every project is not narrowed', async () => {
     resolveListProjectAccessMock.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: null })
-    expect(await handle(payload([]), ctx)).toBeUndefined()
+    const manager = ctxWithManageAll(true)
+    expect(await handle(payload([]), manager)).toBeUndefined()
+    expect(manager.userHasAllFeatures).toHaveBeenCalledWith('u1', ['staff.timesheets.manage_all'], { tenantId: 't1', organizationId: 'o1' })
+  })
+
+  test('without staff.timesheets.manage_all only own entries are visible, as the staff API self-scope interceptor does', async () => {
+    resolveListProjectAccessMock.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: 'm1' })
+    expect(await handle(payload([]), ctxWithManageAll(false))).toEqual({
+      modifiedQuery: { filters: [{ field: 'staff_member_id', op: 'eq', value: 'm1' }] },
+    })
+  })
+
+  test('without manage_all and without a staff record no row is visible', async () => {
+    resolveListProjectAccessMock.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: null })
+    expect(await handle(payload([]), ctxWithManageAll(false))).toEqual({
+      modifiedQuery: { filters: [{ field: 'staff_member_id', op: 'eq', value: TIME_ENTRY_NO_ROW_ID }] },
+    })
+  })
+
+  test('an RBAC lookup failure fails closed', async () => {
+    resolveListProjectAccessMock.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: 'm1' })
+    const broken = { resolve: (() => { throw new Error('no rbac') }) as never }
+    expect(await handle(payload([]), broken)).toEqual({
+      modifiedQuery: { filters: [{ field: 'staff_member_id', op: 'eq', value: 'm1' }] },
+    })
   })
 
   test('no membership and no staff record, or no user, yields no row', async () => {
     resolveListProjectAccessMock.mockResolvedValue({ canManageAll: false, projectIds: [], staffMemberId: null })
-    expect(await handle(payload([]), ctx)).toEqual({ modifiedQuery: { filters: [{ field: 'id', op: 'eq', value: TIME_ENTRY_NO_ROW_ID }] } })
+    const noRow = [
+      { field: 'id', op: 'eq', value: TIME_ENTRY_NO_ROW_ID },
+      { field: 'staff_member_id', op: 'eq', value: TIME_ENTRY_NO_ROW_ID },
+    ]
+    expect(await handle(payload([]), ctx)).toEqual({ modifiedQuery: { filters: noRow } })
     resolveListProjectAccessMock.mockClear()
-    expect(await handle(payload([], null), ctx)).toEqual({ modifiedQuery: { filters: [{ field: 'id', op: 'eq', value: TIME_ENTRY_NO_ROW_ID }] } })
+    expect(await handle(payload([], null), ctx)).toEqual({ modifiedQuery: { filters: noRow } })
     expect(resolveListProjectAccessMock).not.toHaveBeenCalled()
   })
 
