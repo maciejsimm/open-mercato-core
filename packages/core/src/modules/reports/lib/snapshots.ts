@@ -41,6 +41,12 @@ export function isSnapshotDatasetId(datasetId: string | null | undefined): boole
  * snapshot dataset carries the snapshot name in `labelKey` and an opaque id,
  * so it shows the name only.
  */
+/** A dataset's name for tables and chips: the translated label, the snapshot's own name for snapshot datasets. */
+export function datasetDisplayLabel(dataset: { id: string; labelKey: string }, translate: (key: string, fallback: string) => string): string {
+  if (isSnapshotDatasetId(dataset.id)) return dataset.labelKey
+  return translate(dataset.labelKey, dataset.id)
+}
+
 export function datasetOptionLabel(dataset: { id: string; labelKey: string }, translate: (key: string, fallback: string) => string): string {
   if (isSnapshotDatasetId(dataset.id)) return dataset.labelKey
   return `${translate(dataset.labelKey, dataset.id)} (${dataset.id})`

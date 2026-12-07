@@ -18,6 +18,7 @@ import { Folder, FolderLock, FolderPlus, Share2, Plus, ChevronRight, ChevronDown
 import { NewFolderDialog, type NewFolderParent } from '../components/NewFolderDialog'
 import { ShareFolderDialog } from '../components/ShareFolderDialog'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { datasetDisplayLabel } from '../lib/snapshots'
 
 type ReportType = 'flat_list' | 'grouped' | 'pivot' | 'chart' | 'summary'
 
@@ -249,6 +250,19 @@ export default function ReportsListPage() {
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const [datasetLabels, setDatasetLabels] = React.useState<Map<string, string>>(new Map())
+
+  React.useEffect(() => {
+    let cancelled = false
+    apiCall<{ items?: Array<{ id: string; labelKey: string }> }>('/api/reports/datasets', undefined, { fallback: { items: [] } }).then((call) => {
+      if (cancelled || !call.ok) return
+      const items = Array.isArray(call.result?.items) ? call.result!.items! : []
+      setDatasetLabels(new Map(items.map((dataset) => [dataset.id, datasetDisplayLabel(dataset, t)])))
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [scopeVersion, t])
 
   React.useEffect(() => {
     let cancelled = false
@@ -414,7 +428,11 @@ export default function ReportsListPage() {
       {
         accessorKey: 'datasetId',
         header: t('reports.list.columns.dataset', 'Dataset'),
-        cell: ({ row }) => <span className="font-mono text-sm">{row.original.datasetId}</span>,
+        cell: ({ row }) => (
+          <span className="text-sm" title={row.original.datasetId}>
+            {datasetLabels.get(row.original.datasetId) ?? row.original.datasetId}
+          </span>
+        ),
       },
       {
         accessorKey: 'updatedAt',
@@ -425,7 +443,7 @@ export default function ReportsListPage() {
             : noValue,
       },
     ]
-  }, [t, typeLabel])
+  }, [datasetLabels, t, typeLabel])
 
   const newReportHref = selectedFolderId
     ? `/backend/reports/new?folderId=${encodeURIComponent(selectedFolderId)}`
