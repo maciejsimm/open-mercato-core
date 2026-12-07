@@ -214,6 +214,14 @@ export default function SnapshotsListPage() {
           'A snapshot stores a report\'s result on a schedule, so you can chart how it changed over time (for example open pipeline per week).',
         )}
       </p>
+      <div className="mt-4">
+        <Button asChild size="sm" variant="outline">
+          <Link href="/backend/reports/snapshots/new">
+            <Plus className="size-4" aria-hidden />
+            <span>{t('reports.snapshots.list.actions.new', 'New snapshot')}</span>
+          </Link>
+        </Button>
+      </div>
     </div>
   )
 

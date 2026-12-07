@@ -92,12 +92,10 @@ export const datasets = [
     fields: [
       { key: 'id', labelKey: 'customers.reports.fields.deal.id', kind: 'id' },
       { key: 'title', labelKey: 'customers.reports.fields.deal.title', kind: 'text', aggregations: ['count', 'count_distinct'] },
-      {
-        key: 'status',
-        labelKey: 'customers.reports.fields.deal.status',
-        kind: 'enum',
-        options: ['open', 'won', 'lost'],
-      },
+      // Deal statuses come from the tenant's `deal-statuses` dictionary
+      // (defaults: open, closed, win, lost, in_progress), so no static options:
+      // pickers read the distinct values.
+      { key: 'status', labelKey: 'customers.reports.fields.deal.status', kind: 'enum' },
       { key: 'pipeline_stage', labelKey: 'customers.reports.fields.deal.pipeline_stage', kind: 'enum' },
       { key: 'pipeline_id', labelKey: 'customers.reports.fields.deal.pipeline_id', kind: 'fk' },
       { key: 'pipeline_stage_id', labelKey: 'customers.reports.fields.deal.pipeline_stage_id', kind: 'fk' },

@@ -127,6 +127,7 @@ import {
 import { RunTierStatus, TooHeavyNotice } from '../../../widgets/RunTierStatus'
 import { queryShapeHash } from '../../../lib/query-shape'
 import { pruneConditionalFormats, type OutputColumnsSource } from '../../../lib/conditional-format'
+import { datasetDisplayLabel } from '../../../lib/snapshots'
 import { readJsonFromLocalStorage, writeJsonToLocalStorage } from '@open-mercato/shared/lib/browser/safeLocalStorage'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -1424,6 +1425,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         <div className="flex flex-col gap-4">
           <BuilderHeader
             report={report}
+            datasetLabel={dataset ? datasetDisplayLabel(dataset, t) : report.datasetId}
             canEdit={canEdit}
             isSaving={isSaving}
             isRunning={isRunning}
@@ -1638,7 +1640,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           onOpenChange={setSettingsOpen}
           name={name}
           description={description}
-          datasetId={report.datasetId}
+          datasetLabel={dataset ? datasetDisplayLabel(dataset, t) : report.datasetId}
           canEdit={canEdit}
           isSaving={isSaving}
           onNameChange={(value) => { setName(value); markDirty() }}
@@ -1659,6 +1661,8 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
 
 type BuilderHeaderProps = {
   report: ReportDetail
+  /** Dataset name for the header (never the raw id unless the dataset is unknown). */
+  datasetLabel: string
   canEdit: boolean
   isSaving: boolean
   isRunning: boolean
@@ -1688,6 +1692,7 @@ const EXPORT_FILE_FORMATS: Array<{ value: ExportFileFormat; labelKey: string; fa
 
 function BuilderHeader({
   report,
+  datasetLabel,
   canEdit,
   isSaving,
   isRunning,
@@ -1729,7 +1734,7 @@ function BuilderHeader({
           <p className="text-xs text-muted-foreground">
             {t('reports.detail.metaLine', '{type} · {dataset}')
               .replace('{type}', t(`reports.list.types.${report.type}`, report.type))
-              .replace('{dataset}', report.datasetId)}
+              .replace('{dataset}', datasetLabel)}
           </p>
         </div>
       </div>
@@ -1805,7 +1810,7 @@ type SettingsDialogProps = {
   onOpenChange: (open: boolean) => void
   name: string
   description: string
-  datasetId: string
+  datasetLabel: string
   canEdit: boolean
   isSaving: boolean
   onNameChange: (value: string) => void
@@ -1822,7 +1827,7 @@ function SettingsDialog({
   onOpenChange,
   name,
   description,
-  datasetId,
+  datasetLabel,
   canEdit,
   isSaving,
   onNameChange,
@@ -1862,7 +1867,7 @@ function SettingsDialog({
           </label>
           <div className="space-y-1">
             <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.fields.dataset', 'Dataset')}</span>
-            <p className="font-mono text-sm">{datasetId}</p>
+            <p className="text-sm">{datasetLabel}</p>
           </div>
           {open ? (
             <div className="border-t border-border pt-4">

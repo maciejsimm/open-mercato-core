@@ -57,6 +57,7 @@ export function PerformanceSettings({ reportId, reportType, canEdit, canMaterial
   const [state, setState] = React.useState<MaterializationState | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
+  const ttlInputId = React.useId()
   const [ttlMinutes, setTtlMinutes] = React.useState('')
   const [policy, setPolicy] = React.useState<PolicyChoice>('off')
   const [intervalMinutes, setIntervalMinutes] = React.useState('60')
@@ -177,12 +178,14 @@ export function PerformanceSettings({ reportId, reportType, canEdit, canMaterial
   return (
     <div className="flex flex-col gap-4" data-testid="reports-performance-settings">
       <div className="flex flex-col gap-2">
-        <span className="text-sm font-medium">{t('reports.performance.cacheTtl', 'Result cache (minutes)')}</span>
-        <p className="text-xs text-muted-foreground">
+        <label htmlFor={ttlInputId} className="text-sm font-medium">{t('reports.performance.cacheTtl', 'Result cache (minutes)')}</label>
+        <p id={`${ttlInputId}-help`} className="text-xs text-muted-foreground">
           {t('reports.performance.cacheTtlHelp', 'How long a computed result is reused for viewers with the same access. Empty = 5 minutes.')}
         </p>
         <div className="flex items-center gap-2">
           <Input
+            id={ttlInputId}
+            aria-describedby={`${ttlInputId}-help`}
             type="number"
             min={1}
             max={1440}
