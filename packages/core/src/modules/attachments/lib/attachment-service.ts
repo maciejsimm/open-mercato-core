@@ -128,6 +128,8 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
    * the user upload cap. Tenant quota still applies.
    */
   maxBytes?: number
+  /** Skip text extraction / OCR for a system-generated file (see the scoped upload service). */
+  skipContentExtraction?: boolean
   /**
    * Persists a module-owned link inside the same transaction as the Attachment
    * row. The callback receives only the generated id, never an Attachment
@@ -400,6 +402,7 @@ export class DefaultAttachmentService implements AttachmentService {
         requirePrivatePartition: true,
         persistLink: input.persistLink,
         ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+        ...(input.skipContentExtraction ? { skipContentExtraction: true } : {}),
       })
     } catch (error) {
       if (isScopedAttachmentUploadError(error)) {

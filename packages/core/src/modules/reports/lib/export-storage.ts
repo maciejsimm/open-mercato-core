@@ -72,6 +72,8 @@ export async function storeExportFile(
       declaredMimeType: input.mimeType,
       buffer: input.buffer,
       maxBytes: resolveExportFileMaxBytes(),
+      // An export is data: no text extraction into the attachment row or search.
+      skipContentExtraction: true,
     })
     return { attachmentId: created.id, fileSize: created.fileSize }
   } catch (err) {

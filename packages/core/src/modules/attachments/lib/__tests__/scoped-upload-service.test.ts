@@ -14,6 +14,7 @@ jest.mock('../partitions', () => ({
 }))
 
 jest.mock('../ocrQueue', () => ({ requestOcrProcessing: jest.fn(async () => undefined) }))
+jest.mock('../textExtraction', () => ({ extractAttachmentContent: jest.fn(async () => 'extracted text') }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -23,6 +24,7 @@ function makeHarness(options: {
   reserveFails?: boolean
   markStoredFails?: boolean
   storedPath?: string
+  requiresOcr?: boolean
 } = {}) {
   const order: string[] = []
   const attachment = {} as Record<string, unknown>
@@ -42,7 +44,7 @@ function makeHarness(options: {
     findOne: jest.fn(async () => ({
       code: 'privateAttachments',
       storageDriver: 'local',
-      requiresOcr: false,
+      requiresOcr: options.requiresOcr ?? false,
     })),
     transactional: jest.fn(async (work: (inner: typeof tx) => Promise<void>) => work(tx)),
   } as unknown as EntityManager
@@ -56,6 +58,7 @@ function makeHarness(options: {
     deleteStrict: jest.fn(async () => {
       order.push('delete')
     }),
+    toLocalPath: jest.fn(async () => ({ filePath: '/tmp/upload.csv', cleanup: async () => undefined })),
   }
   const storageDriverFactory = {
     resolveForPartition: jest.fn(async () => driver),
@@ -128,6 +131,19 @@ describe('ScopedAttachmentUploadService', () => {
         { tenantId, organizationId },
       ],
     })
+  })
+
+  it('extracts text on an OCR partition unless the caller skips it for a generated file', async () => {
+    const csv = { ...input, fileName: 'export.csv', declaredMimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2') }
+    const extracting = makeHarness({ requiresOcr: true })
+    await extracting.service.upload(csv)
+    expect(extracting.driver.toLocalPath).toHaveBeenCalledTimes(1)
+    expect(extracting.attachment.content).toBe('extracted text')
+
+    const skipping = makeHarness({ requiresOcr: true })
+    await skipping.service.upload({ ...csv, skipContentExtraction: true })
+    expect(skipping.driver.toLocalPath).not.toHaveBeenCalled()
+    expect(skipping.attachment.content ?? null).toBeNull()
   })
 
   it('stores with the ASCII name but keeps the readable name on the record (#8727)', async () => {

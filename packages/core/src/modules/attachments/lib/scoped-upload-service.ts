@@ -87,6 +87,12 @@ export type ScopedAttachmentUploadInput = {
   partitionCode?: string | null
   maxBytes?: number
   /**
+   * Skip text extraction and OCR even when the partition asks for them: a
+   * system-generated file (a report export) is data, not a document to
+   * search, and extracting a large one copies it into the attachment row.
+   */
+  skipContentExtraction?: boolean
+  /**
    * Reject a partition flagged public, so a module-owned upload (documents,
    * warranty claims) never lands where an anonymous reader can reach it. The
    * tenant/organization half of that guarantee is not this flag's job: the
@@ -209,10 +215,11 @@ export class ScopedAttachmentUploadService {
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
+    const extractContent = partition.requiresOcr && !input.skipContentExtraction
+    const wantsLlmOcr = extractContent && shouldUseLlmOcr(mimeType, safeName)
     const ocrService = wantsLlmOcr ? new OcrService() : null
     const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
-    if (partition.requiresOcr && !useLlmOcr) {
+    if (extractContent && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {
