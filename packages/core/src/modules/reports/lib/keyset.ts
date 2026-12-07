@@ -108,7 +108,7 @@ export function buildKeysetFilters(
   if (cursor.v.length !== leading.length) return null
   if (leading.some((entry) => entry.field.startsWith('cf:'))) return null
   if (cursor.v.some((value) => value === null)) return null
-  if (!UUID_RE.test(cursor.id)) return null
+  if (!cursorValueFitsKind(cursor.id, kindOf(KEYSET_TIEBREAKER))) return null
   if (leading.some((entry, index) => !cursorValueFitsKind(cursor.v[index], kindOf(entry.field)))) return null
   const values = [...cursor.v, cursor.id]
   const filters: OrGroupFilter[] = []

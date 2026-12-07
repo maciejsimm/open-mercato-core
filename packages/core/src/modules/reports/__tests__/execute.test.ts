@@ -144,7 +144,7 @@ describe('executeFlatList', () => {
       filters: [],
       sort: [],
     }
-    const items = Array.from({ length: 3 }, (_, i) => ({ id: `p_${i}`, status: 'active', created_at: `2026-01-0${3 - i}` }))
+    const items = Array.from({ length: 3 }, (_, i) => ({ id: `00000000-0000-4000-8000-00000000000${i}`, status: 'active', created_at: `2026-01-0${3 - i}` }))
     const { engine, calls } = mockEngine(items, 1_000_000)
     // No encrypted sort column in the tenant encryption map: keyset applies.
     const aggregateDeps = { em: {}, container: { resolve: () => ({ getEncryptedFieldNames: async () => [] }) } } as never
@@ -175,7 +175,7 @@ describe('executeFlatList', () => {
     expect(calls[1].opts?.filters).toEqual([
       { field: 'created_at', op: 'lt', value: '2026-01-01', orGroup: 'keyset_0' },
       { field: 'created_at', op: 'eq', value: '2026-01-01', orGroup: 'keyset_1' },
-      { field: 'id', op: 'gt', value: 'p_2', orGroup: 'keyset_1' },
+      { field: 'id', op: 'gt', value: '00000000-0000-4000-8000-000000000002', orGroup: 'keyset_1' },
     ])
     expect(second.total).toBe(1_000_003)
   })

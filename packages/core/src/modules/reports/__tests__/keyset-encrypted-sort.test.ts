@@ -32,9 +32,12 @@ const dataset: Dataset = defineDataset({
   ],
 })
 
+/** Row ids are uuids, like the real columns (a non-uuid cursor id disables keyset). */
+const rowId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+
 /** 7 rows; the engine pages by `page` (offset) and ignores keyset filters on ciphertext like Postgres would mis-apply them. */
 function engineOf(total = 7) {
-  const all = Array.from({ length: total }, (_, index) => ({ id: `e${index}`, display_name: `Name ${index}`, kind: 'person', secret_note: `n${index}` }))
+  const all = Array.from({ length: total }, (_, index) => ({ id: rowId(index), display_name: `Name ${index}`, kind: 'person', secret_note: `n${index}` }))
   const calls: QueryOptions[] = []
   const engine: QueryEngine = {
     async query(_entity, opts) {
@@ -87,7 +90,7 @@ describe('keyset paging on encrypted sort columns', () => {
     const { engine, calls } = engineOf()
     const out = await pageAll({ ...base, tenantId: 't-map', aggregateDeps: depsWithEncrypted(['display_name']) }, engine)
     expect(out.pages).toBe(3)
-    expect(out.ids).toEqual(['e0', 'e1', 'e2', 'e3', 'e4', 'e5', 'e6'])
+    expect(out.ids).toEqual([0, 1, 2, 3, 4, 5, 6].map(rowId))
     expect(new Set(out.totals)).toEqual(new Set([7]))
     expect(calls.map((opts) => opts.page)).toEqual([{ page: 1, pageSize: 3 }, { page: 2, pageSize: 3 }, { page: 3, pageSize: 3 }])
     expect(calls.every((opts) => !((opts.filters as unknown[] | undefined) ?? []).length)).toBe(true)
@@ -111,7 +114,7 @@ describe('keyset paging on encrypted sort columns', () => {
   test('encryption on but the map is unreadable (no container): offset, never a ciphertext range', async () => {
     const { engine } = engineOf()
     const out = await pageAll({ ...base, tenantId: 't-nodeps' }, engine)
-    expect(out.ids).toEqual(['e0', 'e1', 'e2', 'e3', 'e4', 'e5', 'e6'])
+    expect(out.ids).toEqual([0, 1, 2, 3, 4, 5, 6].map(rowId))
   })
 
   test('plaintext sort columns keep keyset predicates', async () => {
