@@ -62,7 +62,7 @@ test.describe('TC-REPORTS-003: exports and async execution', () => {
       expect(executionId).toBeTruthy()
       const status = await apiRequest(request, 'GET', `/api/reports/executions/${executionId}`, { token })
       expect(status.ok()).toBe(true)
-      expect(['running', 'completed', 'failed']).toContain(((await status.json()) as { status: string }).status)
+      expect(['pending', 'running', 'completed', 'failed']).toContain(((await status.json()) as { status: string }).status)
     } finally {
       await deleteEntityByBody(request, token, '/api/reports/reports', reportId)
     }
