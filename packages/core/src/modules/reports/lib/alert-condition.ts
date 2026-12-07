@@ -12,7 +12,11 @@ import type { AlertChannel, AlertCondition } from '../data/validators'
  * `reports_schedules.last_condition_value`.
  */
 
-export type AlertMeasureInfo = { alias: string; aggregation?: string }
+/**
+ * `field` is the measured dataset field (absent for summary formulas);
+ * `customAlias` is true when the author named the measure.
+ */
+export type AlertMeasureInfo = { alias: string; aggregation?: string; field?: string; customAlias?: boolean }
 
 /** Measures a condition may reference: measure aliases and summary formula aliases. */
 export function alertMeasuresOf(definition: ReportDefinition): AlertMeasureInfo[] {
@@ -23,7 +27,7 @@ export function alertMeasuresOf(definition: ReportDefinition): AlertMeasureInfo[
     const alias = measureAlias(measure)
     if (seen.has(alias)) continue
     seen.add(alias)
-    out.push({ alias, aggregation: measure.aggregation })
+    out.push({ alias, aggregation: measure.aggregation, field: measure.field, customAlias: Boolean(measure.alias?.trim()) })
   }
   for (const formula of summaryFormulasOf(definition)) {
     if (seen.has(formula.alias)) continue

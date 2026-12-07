@@ -8,6 +8,7 @@ import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { alertMeasuresOf, type AlertMeasureInfo } from '../../../../lib/alert-condition'
+import { measureLabel, type ResultField } from '../../[id]/components/ResultView'
 import {
   ALERT_CHANNELS,
   ALERT_CONDITION_OPS,
@@ -27,27 +28,44 @@ export type AlertConditionEditorProps = {
   onChange: (next: AlertCondition | null) => void
 }
 
-type ReportItem = { id: string; definition?: ReportDefinition | null }
+type ReportItem = { id: string; datasetId?: string; definition?: ReportDefinition | null }
 
-/** Measures of the selected report a condition can watch (loaded from the report definition). */
-function useReportMeasures(reportId: string): { measures: AlertMeasureInfo[]; loading: boolean; hasGroups: boolean } {
-  const [state, setState] = React.useState<{ measures: AlertMeasureInfo[]; loading: boolean; hasGroups: boolean }>({ measures: [], loading: false, hasGroups: false })
+/** Display name of a measure: the author's alias, else "aggregation · field label". */
+export function alertMeasureLabel(measure: AlertMeasureInfo, fieldByKey: ReadonlyMap<string, ResultField>, t: ReturnType<typeof useT>): string {
+  if (measure.customAlias || !measure.field || !measure.aggregation) return measure.alias
+  return measureLabel({ field: measure.field, aggregation: measure.aggregation } as Parameters<typeof measureLabel>[0], fieldByKey, t)
+}
+
+type ReportMeasuresState = { measures: AlertMeasureInfo[]; fields: ReadonlyMap<string, ResultField>; loading: boolean; hasGroups: boolean }
+
+const NO_FIELDS: ReadonlyMap<string, ResultField> = new Map()
+
+/** Measures of the selected report a condition can watch (loaded from the report definition), with the dataset fields for their labels. */
+function useReportMeasures(reportId: string): ReportMeasuresState {
+  const [state, setState] = React.useState<ReportMeasuresState>({ measures: [], fields: NO_FIELDS, loading: false, hasGroups: false })
   React.useEffect(() => {
     if (!reportId) {
-      setState({ measures: [], loading: false, hasGroups: false })
+      setState({ measures: [], fields: NO_FIELDS, loading: false, hasGroups: false })
       return
     }
     let cancelled = false
     setState((prev) => ({ ...prev, loading: true }))
     apiCall<{ items?: ReportItem[] }>(`/api/reports/reports?id=${encodeURIComponent(reportId)}`, undefined, { fallback: { items: [] } })
-      .then((call) => {
+      .then(async (call) => {
         if (cancelled) return
-        const definition = call.ok ? call.result?.items?.[0]?.definition ?? null : null
+        const report = call.ok ? call.result?.items?.[0] ?? null : null
+        const definition = report?.definition ?? null
         const hasGroups = Boolean(definition && definition.type !== 'summary' && definition.type !== 'flat_list')
-        setState({ measures: definition ? alertMeasuresOf(definition) : [], loading: false, hasGroups })
+        let fields: ReadonlyMap<string, ResultField> = NO_FIELDS
+        if (report?.datasetId) {
+          const datasetCall = await apiCall<{ fields?: ResultField[] }>(`/api/reports/datasets/${encodeURIComponent(report.datasetId)}`, undefined, { fallback: { fields: [] } })
+          if (cancelled) return
+          if (datasetCall.ok) fields = new Map((datasetCall.result?.fields ?? []).map((field) => [field.key, field]))
+        }
+        setState({ measures: definition ? alertMeasuresOf(definition) : [], fields, loading: false, hasGroups })
       })
       .catch(() => {
-        if (!cancelled) setState({ measures: [], loading: false, hasGroups: false })
+        if (!cancelled) setState({ measures: [], fields: NO_FIELDS, loading: false, hasGroups: false })
       })
     return () => {
       cancelled = true
@@ -63,7 +81,7 @@ function useReportMeasures(reportId: string): { measures: AlertMeasureInfo[]; lo
  */
 export function AlertConditionEditor({ id, reportId, value, disabled, error, onChange }: AlertConditionEditorProps) {
   const t = useT()
-  const { measures, loading, hasGroups } = useReportMeasures(reportId)
+  const { measures, fields, loading, hasGroups } = useReportMeasures(reportId)
   const enabled = value !== null
 
   const patch = React.useCallback((next: Partial<AlertCondition>) => {
@@ -114,7 +132,7 @@ export function AlertConditionEditor({ id, reportId, value, disabled, error, onC
                 </SelectTrigger>
                 <SelectContent>
                   {measures.map((measure) => (
-                    <SelectItem key={measure.alias} value={measure.alias}>{measure.alias}</SelectItem>
+                    <SelectItem key={measure.alias} value={measure.alias}>{alertMeasureLabel(measure, fields, t)}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
