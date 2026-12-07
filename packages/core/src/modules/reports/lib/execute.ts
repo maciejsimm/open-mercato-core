@@ -176,6 +176,18 @@ export function readEnvCap(): number {
 }
 
 /**
+ * Most rows a flat list may sort by an encrypted field. The QueryEngine sorts
+ * such a list in memory: every page decrypts the sort column of every matching
+ * row, so a large list would decrypt the whole set once per page.
+ */
+export function readEncryptedSortCap(): number {
+  const raw = process.env.OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS
+  if (!raw) return 10_000
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 10_000
+}
+
+/**
  * Definition filters as the executor runs them: custom filter logic applied,
  * parameters / date ranges / relative dates bound in the report timezone.
  */
@@ -305,6 +317,14 @@ export async function executeFlatList(
       return out
     }
 
+    // An encrypted sort field is sorted in memory over every matching row, so
+    // the matched set is counted first and refused above the cap.
+    const sortEncryption = await sortEncryptionOf(input, order)
+    const encryptedSort = sortEncryption === 'encrypted'
+    if (encryptedSort) {
+      await profiler.measure('encrypted-sort-guard', () => assertEncryptedSortBounded(queryEngine, input.dataset.entityType, opts))
+    }
+
     // Step 4: run + measure.
     const started = Date.now()
     let rows: Record<string, unknown>[]
@@ -320,6 +340,8 @@ export async function executeFlatList(
           input.dataset.entityType,
           opts,
           limit !== undefined ? Math.min(cap, limit) : cap,
+          // One page holds the whole (bounded) set: each page would re-sort all of it.
+          encryptedSort ? readEncryptedSortCap() : undefined,
         ),
       )
       rows = read.rows.map(stripExtras)
@@ -327,7 +349,7 @@ export async function executeFlatList(
       readAllTruncated = read.hitCap && rows.length < (limit ?? Number.POSITIVE_INFINITY)
     } else {
       const cursor = decodeCursor(input.cursor)
-      const keysetFilters = cursor && !(await keysetBlockedByEncryption(input, order)) ? buildKeysetFilters(order, cursor, (field) => refFieldKind(input.dataset, input.definition, field) ?? (field === KEYSET_TIEBREAKER ? 'id' : undefined)) : null
+      const keysetFilters = cursor && sortEncryption === 'plain' ? buildKeysetFilters(order, cursor, (field) => refFieldKind(input.dataset, input.definition, field) ?? (field === KEYSET_TIEBREAKER ? 'id' : undefined)) : null
       const offset = cursor ? cursor.o : (Math.max(1, input.page ?? 1) - 1) * pageSize
       if (limit !== undefined && offset >= limit) {
         rows = []
@@ -386,17 +408,41 @@ export async function executeFlatList(
  * the tenant encryption map) or when encryption is on and the map cannot be
  * read; the caller then pages by offset (`cursor.o`).
  */
-async function keysetBlockedByEncryption(input: ExecutionInput, order: readonly KeysetSort[]): Promise<boolean> {
+/**
+ * Refuses a list sorted by an encrypted field when more rows match than
+ * `OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS`: the engine would decrypt the sort
+ * column of every matching row for each page.
+ */
+async function assertEncryptedSortBounded(queryEngine: QueryEngine, entityType: Dataset['entityType'], opts: QueryOptions): Promise<void> {
+  const max = readEncryptedSortCap()
+  const probe = await queryEngine.query(entityType, { ...opts, fields: [KEYSET_TIEBREAKER], sort: [], page: { page: 1, pageSize: 1 } })
+  const total = typeof probe.total === 'number' ? probe.total : 0
+  if (total > max || probe.meta?.listCountCapWarning) {
+    throw new DatasetNotAggregatableError(
+      'encrypted_sort_too_large',
+      `Sorting by an encrypted field is limited to ${max} rows (${total}${probe.meta?.listCountCapWarning ? '+' : ''} match). Add filters or sort by another field.`,
+    )
+  }
+}
+
+/**
+ * Whether a sort field (the `id` tiebreaker aside) is stored encrypted. An
+ * encrypted sort (also assumed when the encryption map cannot be read) is
+ * sorted in memory by the engine and cannot page by keyset: a range predicate
+ * on ciphertext does not narrow. `unknown` (no DI container to read the map)
+ * only gives up keyset paging.
+ */
+async function sortEncryptionOf(input: ExecutionInput, order: readonly KeysetSort[]): Promise<'plain' | 'encrypted' | 'unknown'> {
   const leading = order.slice(0, -1).map((entry) => entry.field)
-  if (!leading.length) return false
+  if (!leading.length) return 'plain'
   const declared = new Map(input.dataset.fields.map((field) => [field.key, field]))
-  if (leading.some((field) => declared.get(field)?.encrypted === true)) return true
-  if (!isTenantDataEncryptionEnabled()) return false
+  if (leading.some((field) => declared.get(field)?.encrypted === true)) return 'encrypted'
+  if (!isTenantDataEncryptionEnabled()) return 'plain'
   const container = input.aggregateDeps?.container
-  if (!container) return true
+  if (!container) return 'unknown'
   const encrypted = await readEncryptedFieldSet(container, input.dataset.entityType, input.tenantId)
-  if (!encrypted) return true
-  return leading.some((field) => isEncryptedLikeField(encrypted, field))
+  if (!encrypted) return 'encrypted'
+  return leading.some((field) => isEncryptedLikeField(encrypted, field)) ? 'encrypted' : 'plain'
 }
 
 /**
@@ -508,8 +554,9 @@ export async function readPagesUntilCap(
   entityType: Dataset['entityType'],
   baseOpts: QueryOptions,
   cap: number,
+  maxPageSize = 100,
 ): Promise<{ rows: Row[]; total: number | null; hitCap: boolean }> {
-  const pageSize = Math.min(100, Math.max(1, cap))
+  const pageSize = Math.min(Math.max(1, maxPageSize), Math.max(1, cap))
   const rows: Row[] = []
   let total: number | null = null
   let totalIsFloor = false

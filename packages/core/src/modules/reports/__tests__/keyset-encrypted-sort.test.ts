@@ -92,7 +92,10 @@ describe('keyset paging on encrypted sort columns', () => {
     expect(out.pages).toBe(3)
     expect(out.ids).toEqual([0, 1, 2, 3, 4, 5, 6].map(rowId))
     expect(new Set(out.totals)).toEqual(new Set([7]))
-    expect(calls.map((opts) => opts.page)).toEqual([{ page: 1, pageSize: 3 }, { page: 2, pageSize: 3 }, { page: 3, pageSize: 3 }])
+    // Each page is preceded by the encrypted-sort size probe (unsorted, pageSize 1).
+    const pages = calls.filter((opts) => opts.sort?.length)
+    expect(pages.map((opts) => opts.page)).toEqual([{ page: 1, pageSize: 3 }, { page: 2, pageSize: 3 }, { page: 3, pageSize: 3 }])
+    expect(calls.filter((opts) => !opts.sort?.length).map((opts) => opts.page)).toEqual(Array(3).fill({ page: 1, pageSize: 1 }))
     expect(calls.every((opts) => !((opts.filters as unknown[] | undefined) ?? []).length)).toBe(true)
   })
 
@@ -108,7 +111,7 @@ describe('keyset paging on encrypted sort columns', () => {
     const definition: ReportDefinition = { type: 'flat_list', fields: ['id'], filters: [], sort: [{ field: 'secret_note', dir: 'asc' }] }
     const first = await execute.executeFlatList(engine, { ...base, definition, tenantId: 't-declared', aggregateDeps: depsWithEncrypted([]) })
     await execute.executeFlatList(engine, { ...base, definition, tenantId: 't-declared', aggregateDeps: depsWithEncrypted([]), cursor: first.meta.nextCursor })
-    expect(calls[1].page).toEqual({ page: 2, pageSize: 3 })
+    expect(calls.filter((opts) => opts.sort?.length)[1].page).toEqual({ page: 2, pageSize: 3 })
   })
 
   test('encryption on but the map is unreadable (no container): offset, never a ciphertext range', async () => {
@@ -124,6 +127,45 @@ describe('keyset paging on encrypted sort columns', () => {
     await execute.executeFlatList(engine, { ...base, definition, tenantId: 't-plain', aggregateDeps: depsWithEncrypted(['display_name']), cursor: first.meta.nextCursor })
     expect(calls[1].page).toEqual({ page: 1, pageSize: 3 })
     expect(((calls[1].filters as Array<{ field: string }>) ?? []).map((filter) => filter.field)).toContain('kind')
+  })
+})
+
+describe('encrypted sort size cap', () => {
+  const base = { dataset, definition: byName, userFeatures: new Set(['*']), organizationId: 'o1', pageSize: 3 }
+  afterEach(() => { delete process.env.OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS })
+
+  test('more matching rows than the cap: refused before the sorted query runs', async () => {
+    process.env.OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS = '5'
+    const { engine, calls } = engineOf(7)
+    await expect(execute.executeFlatList(engine, { ...base, tenantId: 't-cap', aggregateDeps: depsWithEncrypted(['display_name']) }))
+      .rejects.toMatchObject({ reason: 'encrypted_sort_too_large', status: 422 })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({ sort: [], fields: ['id'], page: { page: 1, pageSize: 1 } })
+  })
+
+  test('a capped (floor) count is refused too', async () => {
+    const engine: QueryEngine = {
+      async query(_entity, opts) {
+        return { items: [], page: 1, pageSize: opts?.page?.pageSize ?? 1, total: 3, meta: { listCountCapWarning: { entity: 'customers:customer_entity', cap: 3 } } } as QueryResult
+      },
+    }
+    await expect(execute.executeFlatList(engine, { ...base, tenantId: 't-floor', aggregateDeps: depsWithEncrypted(['display_name']) }))
+      .rejects.toMatchObject({ reason: 'encrypted_sort_too_large' })
+  })
+
+  test('at the cap the list runs; reading all pages fetches the bounded set in one query', async () => {
+    process.env.OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS = '7'
+    const { engine, calls } = engineOf(7)
+    const out = await execute.executeFlatList(engine, { ...base, tenantId: 't-all', aggregateDeps: depsWithEncrypted(['display_name']), readAllPages: true })
+    expect(out.rows).toHaveLength(7)
+    expect(calls.filter((opts) => opts.sort?.length).map((opts) => opts.page)).toEqual([{ page: 1, pageSize: 7 }])
+  })
+
+  test('a plaintext sort sends no size probe', async () => {
+    const { engine, calls } = engineOf(7)
+    const definition: ReportDefinition = { type: 'flat_list', fields: ['id', 'kind'], filters: [], sort: [{ field: 'kind', dir: 'asc' }] }
+    await execute.executeFlatList(engine, { ...base, definition, tenantId: 't-plain-cap', aggregateDeps: depsWithEncrypted(['display_name']) })
+    expect(calls).toHaveLength(1)
   })
 })
 
