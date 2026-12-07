@@ -25,3 +25,14 @@ describe('alert condition measure labels', () => {
     expect(alertMeasureLabel({ alias: 'margin' }, fields, t)).toBe('margin')
   })
 })
+
+describe('schedule list alert measure names (server)', () => {
+  const { alertMeasureDisplayName } = jest.requireActual('../lib/alert-measure-labels') as typeof import('../lib/alert-measure-labels')
+  const translate = (key: string, fallback: string) => ({ 'reports.detail.aggregation.sum': 'SUM' } as Record<string, string>)[key] ?? fallback
+
+  it('uses aggregation and field label for unnamed measures and keeps author aliases', () => {
+    expect(alertMeasureDisplayName({ alias: 'sum_value_amount', aggregation: 'sum', field: 'value_amount' }, 'Value', translate)).toBe('SUM · Value')
+    expect(alertMeasureDisplayName({ alias: 'pipeline', aggregation: 'sum', field: 'value_amount', customAlias: true }, 'Value', translate)).toBe('pipeline')
+    expect(alertMeasureDisplayName({ alias: 'sum_x', aggregation: 'sum', field: 'x' }, null, translate)).toBe('SUM · x')
+  })
+})

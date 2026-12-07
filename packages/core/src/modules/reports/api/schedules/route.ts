@@ -9,6 +9,8 @@ import { isReportsAdmin } from '../../lib/folder-acl'
 import { canRunReport } from '../../lib/report-access'
 import type { ReportsAccess } from '../../lib/access'
 import { reportsTag, reportsErrorSchema } from '../openapi'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { scheduleConditionMeasureNames } from '../../lib/alert-measure-labels'
 
 const listQuerySchema = z
   .object({
@@ -107,6 +109,8 @@ export async function GET(req: Request) {
     all = visible.slice((page - 1) * pageSize, page * pageSize)
   }
 
+  const { translate } = await resolveTranslations()
+  const measureNames = await scheduleConditionMeasureNames(em, all, access, translate)
   const items = all.map((s) => ({
     id: s.id,
     reportId: s.reportId,
@@ -118,6 +122,8 @@ export async function GET(req: Request) {
     formats: s.formatsJson ?? ['csv'],
     runAs: s.runAs ?? 'recipient',
     condition: s.conditionJson ?? null,
+    /** Display name of the condition's measure (author alias, else "aggregation · field"). */
+    conditionMeasureLabel: measureNames.get(s.id) ?? null,
     enabled: s.enabled,
     lastRunAt: s.lastRunAt?.toISOString() ?? null,
     nextRunAt: s.nextRunAt?.toISOString() ?? null,
@@ -180,7 +186,7 @@ export const openApi = {
   tag: reportsTag,
   summary: 'Manage report schedules',
   methods: {
-    GET: { summary: 'List schedules', description: 'Owner-scoped: callers see their own schedules whose report they can still view; reports.admin sees all schedules of the organization.', tags: [reportsTag], query: listQuerySchema, responses: [{ status: 200, description: 'Schedules (paged)' }], errors: [{ status: 401, description: 'Authentication required', schema: reportsErrorSchema }] },
+    GET: { summary: 'List schedules', description: 'Owner-scoped: callers see their own schedules whose report they can still view; reports.admin sees all schedules of the organization. Items with an alert condition carry `conditionMeasureLabel`, the display name of the watched measure.', tags: [reportsTag], query: listQuerySchema, responses: [{ status: 200, description: 'Schedules (paged)' }], errors: [{ status: 401, description: 'Authentication required', schema: reportsErrorSchema }] },
     POST: { summary: 'Create a schedule', tags: [reportsTag], responses: [{ status: 201, description: 'Schedule created' }] },
     PUT: { summary: 'Update a schedule', tags: [reportsTag], responses: [{ status: 200, description: 'Schedule updated' }] },
     DELETE: { summary: 'Delete a schedule', tags: [reportsTag], responses: [{ status: 200, description: 'Schedule deleted' }] },

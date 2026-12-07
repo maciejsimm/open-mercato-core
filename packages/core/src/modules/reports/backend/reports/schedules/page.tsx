@@ -30,6 +30,7 @@ type ScheduleRow = {
   nextRunAt: string | null
   failureCount: number
   condition?: { measure: string; op: string; value: number; compareTo?: string } | null
+  conditionMeasureLabel?: string | null
 }
 
 type SchedulesResponse = { items?: ScheduleRow[]; total?: number; page?: number; totalPages?: number }
@@ -155,7 +156,7 @@ export default function SchedulesListPage() {
             {row.original.condition ? (
               <span className="text-xs text-muted-foreground" data-testid="reports-schedule-alert-summary">
                 {t('reports.schedules.list.alertSummary', 'Alert: {measure} {op} {value}')
-                  .replace('{measure}', row.original.condition.measure)
+                  .replace('{measure}', row.original.conditionMeasureLabel ?? row.original.condition.measure)
                   .replace('{op}', t(`reports.schedules.alert.ops.${row.original.condition.op}`, row.original.condition.op))
                   .replace('{value}', row.original.condition.compareTo === 'previous_run' && row.original.condition.op !== 'changed_by_pct'
                     ? t('reports.schedules.alert.previousRun', 'previous run')
