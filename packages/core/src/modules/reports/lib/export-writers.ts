@@ -74,7 +74,14 @@ export function createTempFileSink(dir: string = tmpdir()): ExportSink {
       }
     },
     async discard() {
-      stream.destroy()
+      // The file is opened asynchronously: wait until the stream is closed, or
+      // an open that finishes after the delete would leave the file behind.
+      if (!stream.closed) {
+        await new Promise<void>((resolve) => {
+          stream.once('close', () => resolve())
+          stream.destroy()
+        })
+      }
       await remove()
     },
   }
