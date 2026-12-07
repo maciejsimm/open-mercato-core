@@ -1,6 +1,6 @@
 # Reports: SQL Aggregation Engine
 
-> **Status:** In progress (2026-12-07). Phases 1-2 on PR #1, Phase 3 tooling shipped. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests, including tenant isolation and the staff row scope. Still open: the benchmark gate (live 1M-row run). Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
+> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. Benchmark gate met on 2026-12-07 (1M orders in one org, 10M in the table, 5M lines): every reference report is within its p95 budget (results in As-built note 17). QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers). Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
 > **Decisions applied:** D2 (aggregation lives in the `reports` module for now, shaped for a later upstream `QueryEngine.aggregate()`), D3 (refuse, no in-memory fallback).
 
 ## TLDR
@@ -234,9 +234,9 @@ No new routes. `GET /api/reports/datasets/:id` adds `aggregatable: boolean`, per
 | 2 | Timeout, cancel (`pg_cancel_backend`), explain, sample | Done | `runAggregate` |
 | 2 | Executor switch (grouped/chart/summary/pivot), in-memory path removed | Done | `lib/execute.ts`, `lib/pivot.ts`; every caller passes `aggregateDeps` |
 | 2 | Dataset capabilities on `GET /api/reports/datasets/:id` | Done | `api/datasets/[id]/route.ts` (`describeDatasetAggregation`) |
-| 3 | `mercato reports bench:seed` | Done (not executed here) | `reports/cli.ts`, `lib/bench.ts` |
-| 3 | `mercato reports bench:run` (p50/p95, `--explain` = `EXPLAIN (ANALYZE, BUFFERS)`) | Done (not executed here) | `reports/cli.ts`, `lib/bench.ts` |
-| 3 | Run the benchmark, add indexes from the plans, record results | **Open** | needs a Postgres host matching the roadmap reference |
+| 3 | `mercato reports bench:seed` | Done (run 2026-12-07: 1M + 9M orders, 5M lines in 353 s) | `reports/cli.ts`, `lib/bench.ts` |
+| 3 | `mercato reports bench:run` (p50/p95, `--explain` = `EXPLAIN (ANALYZE, BUFFERS)`) | Done (run 2026-12-07, all within budget) | `reports/cli.ts`, `lib/bench.ts` |
+| 3 | Run the benchmark, add indexes from the plans, record results | Done 2026-12-07 | As-built note 17; no index migration was needed |
 | - | Live integration tests (two tenants, querying narrows, queried blocks, cancel, timeout) | Done: TC-REPORTS-001..020 pass, engine suite TC-REPORTS-009 and security suites TC-REPORTS-018..019 included (QA run 2026-12-07) | |
 
 Verified in this change: the reports Jest suite (40 suites, 666 tests, including 53 SQL-builder/runtime tests and 13 bench tests), and a targeted `tsc` over `packages/core/src/modules/reports/**` plus the touched bootstrap/enricher files. Not verified: anything that needs Postgres (statement execution, plans, timings, the cancel path against a real backend).
@@ -262,6 +262,18 @@ Deviations from the design above, and choices made where the spec was open:
 15. **Bench reference reports.** The seed has no owner column, so the roadmap's "pivot owner × quarter (50 cols)" is benchmarked as status × week. That gives about 104 weekly columns, capped to 50 + Other, and exercises the same column cap. Seeded rows are deterministic (hash-derived), use the `BENCH-` order-number prefix, and are removed with `bench:seed --reset`. `bench:run` exits with code 2 when any p95 exceeds its budget.
 16. **Report timezone source (BUILDER-12).** The spec names "the report timezone" without saying where it comes from. As built: run (`POST /api/reports/reports/:id/run`), preview, dashboard run and dashboard tile run take an optional `timeZone` (IANA name, validated with `isValidTimeZone`; an invalid name is a 400). Export already took `timeZone` for date formatting; it now also drives execution (sync export, export jobs, dashboard PDF tiles). The report builder, report view, dashboards and record embeds send the browser zone (`browserTimeZone()` in `lib/report-timezone.ts`). Schedules run in `schedule.timezone`; snapshots keep their own stored zone. Without a zone the default is UTC. The zone is part of the result-cache key and of the async-run dedupe hash (both unchanged for UTC). Materialisations are computed in UTC, so a run or tile in another zone reuses one only when the definition has no date granularity, no relative-date filter and no `TODAY()` formula (`canReuseUtcResult`).
 
+17. **Benchmark results (2026-12-07).** Host: a developer laptop (Apple silicon), Postgres 16.16 in a Docker container in a colima VM with 6 vCPU / 12 GB, close to the 4 vCPU / 16 GB reference but not that host. Data: `bench:seed` defaults (1M orders in the hot org, 9M in 9 other orgs, 5M lines). `bench:run`, 10 runs each:
+
+    | Report | p50 | p95 | Budget |
+    |---|---|---|---|
+    | Orders month × status (sum + count) | 567 ms | 915 ms | 3 s |
+    | Pivot status × week (50 cols + Other) | 558 ms | 618 ms | 5 s |
+    | Orders by month, last year | 540 ms | 754 ms | 3 s |
+    | Top 20 products + Other (5M lines) | 385 ms | 472 ms | 3 s |
+    | Revenue summary | 488 ms | 520 ms | 3 s |
+
+    Over HTTP (`POST /run`, run tier, warm process) the same reports answer in 412-631 ms p50. Two fixes came out of the plans: the mixed-currency check uses `min()` / `max()` instead of `count(distinct)` (which blocked parallel aggregation; top products went from 3.56 s to 0.47 s p95), and list queries that select base columns only no longer join `entity_indexes` (query_index engine). No dataset index migration was needed: the existing `(organization_id, placed_at)` indexes serve every plan.
+
 ## Changelog
 
 ### 2026-12-02
@@ -274,3 +286,4 @@ Deviations from the design above, and choices made where the spec was open:
 
 ### 2026-12-07
 - As-built note 16: the report timezone comes from an optional `timeZone` request field (browser zone from the UIs, schedule zone for schedules, UTC by default).
+- Benchmark run (As-built note 17): all five reference reports within budget; mixed-currency check rewritten with `min` / `max`; status Implemented.

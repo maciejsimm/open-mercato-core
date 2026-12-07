@@ -1,6 +1,6 @@
 # Reports at Scale & Salesforce Parity: Roadmap
 
-> **Status:** In progress (2026-12-07). Umbrella roadmap. All 8 specs implemented on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests. Open across specs: benchmarks on a reference Postgres host (specs 2, 3, 4) and UI screenshots. Each phase has its own spec (listed below); this file holds the shared scale analysis, the decisions that apply to all of them, and the dependency order.
+> **Status:** Implemented (2026-12-07). Umbrella roadmap. All 8 specs implemented on PR #1. QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers); bugs found in the pass were fixed on PR #1 with unit tests. Benchmarks ran on 2026-12-07 (results below). Each phase has its own spec (listed below); this file holds the shared scale analysis, the decisions that apply to all of them, and the dependency order.
 > **Parent:** `.ai/specs/2026-05-15-reports-and-analytics-module.md` (Phases 1-6) and PR maciejsimm/open-mercato-core#1 (`feat/reports-analytics-functional-reqs`).
 > **Target scale:** 1 000 000+ records per tenant on the primary entity of a dataset, in a shared multi-tenant database (assume 10M+ rows in the same table across tenants).
 
@@ -95,3 +95,18 @@ The budgets are targets until the first benchmark run (spec 2, Phase 3) confirms
 ### 2026-12-04
 - Spec 7 (`2026-12-02-reports-authoring-parity.md`) engine, API, exports and AI tool implemented on PR #1; builder UI items tracked in the spec.
 - Spec 8 (`2026-12-02-reports-snapshots-and-alerts.md`) Phases 1–3 implemented on PR #1 (snapshots, snapshot datasets, conditional alerts, UI, AI tools). `TC-REPORTS-008` and UI QA are still open.
+
+### 2026-12-07
+- QA pass: TC-REPORTS-001..022 pass on an ephemeral app. TC-REPORTS-021 and -022 are new browser tests (report list, builder, run, export, settings, schedules with alerts, snapshots, dashboards, embeds).
+- Benchmarks on Postgres 16.16 in Docker on a colima VM (6 vCPU / 12 GB), 1M orders in one org, 10M in the table, 5M lines:
+
+  | Scenario | Result | Budget | Spec |
+  |---|---|---|---|
+  | Grouped month x status | p95 915 ms | ≤ 3 s | 2 |
+  | Pivot | p95 618 ms | ≤ 5 s | 2 |
+  | Materialised read | p95 47 ms | ≤ 200 ms | 3 |
+  | Flat list deep keyset page | 28-45 ms | ≤ 300 ms | 3 |
+  | CSV export 1M rows | 55 s, RSS growth 263 MB | ≤ 2 min, ≤ 256 MB | 4 |
+  | 20 concurrent opens, 8 tiles | first tile p95 344 ms (cache), 1.34 s (all bypass cache); max 3 of 20 DB connections | p95 ≤ 1 s, ≤ half the pool | 5 |
+
+  Two results are slightly over target: the export RSS (the attachments API takes the whole file as one buffer, a follow-up in `attachments`) and the first tile when all 20 viewers bypass the cache at once. Details in each spec's As-built notes.

@@ -1,6 +1,6 @@
 # Reports: Execution Tiers, Live Preview & Materialised Results
 
-> **Status:** In progress (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests, including async run, cancel and materialisation. Still open: the Phase 4 benchmark on a reference Postgres host. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers); bugs found in the pass were fixed on PR #1 with unit tests, including async run, cancel and materialisation. Phase 4 benchmark run on 2026-12-07 (As-built note 17): materialised read and keyset paging are within budget; 20 concurrent dashboard opens meet the first-tile budget from cache, and miss it by 0.3 s when all 20 viewers bypass the cache at once. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
 > **Decisions applied:** D4 (no read replica yet), D7 (materialised results in scope now).
 
 ## TLDR
@@ -189,9 +189,9 @@ All with `openApi`, `requireFeatures` and AI/MCP tools (`reports.run_report`, `r
 | 4 | `ReportMaterialization` entity, migration, snapshot, encryption map | Done | `data/entities.ts`, `migrations/Migration20261204120000.ts`, `encryption.ts` |
 | 4 | Refresh worker (interval + on_change), scheduler tick, per-tenant limit, size limits | Done | `workers/reports-materialize-refresh.ts`, `lib/materialize.ts`, `setup.ts` |
 | 4 | Read path with stale serving, settings UI, `reports.materialize` | Done | run + dashboard routes, `api/reports/[id]/materialization/**`, `backend/reports/[id]/components/PerformanceSettings.tsx`, `acl.ts` |
-| 4 | Benchmark (materialised read p95 ≤ 200 ms, 20 concurrent dashboard opens) | **Open** | needs a Postgres host |
+| 4 | Benchmark (materialised read p95 ≤ 200 ms, 20 concurrent dashboard opens) | Done (2026-12-07), results in As-built note 17 | `bench:seed` data, HTTP bench against the app |
 | — | AI tools `reports.run_report`, `reports.get_execution`, `reports.cancel_execution` | Done | `reports/ai-tools.ts` |
-| - | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | Done: TC-REPORTS-003, -016 and -020 pass (QA run 2026-12-07) | |
+| - | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | Done: TC-REPORTS-003, -016 and -020 pass (QA run 2026-12-07); UI flows in TC-REPORTS-021 (run, Load more, sort, cache TTL) | |
 
 Verified in this change: the reports Jest suite (45 suites, 745 tests, including tier/guard/semaphore/session, keyset/shape-hash/fingerprint, materialisation maths, debounce, AI tool and tier-UI tests) and a targeted `tsc` over `packages/core/src/modules/reports/**`. Not verified: anything that needs Postgres or a browser (real `EXPLAIN` numbers, `statement_timeout`, `pg_cancel_backend`, the refresh worker against a database, UI screenshots). `yarn generate` was not run here, so the new `ai-tools.ts` and worker/subscriber files are picked up at the next generate.
 
@@ -215,6 +215,21 @@ Deviations from the design above, and choices made where the spec was open:
 14. **`OM_REPORTS_BACKGROUND_TIMEOUT_MS`** (spec 1) still overrides the async tier timeout when set.
 15. **Run as async from the builder** ("Run in background" on a too-heavy preview) runs the saved version, after a confirm when there are unsaved edits.
 16. **Sequential scans are charged at the table size against the tier budget.** `OM_REPORTS_SEQSCAN_WARN_ROWS` applies to `interactive` only; `run` escalates a sequential scan when its table is estimated above `OM_REPORTS_RUN_MAX_SCAN` (never below the warn threshold). The flat 5M threshold escalated a 0.7 s top-products aggregate over 5M order lines to async in the `run` tier (QA PERF-05). `statement_timeout` stays the hard stop.
+
+17. **Benchmark (2026-12-07).** Host: Postgres 16.16 in Docker on a colima VM (6 vCPU / 12 GB), app and workers on the same laptop. Data: `bench:seed` (1M orders in the hot org, 10M in the table, 5M lines). HTTP calls against the running app:
+
+    | Scenario | Result | Budget |
+    |---|---|---|
+    | Flat list keyset page 51 (`run` route, cursor) | 28-45 ms | ≤ 300 ms |
+    | Count all over 1M rows | 140 ms | (none) |
+    | Materialised report read | p50 33 ms, p95 47 ms | p95 ≤ 200 ms |
+    | 20 viewers open an 8-tile dashboard, warm cache | first tile p50 319 ms, p95 344 ms; all tiles p95 1.4 s; max 2 active DB connections | first tile p95 ≤ 1 s, ≤ half the pool (20) |
+    | Same, every viewer presses Refresh at once (cache bypassed) | first tile p50 1.33 s, p95 1.34 s; all tiles p95 3.6 s; max 3 active DB connections; 0 failed tiles | as above |
+
+    The refresh case is the worst case: the first tile is two 1M-row aggregates in parallel, and one of them alone takes about 0.56 s on this host. The first-tile p95 was 12.8 s before the fixes in notes 18 and 19. A materialised tile meets the budget in every case.
+18. **Single flight.** The result cache shares one computation per cache key: a second caller with the same key awaits the run in flight instead of starting its own (`lib/result-cache.ts`). `runInTier` takes a `shareKey` (tier + result cache key, `tieredRunShareKey`), so concurrent callers share the whole tiered run, including the `EXPLAIN` guard and the concurrency slot. A follower whose shared run fails or is aborted runs on its own. The run route and the dashboard tile runner pass it.
+19. **Refresh still joins a run in flight.** `refresh: true` skips the stored result but awaits an identical run that is already computing (`peekReportCache` with `refresh`), and stores its own result, so 20 simultaneous Refresh clicks cost one query per tile.
+20. **Keyset pages bound the leading sort key.** With two or more sort keys the cursor predicate is an `OR` chain, which Postgres cannot use as an index range: a deep page in the 1M export scanned the org (1062 ms per page). `buildKeysetFilters` now adds `lead <= value` (desc) or `lead >= value` (asc) in front of the `OR` chain, which gives an index range (1.1 ms).
 
 ## Risks & Impact Review
 
@@ -240,3 +255,7 @@ Deviations from the design above, and choices made where the spec was open:
 
 ### 2026-12-03
 - Phases 1–4 implemented on PR #1 (tiers, cost guard, concurrency, cancellation, live preview, keyset paging, async runs with ProgressJob, visibility-fingerprint cache, materialised results, AI tools). Implementation Status and As-built notes 1–15 added. Integration tests and the Phase 4 benchmark remain open.
+
+### 2026-12-07
+- QA pass: TC-REPORTS-001..022 pass on an ephemeral app; TC-REPORTS-021 adds the builder UI flows (run, Load more, sort, cache TTL).
+- Phase 4 benchmark run (As-built note 17). Single flight for cached and tiered runs, refresh joining a run in flight and the keyset leading bound added (notes 18 to 20). Status Implemented.
