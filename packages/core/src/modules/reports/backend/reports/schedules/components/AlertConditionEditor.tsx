@@ -97,6 +97,13 @@ export function AlertConditionEditor({ id, reportId, value, disabled, error, onC
     onChange({ measure: measures[0]?.alias ?? '', op: '>', value: 0, scope: 'total', channels: ['email', 'in_app'] })
   }, [measures, onChange])
 
+  // The condition can be switched on before the report's measures arrive (or the report
+  // changes under it): fill an empty measure with the first one as soon as they load.
+  React.useEffect(() => {
+    if (!value || value.measure || loading || measures.length === 0) return
+    onChange({ ...value, measure: measures[0].alias })
+  }, [loading, measures, onChange, value])
+
   const opLabel = (op: AlertConditionOp) => t(`reports.schedules.alert.ops.${op}`, op)
   const scopeLabel = (scope: AlertConditionScope) => t(`reports.schedules.alert.scopes.${scope}`, scope)
   const channels = value?.channels ?? ['email', 'in_app']
@@ -111,7 +118,7 @@ export function AlertConditionEditor({ id, reportId, value, disabled, error, onC
         <Checkbox
           id={`${id}-enabled`}
           checked={enabled}
-          disabled={disabled || !reportId || (!loading && measures.length === 0)}
+          disabled={disabled || !reportId || loading || measures.length === 0}
           onCheckedChange={(checked) => toggle(checked === true)}
         />
         <span>{t('reports.schedules.alert.enable', 'Send only when a condition is met')}</span>
