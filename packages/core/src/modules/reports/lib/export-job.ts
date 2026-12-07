@@ -287,6 +287,26 @@ export async function renderReportResultPdf(args: {
   })
 }
 
+/**
+ * The report behind a dashboard PDF tile, once the viewer may run it. The
+ * report name becomes the heading only then: a tile over someone's private
+ * report prints the tile title or "Report", never the report's name.
+ */
+export async function resolvePdfReportTile(
+  em: EntityManager,
+  tile: { reportId?: string | null; title?: string | null },
+  access: ReportsAccess,
+  translate: Translate,
+): Promise<{ error: 'not_found' | 'forbidden'; title: string } | { report: Report; dataset: Dataset; title: string }> {
+  const untitled = tile.title || translate('reports.pdf.untitledTile', 'Report')
+  const report = tile.reportId ? await loadScopedReport(em, tile.reportId, access) : null
+  if (!report) return { error: 'not_found', title: untitled }
+  if (!(await canRunReport(em, report, access))) return { error: 'forbidden', title: untitled }
+  const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
+  if (!dataset) return { error: 'forbidden', title: untitled }
+  return { report, dataset, title: tile.title || report.name || untitled }
+}
+
 async function buildDashboardFile(args: {
   ctx: Resolver
   em: EntityManager
@@ -321,12 +341,9 @@ async function buildDashboardFile(args: {
         if (tile.reportId && !built.error) rendered.add(tile.reportId)
         return { ...base, ...built }
       }
-      const report = await loadScopedReport(args.em, tile.reportId, access)
-      const title = tile.title || report?.name || translate('reports.pdf.untitledTile', 'Report')
-      if (!report) return fail(title, 'not_found')
-      if (!(await canRunReport(args.em, report, access))) return fail(title, 'forbidden')
-      const dataset = await loadDataset(report.datasetId, access.userFeatures, { em: args.em, access })
-      if (!dataset) return fail(title, 'forbidden')
+      const resolved = await resolvePdfReportTile(args.em, tile, access, translate)
+      if ('error' in resolved) return fail(resolved.title, resolved.error)
+      const { report, dataset, title } = resolved
       const definition = report.definitionJson as ReportDefinition
       const { result, total } = await readPdfResult(
         {
