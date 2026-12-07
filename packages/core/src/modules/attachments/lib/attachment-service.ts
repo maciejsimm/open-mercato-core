@@ -121,7 +121,13 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
   partitionCode: string
   fileName: string
   declaredMimeType?: string | null
-  buffer: Buffer
+  /** File bytes in memory. Pass this or `sourcePath`, not both. */
+  buffer?: Buffer
+  /**
+   * A file on local disk that is streamed to storage instead of loaded into
+   * memory (a large report export). The caller keeps and later removes it.
+   */
+  sourcePath?: string
   assignments?: AttachmentAssignment[]
   /**
    * Size cap for a file the system generated (a report export), in place of
@@ -360,8 +366,14 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment> {
     assertAttachmentScopeInvariant(input)
-    this.validateUpload({ fileName: input.fileName, fileSize: input.maxBytes === undefined ? input.buffer.length : undefined })
-    if (input.maxBytes !== undefined && input.buffer.length > input.maxBytes) {
+    if (Boolean(input.buffer) === Boolean(input.sourcePath)) {
+      throw new CrudHttpError(400, { error: 'Pass either buffer or sourcePath.' })
+    }
+    // A file source is size-checked by the upload service once it has been
+    // stat'ed; a buffer is checked here so the user cap answers early.
+    const bufferSize = input.buffer?.length
+    this.validateUpload({ fileName: input.fileName, fileSize: input.maxBytes === undefined ? bufferSize : undefined })
+    if (input.maxBytes !== undefined && bufferSize !== undefined && bufferSize > input.maxBytes) {
       throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
     }
 
@@ -395,7 +407,7 @@ export class DefaultAttachmentService implements AttachmentService {
         entityId: input.entityId,
         recordId: input.recordId,
         fileName: input.fileName,
-        buffer: input.buffer,
+        ...(input.buffer ? { buffer: input.buffer } : { sourcePath: input.sourcePath }),
         declaredMimeType: input.declaredMimeType ?? null,
         assignments: input.assignments,
         partitionCode: input.partitionCode,

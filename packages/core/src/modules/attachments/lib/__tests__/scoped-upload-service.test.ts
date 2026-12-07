@@ -1,3 +1,6 @@
+import { promises as fs } from 'fs'
+import os from 'os'
+import path from 'path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { StorageDriverFactory } from '../drivers'
@@ -59,6 +62,10 @@ function makeHarness(options: {
       order.push('delete')
     }),
     toLocalPath: jest.fn(async () => ({ filePath: '/tmp/upload.csv', cleanup: async () => undefined })),
+    storeFromPath: jest.fn(async () => {
+      order.push('storeFromPath')
+      return { storagePath: options.storedPath ?? 'tenant/org/upload.pdf' }
+    }),
   }
   const storageDriverFactory = {
     resolveForPartition: jest.fn(async () => driver),
@@ -144,6 +151,36 @@ describe('ScopedAttachmentUploadService', () => {
     await skipping.service.upload({ ...csv, skipContentExtraction: true })
     expect(skipping.driver.toLocalPath).not.toHaveBeenCalled()
     expect(skipping.attachment.content ?? null).toBeNull()
+  })
+
+  it('streams a file source to the driver, sized and sniffed from disk', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scoped-upload-'))
+    try {
+      const sourcePath = path.join(dir, 'export.csv')
+      await fs.writeFile(sourcePath, 'Title,Status\nA,open\n')
+      const { service, order, attachment, driver, quota } = makeHarness()
+      const { buffer: _buffer, ...fileInput } = input
+      await service.upload({ ...fileInput, fileName: 'export.csv', declaredMimeType: 'text/csv', sourcePath, maxBytes: 1024 })
+      expect(order).toEqual(['reserve', 'begin', 'storeFromPath', 'stored', 'persist', 'complete'])
+      expect(driver.store).not.toHaveBeenCalled()
+      expect(driver.storeFromPath).toHaveBeenCalledWith(expect.objectContaining({ sourcePath, size: 20, storagePath: 'tenant/org/upload.pdf' }))
+      expect(quota.reserve).toHaveBeenCalledWith(expect.objectContaining({ bytes: 20 }))
+      expect(attachment).toMatchObject({ fileSize: 20, mimeType: 'text/csv' })
+      // The source stays with the caller.
+      await expect(fs.stat(sourcePath)).resolves.toBeTruthy()
+
+      // Size cap and active-content sniffing work from disk too.
+      await expect(makeHarness().service.upload({ ...fileInput, fileName: 'export.csv', sourcePath, maxBytes: 10 }))
+        .rejects.toMatchObject({ code: 'max_upload_size' })
+      const html = path.join(dir, 'export.txt')
+      await fs.writeFile(html, '<!doctype html><script>alert(1)</script>')
+      await expect(makeHarness().service.upload({ ...fileInput, fileName: 'export.txt', sourcePath: html }))
+        .rejects.toMatchObject({ code: 'active_content' })
+      await expect(makeHarness().service.upload({ ...fileInput, sourcePath: path.join(dir, 'missing.csv') }))
+        .rejects.toMatchObject({ code: 'storage_failed' })
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('stores with the ASCII name but keeps the readable name on the record (#8727)', async () => {

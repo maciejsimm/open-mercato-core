@@ -21,8 +21,11 @@ const mockMkdir = jest.fn().mockResolvedValue(undefined)
 const mockMkdtemp = jest.fn().mockResolvedValue('/tmp/s3-tmp-secure')
 const mockWriteFile = jest.fn().mockResolvedValue(undefined)
 const mockRm = jest.fn().mockResolvedValue(undefined)
+const mockStreamDestroy = jest.fn()
+const mockCreateReadStream = jest.fn((filePath: string) => ({ _stream: filePath, destroy: mockStreamDestroy }))
 
 jest.mock('fs', () => ({
+  createReadStream: (filePath: string) => mockCreateReadStream(filePath),
   promises: {
     mkdir: (...a: unknown[]) => mockMkdir(...a),
     mkdtemp: (...a: unknown[]) => mockMkdtemp(...a),
@@ -121,6 +124,37 @@ describe('S3StorageDriver', () => {
         })
       }).toThrow(/private or reserved IP range/i)
       expect(S3Client).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('storeFromPath()', () => {
+    it('streams the local file with its reserved size and refuses an existing key', async () => {
+      mockSend.mockResolvedValueOnce({})
+      const driver = new S3StorageDriver(BASE_CONFIG)
+      const result = await driver.storeFromPath({
+        partitionCode: 'docs',
+        orgId: 'org-1',
+        tenantId: 'tenant-2',
+        fileName: 'export.csv',
+        sourcePath: '/tmp/om-reports-export.part',
+        size: 62_400_000,
+      })
+
+      expect(result.storagePath).toMatch(/^docs\/org_org-1\/tenant_tenant-2\/.*export\.csv$/)
+      const cmd = mockSend.mock.calls[0][0]
+      expect(cmd).toMatchObject({ _type: 'PutObject', Bucket: 'test-bucket', Key: result.storagePath, ContentLength: 62_400_000, IfNoneMatch: '*' })
+      expect(cmd.Body).toEqual(expect.objectContaining({ _stream: '/tmp/om-reports-export.part' }))
+      expect(mockStreamDestroy).toHaveBeenCalled()
+    })
+
+    it('closes the stream when the upload fails', async () => {
+      mockStreamDestroy.mockClear()
+      mockSend.mockRejectedValueOnce(new Error('network'))
+      const driver = new S3StorageDriver(BASE_CONFIG)
+      await expect(driver.storeFromPath({
+        partitionCode: 'docs', orgId: 'org-1', tenantId: 'tenant-2', fileName: 'export.csv', sourcePath: '/tmp/x.part', size: 1,
+      })).rejects.toThrow('network')
+      expect(mockStreamDestroy).toHaveBeenCalled()
     })
   })
 

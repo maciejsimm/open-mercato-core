@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
 import os from 'os'
 import path from 'path'
-import { promises as fs } from 'fs'
+import { createReadStream, promises as fs } from 'fs'
 import {
   S3Client,
   PutObjectCommand,
@@ -10,7 +10,7 @@ import {
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoredFile, ReadFileResult } from '@open-mercato/core/modules/attachments/lib/drivers'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult } from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
   assertSafeS3Endpoint,
   assertStaticallySafeS3Endpoint,
@@ -171,6 +171,32 @@ export class S3StorageDriver implements StorageDriver {
         IfNoneMatch: '*',
       }),
     )
+
+    return { storagePath: key }
+  }
+
+  /** Streams a local file to S3; memory stays flat whatever the file size. */
+  async storeFromPath(payload: StoreFileFromPathPayload): Promise<StoredFile> {
+    const key = payload.storagePath ?? this.prepareStoragePath(payload)
+    this.assertPartitionScoped(payload.partitionCode, key)
+    this.assertKeyScoped(key)
+    await this.assertEndpointSafe()
+
+    const body = createReadStream(payload.sourcePath)
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: body,
+          // S3 refuses a body that does not match: a file that changed after the quota reservation fails here.
+          ContentLength: payload.size,
+          IfNoneMatch: '*',
+        }),
+      )
+    } finally {
+      body.destroy()
+    }
 
     return { storagePath: key }
   }
