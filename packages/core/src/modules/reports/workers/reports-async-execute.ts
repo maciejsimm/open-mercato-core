@@ -13,6 +13,7 @@ import { canRunReport, loadScopedReport } from '../lib/report-access'
 import { tryResolveProgressService } from '../lib/async-run'
 import { readTierConfig } from '../lib/tiers'
 import { REPORTS_ASYNC_EXECUTE_QUEUE, type AsyncExecuteJob } from '../lib/queues'
+import { reportTimeZone } from '../lib/report-timezone'
 
 const logger = createLogger('reports').child({ component: 'workers/async-execute' })
 
@@ -47,7 +48,7 @@ export default async function handle(
   job: { payload: AsyncExecuteJob },
   ctx: HandlerContext,
 ): Promise<void> {
-  const { executionId, requestedByUserId, reportId, tenantId, organizationId, params } = job.payload
+  const { executionId, requestedByUserId, reportId, tenantId, organizationId, params, timezone } = job.payload
   if (!executionId || !requestedByUserId) {
     logger.warn('Async job without execution id or requester; skipped', { reportId })
     return
@@ -130,6 +131,7 @@ export default async function handle(
       aggregateDeps: { em, container: ctx },
       timeoutMs: readTierConfig().asyncTimeoutMs,
       signal: abort.signal,
+      timezone: reportTimeZone(timezone),
     })
     if (abort.signal.aborted) return settle('cancelled', null)
     const asOf = new Date()

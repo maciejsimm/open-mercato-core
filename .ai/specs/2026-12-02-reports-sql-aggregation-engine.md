@@ -260,6 +260,7 @@ Deviations from the design above, and choices made where the spec was open:
 13. **Row safety.** `aggregateSafe` is an additive flag on subscriber metadata (generator and bootstrap pass it through) and on `EnricherQueryEngineConfig`. The staff query-engine enricher is marked `aggregateSafe`, because it only adds fields.
 14. **Errors.** New typed errors: `dataset_not_aggregatable` (422), `field_not_aggregatable` (400), `query_blocked`, `report_timeout` (504) and `report_cancelled` (499). They map through `run-errors.ts` to HTTP responses, through the async and schedule workers to failure codes, and through `widgets/run-result.ts` to translated messages in all five locales.
 15. **Bench reference reports.** The seed has no owner column, so the roadmap's "pivot owner × quarter (50 cols)" is benchmarked as status × week. That gives about 104 weekly columns, capped to 50 + Other, and exercises the same column cap. Seeded rows are deterministic (hash-derived), use the `BENCH-` order-number prefix, and are removed with `bench:seed --reset`. `bench:run` exits with code 2 when any p95 exceeds its budget.
+16. **Report timezone source (BUILDER-12).** The spec names "the report timezone" without saying where it comes from. As built: run (`POST /api/reports/reports/:id/run`), preview, dashboard run and dashboard tile run take an optional `timeZone` (IANA name, validated with `isValidTimeZone`; an invalid name is a 400). Export already took `timeZone` for date formatting; it now also drives execution (sync export, export jobs, dashboard PDF tiles). The report builder, report view, dashboards and record embeds send the browser zone (`browserTimeZone()` in `lib/report-timezone.ts`). Schedules run in `schedule.timezone`; snapshots keep their own stored zone. Without a zone the default is UTC. The zone is part of the result-cache key and of the async-run dedupe hash (both unchanged for UTC). Materialisations are computed in UTC, so a run or tile in another zone reuses one only when the definition has no date granularity, no relative-date filter and no `TODAY()` formula (`canReuseUtcResult`).
 
 ## Changelog
 
@@ -270,3 +271,6 @@ Deviations from the design above, and choices made where the spec was open:
 - Phases 1–2 implemented on PR #1: SQL builder and runtime in `reports/lib/sql/`, executor switch, pivot over SQL groups, dataset capability flags, typed errors, `aggregateSafe` flag.
 - Phase 3 tooling: `mercato reports bench:seed` / `bench:run`. The benchmark itself has not run yet (no Postgres in the implementation environment), so the spec stays In progress.
 - As-built notes 1–15 record the deviations.
+
+### 2026-12-07
+- As-built note 16: the report timezone comes from an optional `timeZone` request field (browser zone from the UIs, schedule zone for schedules, UTC by default).

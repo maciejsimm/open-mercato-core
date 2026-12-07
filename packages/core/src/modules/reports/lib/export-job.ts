@@ -192,6 +192,7 @@ async function buildReportFile(args: {
     aggregateDeps: { em: args.em, container: args.ctx },
     timeoutMs: Math.max(readBackgroundAggregateTimeoutMs(), readTierConfig().asyncTimeoutMs),
     signal: args.signal,
+    timezone: args.timeZone,
   }
   if (args.format !== 'pdf') {
     const file = await buildReportRowsFile(input, args.format, {
@@ -342,6 +343,7 @@ async function buildDashboardFile(args: {
           aggregateDeps: { em: args.em.fork(), container: args.ctx },
           timeoutMs: readTierConfig().asyncTimeoutMs,
           signal: args.signal,
+          timezone: args.timeZone,
         },
         DASHBOARD_PDF_TILE_ROWS,
       )
@@ -644,7 +646,7 @@ async function isCancelledNow(em: EntityManager, executionId: string, scope: { t
  */
 async function buildNonReportPdfTile(
   tile: DashboardTileInput,
-  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; params: Record<string, unknown>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine },
+  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; params: Record<string, unknown>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine; timeZone?: string },
 ): Promise<Omit<DashboardPdfTile, 'x' | 'y' | 'w' | 'h'>> {
   const { translate } = args
   const title = tile.title || translate(`reports.dashboard.tile.kind.${tile.kind}`, tile.kind)
@@ -666,6 +668,7 @@ async function buildNonReportPdfTile(
     tier: 'run',
     refresh: false,
     signal: args.signal,
+    timezone: args.timeZone,
   })
   if (result.status !== 'ok') {
     const code = result.status === 'forbidden' ? 'forbidden' : 'generic'

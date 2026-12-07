@@ -106,7 +106,7 @@ describe('dashboard view mode (F16)', () => {
     const urls = runMock.mock.calls.map((call) => call[0]).sort()
     expect(urls).toEqual(['/api/reports/dashboards/d-1/tiles/tile_1/run', '/api/reports/dashboards/d-1/tiles/tile_2/run'])
     const [, init] = runMock.mock.calls[0] as [string, { body: string }]
-    expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, filters: {}, tier: 'interactive' })
+    expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, filters: {}, tier: 'interactive', timeZone: expect.any(String) })
     expect(await screen.findByText('1,234.50')).toBeTruthy()
     expect(screen.getByText('Revenue A')).toBeTruthy()
     expect(screen.getByText('Revenue B')).toBeTruthy()
@@ -135,7 +135,7 @@ describe('dashboard view mode (F16)', () => {
       await act(async () => { await jest.advanceTimersByTimeAsync(500) })
       await waitFor(() => expect(runMock).toHaveBeenCalledTimes(4))
       const [, init] = runMock.mock.calls[3] as [string, { body: string }]
-      expect(JSON.parse(init.body)).toEqual({ params: { region: 'APAC' }, filters: {}, tier: 'interactive' })
+      expect(JSON.parse(init.body)).toEqual({ params: { region: 'APAC' }, filters: {}, tier: 'interactive', timeZone: expect.any(String) })
     } finally {
       jest.useRealTimers()
     }
@@ -152,7 +152,7 @@ describe('dashboard view mode (F16)', () => {
       await act(async () => { await jest.advanceTimersByTimeAsync(10) })
       await waitFor(() => expect(runMock).toHaveBeenCalledTimes(4))
       const [, init] = runMock.mock.calls[3] as [string, { body: string }]
-      expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, filters: {}, tier: 'run', refresh: true })
+      expect(JSON.parse(init.body)).toEqual({ params: { region: 'EMEA' }, filters: {}, tier: 'run', refresh: true, timeZone: expect.any(String) })
     } finally {
       jest.useRealTimers()
     }

@@ -95,9 +95,11 @@ describe('reports home-dashboard widget', () => {
     await waitFor(() => {
       expect(apiCallMock).toHaveBeenCalledWith(
         `/api/reports/reports/${REPORT_ID}/run`,
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ params: { region: 'EMEA' }, mode: 'sync', tier: 'interactive' }) }),
+        expect.objectContaining({ method: 'POST' }),
       )
     })
+    const runCall = apiCallMock.mock.calls.find(([url]) => url === `/api/reports/reports/${REPORT_ID}/run`)!
+    expect(JSON.parse(String((runCall[1] as { body: string }).body))).toEqual({ params: { region: 'EMEA' }, mode: 'sync', tier: 'interactive', timeZone: expect.any(String) })
     expect(screen.getByText('EMEA revenue')).toBeTruthy()
     const href = screen.getByText('Open report').closest('a')?.getAttribute('href') ?? ''
     expect(href.startsWith(`/backend/reports/${REPORT_ID}?params=`)).toBe(true)

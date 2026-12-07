@@ -7,6 +7,7 @@ import type {
 } from '../../../../lib/definition-migrate'
 import { measureLabel, resultFieldLabel, type ResultField } from './ResultView'
 import { pruneConditionalFormats, type OutputColumnsSource } from '../../../../lib/conditional-format'
+import { browserTimeZone } from '../../../../lib/report-timezone'
 
 export type BuilderField = ResultField & { sortable?: boolean }
 
@@ -66,6 +67,7 @@ export function buildPreviewRequestBody(
     definition: pruneConditionalFormats(definition as unknown as OutputColumnsSource),
     parameters: previewParameters(definition.filters, parameters),
     limit,
+    timeZone: browserTimeZone(),
   })
 }
 

@@ -21,6 +21,7 @@ import {
   RELATIVE_DATE_OPS,
   RELATIVE_DATE_UNITS,
 } from '../../../../lib/relative-dates'
+import { browserTimeZone } from '../../../../lib/report-timezone'
 
 /** Builder filters plus the spec-7 relative-date filter. */
 export type AuthoringFilter = BuilderFilter | RelativeDateFilter
@@ -521,7 +522,7 @@ export function buildRunRequestBody(args: {
   records?: boolean
   cursor?: string | null
 }): Record<string, unknown> {
-  const body: Record<string, unknown> = { mode: args.mode, tier: 'run' }
+  const body: Record<string, unknown> = { mode: args.mode, tier: 'run', timeZone: browserTimeZone() }
   if (args.cursor) body.cursor = args.cursor
   body.params = args.params
   if (args.drill && args.drill.length) body.drill = [...args.drill]

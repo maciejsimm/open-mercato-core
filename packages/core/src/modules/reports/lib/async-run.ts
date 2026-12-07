@@ -68,8 +68,11 @@ export async function dispatchAsyncRun(input: {
   params: Record<string, unknown>
   visibilityFingerprint?: string | null
   container?: { resolve: <T = unknown>(name: string) => T }
+  /** Report timezone of the run (default UTC); part of the dedupe key. */
+  timezone?: string
 }): Promise<AsyncDispatchResult> {
-  const paramsHash = hashParams(input.params)
+  const timezone = input.timezone && input.timezone !== 'UTC' ? input.timezone : undefined
+  const paramsHash = timezone ? hashParams({ params: input.params, timezone }) : hashParams(input.params)
   const fingerprint = input.visibilityFingerprint ?? null
   const liveSince = new Date(Date.now() - readTierConfig().asyncTimeoutMs)
   const existing = await input.em.findOne(
@@ -132,6 +135,7 @@ export async function dispatchAsyncRun(input: {
     tenantId: input.access.tenantId,
     organizationId: input.access.organizationId,
     params: input.params,
+    ...(timezone ? { timezone } : {}),
     requestedAt: now.toISOString(),
   })
   return { executionId: execution.id, progressJobId, deduplicated: false }

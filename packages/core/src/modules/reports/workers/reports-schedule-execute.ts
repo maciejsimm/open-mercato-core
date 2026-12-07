@@ -46,6 +46,7 @@ import {
 } from '../lib/alert-condition'
 import { definitionGroupKeys } from '../lib/execute'
 import { datasetRowScope } from '../lib/visibility'
+import { reportTimeZone } from '../lib/report-timezone'
 
 const logger = createLogger('reports').child({ component: 'workers/schedule-execute' })
 
@@ -244,6 +245,8 @@ export default async function handle(
         readAllPages: true,
         aggregateDeps: { em, container: ctx },
         timeoutMs: readBackgroundAggregateTimeoutMs(),
+        // The schedule's own zone, like snapshot capture: buckets and relative dates match the email.
+        timezone: reportTimeZone(schedule.timezone),
       })
 
     const dict = await loadDictionary(defaultLocale)

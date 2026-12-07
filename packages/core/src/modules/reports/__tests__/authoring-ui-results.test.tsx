@@ -141,8 +141,8 @@ describe('show records helpers', () => {
 
   it('builds the run body with drill and records', () => {
     expect(buildRunRequestBody({ mode: 'sync', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], records: true, cursor: 'c1' }))
-      .toEqual({ mode: 'sync', tier: 'run', cursor: 'c1', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], records: true })
-    expect(buildRunRequestBody({ mode: 'async', params: { a: 1 }, drill: [] })).toEqual({ mode: 'async', tier: 'run', params: { a: 1 } })
+      .toEqual({ mode: 'sync', tier: 'run', timeZone: expect.any(String), cursor: 'c1', params: {}, drill: [{ field: 'region', op: 'eq', value: 'EU' }], records: true })
+    expect(buildRunRequestBody({ mode: 'async', params: { a: 1 }, drill: [] })).toEqual({ mode: 'async', tier: 'run', timeZone: expect.any(String), params: { a: 1 } })
   })
 })
 
@@ -250,6 +250,7 @@ describe('builder page: show records', () => {
     expect(bodies[bodies.length - 1]).toEqual({
       mode: 'sync',
       tier: 'run',
+      timeZone: expect.any(String),
       params: {},
       drill: [{ field: 'region', op: 'eq', value: 'EU' }],
       records: true,
@@ -259,7 +260,7 @@ describe('builder page: show records', () => {
     expect(screen.queryByTestId('reports-show-records')).toBeNull()
     fireEvent.click(within(notice).getByRole('button', { name: 'Back to groups' }))
     await waitFor(() => expect(runBodies()).toHaveLength(3))
-    expect(runBodies()[2]).toEqual({ mode: 'sync', tier: 'run', params: {} })
+    expect(runBodies()[2]).toEqual({ mode: 'sync', tier: 'run', timeZone: expect.any(String), params: {} })
     await screen.findAllByTestId('reports-show-records')
   })
 })

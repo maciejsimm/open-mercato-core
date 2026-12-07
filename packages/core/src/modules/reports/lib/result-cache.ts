@@ -214,6 +214,8 @@ function resultCacheKey(
   })
   const mode = typeof input.sampleRows === 'number' && input.sampleRows > 0 ? `sample:${input.sampleRows}` : 'full'
   const page = input.definition.type === 'flat_list' ? `|c:${input.cursor ?? ''}|p:${input.page ?? 1}|s:${input.pageSize ?? ''}` : ''
+  // Date buckets and relative dates resolve in the report timezone.
+  const zone = input.timezone && input.timezone !== 'UTC' ? `|tz:${input.timezone}` : ''
   return buildReportCacheKey({
     reportId: options.reportId,
     tenantId: input.tenantId,
@@ -221,7 +223,7 @@ function resultCacheKey(
     definition: input.definition,
     params: input.params,
     parameterDefs: input.parameterDefs,
-    userFeatureFingerprint: `${visibility}|m:${mode}${page}`,
+    userFeatureFingerprint: `${visibility}|m:${mode}${page}${zone}`,
   })
 }
 

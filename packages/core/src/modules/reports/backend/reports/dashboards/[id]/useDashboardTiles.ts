@@ -10,6 +10,7 @@ import {
   waitUnlessAborted,
   type TileQueue,
 } from '../../../../lib/tile-queue'
+import { browserTimeZone } from '../../../../lib/report-timezone'
 
 export type TileStatus = 'ok' | 'too_heavy' | 'forbidden' | 'error'
 
@@ -109,6 +110,7 @@ export function useDashboardTiles(input: {
           ...(runRef.current.embedId ? { embedId: runRef.current.embedId } : {}),
           tier,
           ...(refresh ? { refresh: true } : {}),
+          timeZone: browserTimeZone(),
         }
         const send = () =>
           apiCall<TileResult & { runAs?: { kind: string; userId: string }; error?: { code?: string; message?: string } }>(

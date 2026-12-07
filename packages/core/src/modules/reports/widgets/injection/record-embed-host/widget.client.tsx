@@ -42,6 +42,7 @@ import {
   type ExecutionResultPage,
   type ExecutionStatusBody,
 } from '../../run-result'
+import { browserTimeZone } from '../../../lib/report-timezone'
 
 /**
  * Record-page embed hosts (spec F17 + record-page embeds spec).
@@ -456,6 +457,7 @@ export function EmbedCard({
             params: JSON.parse(paramsKey) as Record<string, unknown>,
             mode: runInBackground && artifactType === 'report' ? 'async' : 'sync',
             tier: 'interactive',
+            timeZone: browserTimeZone(),
             ...(embedId ? { embedId } : {}),
           }),
           signal: controller.signal,

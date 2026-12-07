@@ -58,6 +58,8 @@ export type AsyncExecuteJob = {
   organizationId: string
   /** Resolved parameter values for this run. */
   params?: Record<string, unknown>
+  /** Report timezone of the run (default UTC). */
+  timezone?: string
   /** When the result should be made available; defaults to `now`. */
   requestedAt?: string
 }

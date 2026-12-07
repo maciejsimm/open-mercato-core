@@ -215,6 +215,7 @@ async function trySmallSyncExport(input: {
     resolveFkLabels: false,
     readAllPages: input.definition.type !== 'flat_list',
     aggregateDeps: { em: input.em, container: input.container },
+    timezone: input.timeZone,
   })
   if (result.meta.nextCursor || result.meta.truncated || result.rows.length > EXPORT_PAGE_SIZE) return null
   const serialized = serializeReportResult(input.definition, result, input.format, {

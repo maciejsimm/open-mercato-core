@@ -268,3 +268,36 @@ describe('runDashboardTile', () => {
     expect(runner).not.toHaveBeenCalled()
   })
 })
+
+describe('runDashboardTile: report timezone (BUILDER-12)', () => {
+  const tile = { id: 'tile_1', kind: 'report', reportId: REPORT_ID, x: 0, y: 0, w: 6, h: 4, mode: 'inline' } as DashboardTileInput
+  const byMonth = { ...groupedRevenue, groupBy: ['placedAt'], fields: ['placedAt'], granularity: { placedAt: 'month' } }
+
+  it('runs the tile in the requested timezone', async () => {
+    loadScopedReportMock.mockResolvedValue(report(groupedRevenue))
+    const inputs: ExecutionInput[] = []
+    const runner = jest.fn(async (input: ExecutionInput) => { inputs.push(input); return ok([]) })
+    await runDashboardTile(tile, context(runner, { timezone: 'Europe/Warsaw' }))
+    expect(inputs[0].timezone).toBe('Europe/Warsaw')
+  })
+
+  it('defaults to UTC', async () => {
+    loadScopedReportMock.mockResolvedValue(report(groupedRevenue))
+    const inputs: ExecutionInput[] = []
+    const runner = jest.fn(async (input: ExecutionInput) => { inputs.push(input); return ok([]) })
+    await runDashboardTile(tile, context(runner))
+    expect(inputs[0].timezone).toBe('UTC')
+  })
+
+  it('does not serve a UTC materialisation of date buckets to another timezone', async () => {
+    loadScopedReportMock.mockResolvedValue(report(byMonth, { materializationJson: { enabled: true } }))
+    readMaterializedResultMock.mockResolvedValue({ hit: true, stale: false, result: { rows: [], total: 0, meta: {} } })
+    const runner = jest.fn(async () => ok([]))
+    const result = await runDashboardTile(tile, context(runner, { timezone: 'Europe/Warsaw' }))
+    expect(readMaterializedResultMock).not.toHaveBeenCalled()
+    expect(runner).toHaveBeenCalled()
+    expect(result.materialized).toBe(false)
+    const utc = await runDashboardTile(tile, context(jest.fn(), { timezone: 'UTC' }))
+    expect(utc.materialized).toBe(true)
+  })
+})

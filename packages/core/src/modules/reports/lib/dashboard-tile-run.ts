@@ -31,6 +31,7 @@ import {
 } from './dashboard-tiles'
 import { assertViewerFieldAcl } from './dashboard-run-as'
 import type { ExecutionInput, ExecutionResult } from './execute'
+import { canReuseUtcResult, reportTimeZone } from './report-timezone'
 
 /**
  * Run one dashboard tile (spec 5 §1-§3, §7). Shared by the per-tile endpoint
@@ -107,6 +108,8 @@ export type TileRunContext = {
   tier: 'interactive' | 'run'
   refresh: boolean
   signal?: AbortSignal
+  /** Report timezone of the tiles (default UTC). */
+  timezone?: string
   /** Test seam: replaces `runInTier` + the cached executor. */
   runner?: (input: ExecutionInput, cache: { reportId: string; dataset: Dataset; ttlMs?: number }) => Promise<TieredRunOutcome>
 }
@@ -183,6 +186,7 @@ async function execute(
     now: ctx.now,
     aggregateDeps: { em: ctx.em, container: ctx.container },
     signal: ctx.signal,
+    timezone: reportTimeZone(ctx.timezone),
   }
   if (ctx.runner) return ctx.runner(full, { ...cache, dataset: input.dataset })
   const cacheService = ctx.refresh ? null : ctx.cacheService
@@ -226,7 +230,7 @@ async function runReportTile(
   const filterState = { applied: applied.applied, ignored: applied.ignored }
 
   // Materialised results are computed for the report's own filters; a filter-narrowed tile runs live.
-  if (!ctx.refresh && !applied.filters.length && report.materializationJson && definition.type !== 'flat_list') {
+  if (!ctx.refresh && !applied.filters.length && report.materializationJson && definition.type !== 'flat_list' && canReuseUtcResult(definition, reportTimeZone(ctx.timezone))) {
     const read = await readMaterializedResult({ em: ctx.em, report, dataset, params, userFeatures: ctx.runAccess.userFeatures, userId: ctx.runAccess.userId })
     if (read.hit) {
       if (read.stale) {

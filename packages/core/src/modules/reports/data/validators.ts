@@ -11,6 +11,11 @@ import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES, conditionalForm
 
 const uuid = () => z.string().uuid()
 
+/** Report timezone of an interactive run (IANA name; the UIs send the browser zone). Default UTC. */
+const requestTimeZoneSchema = z.string().trim().min(1).max(80).refine((value) => isValidTimeZone(value), {
+  message: 'timeZone must be a valid IANA timezone name',
+})
+
 const positionSchema = z.number().int().min(0).max(1_000_000)
 const nameSchema = z.string().trim().min(1).max(200)
 const descriptionSchema = z.string().trim().max(4_000)
@@ -325,7 +330,7 @@ function authoringIssues(def: AuthoringInput, ctx: z.RefinementCtx): void {
   checkFormulaSyntax(def.formulas, 'formulas')
   checkFormulaSyntax(def.summaryFormulas, 'summaryFormulas')
   if (def.type && def.conditionalFormats?.length) {
-    const columns = conditionalFormatColumns({ ...def, type: def.type, measures: def.measures as never })
+    const columns = conditionalFormatColumns({ ...def, type: def.type, measures: def.measures as never, conditionalFormats: undefined })
     def.conditionalFormats.forEach((format, index) => {
       if (columns && !columns.has(format.column)) {
         ctx.addIssue({ code: 'custom', path: ['conditionalFormats', index, 'column'], message: `Column '${format.column}' is not an output column of the report` })
@@ -629,6 +634,8 @@ export const reportRunSchema = z.object({
    * (aggregated reports only; keyset paged like any flat list).
    */
   records: z.boolean().optional(),
+  /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
+  timeZone: requestTimeZoneSchema.optional(),
 })
 export type ReportRunInput = z.infer<typeof reportRunSchema>
 
@@ -657,6 +664,8 @@ export const reportPreviewSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   /** Flat lists: keyset cursor of the next preview page. */
   cursor: z.string().min(1).max(4096).optional(),
+  /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
+  timeZone: requestTimeZoneSchema.optional(),
 })
 export type ReportPreviewInput = z.infer<typeof reportPreviewSchema>
 
@@ -900,6 +909,8 @@ export const dashboardRunSchema = z.object({
   tier: z.enum(['interactive', 'run']).optional(),
   /** Skip the result cache and materialisations (Refresh). */
   refresh: z.boolean().optional(),
+  /** Report timezone for every tile (default UTC). */
+  timeZone: requestTimeZoneSchema.optional(),
 })
 export type DashboardRunInput = z.infer<typeof dashboardRunSchema>
 
@@ -914,6 +925,8 @@ export const dashboardTileRunSchema = z.object({
   embedId: uuid().optional(),
   tier: z.enum(['interactive', 'run']).optional(),
   refresh: z.boolean().optional(),
+  /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
+  timeZone: requestTimeZoneSchema.optional(),
 })
 export type DashboardTileRunInput = z.infer<typeof dashboardTileRunSchema>
 

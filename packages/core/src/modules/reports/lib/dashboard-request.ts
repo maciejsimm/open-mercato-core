@@ -12,6 +12,7 @@ import { parseDashboardFilters } from './dashboard-filters'
 import { isUserBelowInOrgTree, loadRunAsCandidate, resolveTileIdentity, type ResolvedTileIdentity } from './dashboard-run-as'
 import { resolveReportsCache } from './result-cache'
 import type { TileRunContext } from './dashboard-tile-run'
+import { reportTimeZone } from './report-timezone'
 
 type Resolved = Extract<ReportsRequestAccess, { ok: true }>
 
@@ -22,6 +23,8 @@ export type DashboardRunRequest = {
   embedId?: string
   tier?: 'interactive' | 'run'
   refresh?: boolean
+  /** Report timezone for every tile (default UTC). */
+  timeZone?: string
 }
 
 export type PreparedDashboardRun = {
@@ -90,6 +93,7 @@ export async function prepareDashboardRun(
       tier: body.tier ?? 'run',
       refresh: body.refresh === true,
       signal,
+      timezone: reportTimeZone(body.timeZone),
     },
   }
 }

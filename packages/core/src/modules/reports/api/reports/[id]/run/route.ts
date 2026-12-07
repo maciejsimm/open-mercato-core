@@ -17,6 +17,7 @@ import { readMaterializedResult } from '../../../../lib/materialize'
 import { getMaterializeRefreshQueue } from '../../../../lib/queues'
 import { visibilityFingerprint } from '../../../../lib/visibility'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
+import { canReuseUtcResult, reportTimeZone } from '../../../../lib/report-timezone'
 
 import { appendDefinitionFilters } from '../../../../lib/dashboard-filters'
 import { drillToFilterExprs } from '../../../../lib/drill'
@@ -95,6 +96,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     if (missing.length) return embedBindingMissingResponse(missing)
   }
   const tier = parsedBody.data.tier ?? 'run'
+  const timezone = reportTimeZone(parsedBody.data.timeZone)
   const parameterDefs = (report.parametersJson as ParameterDef[] | undefined) ?? undefined
   const fingerprint = visibilityFingerprint({ dataset, userFeatures, userId: access.userId })
 
@@ -110,7 +112,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
         meta: { tier, reason, estimateRows: estimatedRows, drilled: true },
       })
     }
-    const dispatched = await dispatchAsyncRun({ em, report, access, params, visibilityFingerprint: fingerprint, container })
+    const dispatched = await dispatchAsyncRun({ em, report, access, params, visibilityFingerprint: fingerprint, container, timezone })
     return NextResponse.json(
       {
         mode: 'async',
@@ -129,7 +131,8 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
 
   // Materialised results answer in one indexed read (aggregates only).
   let materializationHint: string | null = null
-  if (!parsedBody.data.refresh && !unsavedVariant && report.materializationJson && definition.type !== 'flat_list') {
+  // Materialisations are computed in UTC: reused only when the timezone cannot change the result.
+  if (!parsedBody.data.refresh && !unsavedVariant && report.materializationJson && definition.type !== 'flat_list' && canReuseUtcResult(definition, timezone)) {
     const read = await readMaterializedResult({ em, report, dataset, params, userFeatures, userId: access.userId })
     if (read.hit) {
       if (read.stale) {
@@ -165,6 +168,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     pageSize: parsedBody.data.pageSize,
     aggregateDeps: { em, container },
     signal: req.signal,
+    timezone,
   }
 
   const cacheService = parsedBody.data.refresh ? null : resolveReportsCache(container)
@@ -237,7 +241,7 @@ export const openApi = {
     POST: {
       summary: 'Run a report in the `run` (default) or `interactive` tier',
       description:
-        'Resolves parameters, applies field-level ACL against the **running** user and runs the report inside its tier budget. A materialised result matching the viewer visibility is served first (`meta.materialized`, `meta.stale`, `meta.asOf`). Otherwise the EXPLAIN cost guard runs; over budget, the `run` tier escalates to an async run (202 with `executionId` + `progressJobId`) and the `interactive` tier answers `status: "too_heavy"`. `drill` adds unsaved AND filters (drill-down from dashboards; never cached, materialised or escalated: over budget answers `too_heavy`). `records: true` (aggregated reports) runs the drilled group as a flat list of the same dataset ("Show records"), with the same rules as a drill. Flat lists page with a keyset `cursor` (`meta.nextCursor`); `meta.totalIsFloor` marks a capped total (use `POST /count`). Busy tenants get 429 `reports_busy` with `Retry-After`.',
+        'Resolves parameters, applies field-level ACL against the **running** user and runs the report inside its tier budget. A materialised result matching the viewer visibility is served first (`meta.materialized`, `meta.stale`, `meta.asOf`). Otherwise the EXPLAIN cost guard runs; over budget, the `run` tier escalates to an async run (202 with `executionId` + `progressJobId`) and the `interactive` tier answers `status: "too_heavy"`. `drill` adds unsaved AND filters (drill-down from dashboards; never cached, materialised or escalated: over budget answers `too_heavy`). `records: true` (aggregated reports) runs the drilled group as a flat list of the same dataset ("Show records"), with the same rules as a drill. Flat lists page with a keyset `cursor` (`meta.nextCursor`); `meta.totalIsFloor` marks a capped total (use `POST /count`). Busy tenants get 429 `reports_busy` with `Retry-After`. `timeZone` (IANA, default UTC) is the report timezone: date buckets, relative dates and `TODAY()` resolve in it; a UTC materialisation answers only when the zone cannot change the result.',
       tags: [reportsTag],
       responses: [
         { status: 200, description: 'Sync result (`status: "ok"`) or `status: "too_heavy"` (interactive tier)' },

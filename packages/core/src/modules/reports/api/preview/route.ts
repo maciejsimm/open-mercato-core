@@ -11,6 +11,7 @@ import { runInTier } from '../../lib/tiered-run'
 import { beginPreviewSession, combineSignals, previewSessionKey } from '../../lib/concurrency'
 import { readTierConfig } from '../../lib/tiers'
 import { capPreviewRows, withPreviewLimit } from '../../lib/preview-limit'
+import { reportTimeZone } from '../../lib/report-timezone'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 export const metadata = {
@@ -106,6 +107,7 @@ export async function POST(req: Request) {
         cursor: isFlat ? parsed.data.cursor : undefined,
         aggregateDeps: { em, container },
         signal: combineSignals(req.signal, session.signal),
+        timezone: reportTimeZone(parsed.data.timeZone),
       },
       execute: (attempt) => executeReport(queryEngine, attempt),
     })
@@ -167,7 +169,7 @@ export const openApi = {
     POST: {
       summary: 'Run an ad-hoc definition without persisting',
       description:
-        'Executes a builder-supplied report definition in the `interactive` tier and returns a small result. Aggregates over budget re-run as a sample (`meta.mode: "sample"`), then answer `status: "too_heavy"` with `meta.estimateRows`. Flat lists return one keyset page (`meta.nextCursor`). Send `X-Report-Session` so a newer preview cancels the previous one. Busy tenants get 429 `reports_busy`.',
+        'Executes a builder-supplied report definition in the `interactive` tier and returns a small result. Aggregates over budget re-run as a sample (`meta.mode: "sample"`), then answer `status: "too_heavy"` with `meta.estimateRows`. Flat lists return one keyset page (`meta.nextCursor`). Send `X-Report-Session` so a newer preview cancels the previous one. Busy tenants get 429 `reports_busy`. `timeZone` (IANA, default UTC) is the report timezone for date buckets, relative dates and `TODAY()`.',
       tags: [reportsTag],
       responses: [
         { status: 200, description: 'Preview rows + meta' },

@@ -44,6 +44,8 @@ export type ExportRunInput = {
   aggregateDeps?: AggregateDeps
   timeoutMs?: number
   signal?: AbortSignal
+  /** Report timezone (the requester's `timeZone`; default UTC). */
+  timezone?: string
 }
 
 export type ExportProgress = (processed: number, estimate: number | null) => Promise<void> | void
@@ -76,6 +78,7 @@ export async function streamFlatListPages(
       params: input.params,
       parameterDefs: input.parameterDefs,
       now: input.now,
+      timezone: input.timezone,
       cursor,
       pageSize: EXPORT_PAGE_SIZE,
       resolveFkLabels: options.resolveFkLabels === true,
@@ -190,6 +193,7 @@ export async function buildReportRowsFile(
     params: input.params,
     parameterDefs: input.parameterDefs,
     now: input.now,
+    timezone: input.timezone,
     readAllPages: true,
     aggregateDeps: input.aggregateDeps,
     timeoutMs: input.timeoutMs,
