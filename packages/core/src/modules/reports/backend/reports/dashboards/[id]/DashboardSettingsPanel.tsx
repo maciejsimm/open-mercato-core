@@ -112,6 +112,7 @@ export function DashboardSettingsPanel({
   }, [])
   const users = usePrincipalUsers(canSetRunAs)
   const [runAsDraft, setRunAsDraft] = React.useState<RunAsState>(runAs)
+  const runAsUserLabelId = React.useId()
   React.useEffect(() => { setRunAsDraft(runAs) }, [runAs])
 
   const updateFilter = (id: string, patch: Partial<DashboardFilterInput>) => {
@@ -212,7 +213,7 @@ export function DashboardSettingsPanel({
       <section className="space-y-2">
         <h2 className="text-overline text-muted-foreground">{t('reports.dashboard.refresh.title', 'Auto-refresh')}</h2>
         <Select value={refreshIntervalMinutes ? String(refreshIntervalMinutes) : 'off'} onValueChange={(value) => onRefreshIntervalChange(value === 'off' ? null : Number(value))}>
-          <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+          <SelectTrigger className="h-8" aria-label={t('reports.dashboard.refresh.title', 'Auto-refresh')}><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="off">{t('reports.dashboard.refresh.off', 'Off')}</SelectItem>
             {[5, 15, 60].map((minutes) => (
@@ -226,7 +227,7 @@ export function DashboardSettingsPanel({
         <section className="space-y-2">
           <h2 className="text-overline text-muted-foreground">{t('reports.dashboard.runAs.title', 'Run dashboard as')}</h2>
           <Select value={runAsDraft.mode} onValueChange={(mode) => setRunAsDraft((prev) => ({ ...prev, mode: mode as RunAsState['mode'] }))}>
-            <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-8" aria-label={t('reports.dashboard.runAs.title', 'Run dashboard as')}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="viewer">{t('reports.dashboard.runAs.viewer', 'The viewer (default)')}</SelectItem>
               <SelectItem value="specified_user">{t('reports.dashboard.runAs.specifiedUser', 'A specified user')}</SelectItem>
@@ -235,9 +236,9 @@ export function DashboardSettingsPanel({
           {runAsDraft.mode === 'specified_user' ? (
             <>
               <div className="space-y-1">
-                <Label>{t('reports.dashboard.runAs.user', 'User')}</Label>
+                <Label id={runAsUserLabelId}>{t('reports.dashboard.runAs.user', 'User')}</Label>
                 <Select value={runAsDraft.runAsUserId ?? NONE} onValueChange={(value) => setRunAsDraft((prev) => ({ ...prev, runAsUserId: value === NONE ? null : value }))}>
-                  <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="h-8" aria-labelledby={runAsUserLabelId}><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value={NONE}>{t('reports.dashboard.runAs.pickUser', 'Pick a user')}</SelectItem>
                     {users.map((user) => <SelectItem key={user.id} value={user.id}>{user.label}</SelectItem>)}
