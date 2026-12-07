@@ -124,6 +124,11 @@ export type CreateScopedAttachmentInput = AttachmentOwner & {
   buffer: Buffer
   assignments?: AttachmentAssignment[]
   /**
+   * Size cap for a file the system generated (a report export), in place of
+   * the user upload cap. Tenant quota still applies.
+   */
+  maxBytes?: number
+  /**
    * Persists a module-owned link inside the same transaction as the Attachment
    * row. The callback receives only the generated id, never an Attachment
    * entity or storage implementation.
@@ -353,7 +358,10 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment> {
     assertAttachmentScopeInvariant(input)
-    this.validateUpload({ fileName: input.fileName, fileSize: input.buffer.length })
+    this.validateUpload({ fileName: input.fileName, fileSize: input.maxBytes === undefined ? input.buffer.length : undefined })
+    if (input.maxBytes !== undefined && input.buffer.length > input.maxBytes) {
+      throw new CrudHttpError(413, { error: 'Attachment exceeds the maximum upload size.' })
+    }
 
     // Delegate to the platform's scoped upload service rather than repeating its
     // work. It owns the fenced quota lease (reserve → storing → stored →
@@ -391,6 +399,7 @@ export class DefaultAttachmentService implements AttachmentService {
         partitionCode: input.partitionCode,
         requirePrivatePartition: true,
         persistLink: input.persistLink,
+        ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
       })
     } catch (error) {
       if (isScopedAttachmentUploadError(error)) {

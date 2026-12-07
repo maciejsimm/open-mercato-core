@@ -322,6 +322,19 @@ describe('DefaultAttachmentService', () => {
     expect(persistLink).toHaveBeenCalledTimes(1)
   })
 
+  it('a system-generated file uses its own size cap in place of the upload cap', async () => {
+    process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = '0.000001'
+    const { service, scopedUpload } = createHarness()
+
+    await expectStatus(service.createScoped(createInput({ buffer: Buffer.from('file') })), 413)
+    expect(scopedUpload.upload).not.toHaveBeenCalled()
+
+    await service.createScoped(createInput({ buffer: Buffer.from('file'), maxBytes: 1024 }))
+    expect(scopedUpload.upload).toHaveBeenCalledWith(expect.objectContaining({ maxBytes: 1024 }))
+
+    await expectStatus(service.createScoped(createInput({ buffer: Buffer.from('file'), maxBytes: 2 })), 413)
+  })
+
   it.each([
     ['quota_exceeded', 413],
     ['quota_target_exists', 409],
