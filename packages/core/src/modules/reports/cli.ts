@@ -237,23 +237,33 @@ const benchSeedCommand: ModuleCli = {
     const lines = intFlag(flags, 'lines', DEFAULT_BENCH_SEED.lines)
     const batchSize = Math.max(1, intFlag(flags, 'batch', DEFAULT_BENCH_SEED.batchSize))
     const started = Date.now()
+    // Counted from the inserts: `on conflict do nothing` would otherwise hide rows that were never written.
+    const inserted = { hot: 0, other: 0, lines: 0 }
+    const insertedRows = (result: { numAffectedRows?: bigint }) => Number(result.numAffectedRows ?? 0)
     for (const batch of planSeedBatches(orders, batchSize)) {
-      await buildOrderSeedStatement({ tenantId, organizationId, otherOrgs, batch, hot: true }).execute(db)
-      console.log(`  orders (hot org) ${batch.to}/${orders}`)
+      inserted.hot += insertedRows(await buildOrderSeedStatement({ tenantId, organizationId, otherOrgs, batch, hot: true }).execute(db))
+      console.log(`  orders (hot org) ${batch.to}/${orders}, inserted ${inserted.hot}`)
     }
     for (const batch of planSeedBatches(otherOrders, batchSize)) {
-      await buildOrderSeedStatement({ tenantId, organizationId, otherOrgs, batch, hot: false }).execute(db)
-      console.log(`  orders (other orgs) ${batch.to}/${otherOrders}`)
+      inserted.other += insertedRows(await buildOrderSeedStatement({ tenantId, organizationId, otherOrgs, batch, hot: false }).execute(db))
+      console.log(`  orders (other orgs) ${batch.to}/${otherOrders}, inserted ${inserted.other}`)
     }
     if (orders > 0) {
       for (const batch of planSeedBatches(lines, batchSize)) {
-        await buildLineSeedStatement({ tenantId, organizationId, orders, batch }).execute(db)
-        console.log(`  lines ${batch.to}/${lines}`)
+        inserted.lines += insertedRows(await buildLineSeedStatement({ tenantId, organizationId, orders, batch }).execute(db))
+        console.log(`  lines ${batch.to}/${lines}, inserted ${inserted.lines}`)
       }
     }
     await sql`analyze sales_orders`.execute(db)
     await sql`analyze sales_order_lines`.execute(db)
-    console.log(`reports bench:seed: done in ${Math.round((Date.now() - started) / 1000)}s`)
+    const expectedLines = orders > 0 ? lines : 0
+    const summary = `${inserted.hot}/${orders} hot-org orders, ${inserted.other}/${otherOrders} other-org orders, ${inserted.lines}/${expectedLines} lines`
+    if (inserted.hot < orders || inserted.other < otherOrders || inserted.lines < expectedLines) {
+      console.error(`reports bench:seed: incomplete, inserted ${summary}`)
+      process.exitCode = 1
+      return
+    }
+    console.log(`reports bench:seed: done in ${Math.round((Date.now() - started) / 1000)}s, inserted ${summary}`)
   },
 }
 

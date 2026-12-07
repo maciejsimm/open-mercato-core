@@ -52,6 +52,15 @@ function fraction(seed: RawBuilder<unknown>): RawBuilder<number> {
 }
 
 /**
+ * Seeded order id. The tenant is part of the hash: without it a second
+ * tenant's seed collided with the first one's ids and `on conflict (id) do
+ * nothing` silently inserted nothing.
+ */
+function benchOrderId(tenantId: string, orgTag: RawBuilder<unknown>, seq: RawBuilder<unknown>): RawBuilder<unknown> {
+  return sql`md5('bench-order-' || ${tenantId}::text || '-' || ${orgTag} || '-' || ${seq})::uuid`
+}
+
+/**
  * One batch of orders. `orgIndex` 0 is the hot organization; noise orders
  * land on `md5('bench-org-<k>')::uuid` organizations. Skew: 60 % completed,
  * recent dates weighted (squared fraction over two years), long-tail
@@ -80,7 +89,7 @@ export function buildOrderSeedStatement(input: {
       subtotal_net_amount, subtotal_gross_amount, line_item_count, created_at, updated_at
     )
     select
-      md5('bench-order-' || ${orgTag} || '-' || ${seq})::uuid,
+      ${benchOrderId(input.tenantId, orgTag, seq)},
       ${orgExpr},
       ${input.tenantId}::uuid,
       ${BENCH_ORDER_PREFIX} || ${orgTag} || '-' || ${seq},
@@ -121,8 +130,8 @@ export function buildLineSeedStatement(input: {
       quantity, unit_price_net, unit_price_gross, total_net_amount, total_gross_amount, created_at, updated_at
     )
     select
-      md5('bench-line-' || ${seq})::uuid,
-      md5('bench-order-h-' || (1 + (${seq} % ${Math.max(1, input.orders)})))::uuid,
+      md5('bench-line-' || ${input.tenantId}::text || '-' || ${seq})::uuid,
+      ${benchOrderId(input.tenantId, sql`'h'`, sql`(1 + (${seq} % ${Math.max(1, input.orders)}))`)},
       ${input.organizationId}::uuid,
       ${input.tenantId}::uuid,
       1 + ${seq} / ${Math.max(1, input.orders)},

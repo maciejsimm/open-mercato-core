@@ -57,8 +57,21 @@ describe('bench seed planning', () => {
   test('line seed points at the hot org orders only', () => {
     const lines = buildLineSeedStatement({ tenantId: TENANT, organizationId: ORG, orders: 1000, batch: { from: 1, to: 5 } }).compile(db)
     expect(lines.sql).toContain('insert into sales_order_lines')
-    expect(lines.sql).toContain("md5('bench-order-h-'")
     expect(lines.parameters).toEqual(expect.arrayContaining([TENANT, ORG, 1000]))
+  })
+
+  test('seeded ids hash the tenant, and lines reference the hot orders by the same id', () => {
+    const orderId = /md5\('bench-order-' \|\| \$(\d+)::text \|\| '-' \|\| 'h' \|\| '-' \|\| /
+    const lineId = /md5\('bench-line-' \|\| \$(\d+)::text/
+    const hot = buildOrderSeedStatement({ tenantId: TENANT, organizationId: ORG, otherOrgs: 9, batch: { from: 1, to: 10 }, hot: true }).compile(db)
+    const lines = buildLineSeedStatement({ tenantId: TENANT, organizationId: ORG, orders: 1000, batch: { from: 1, to: 5 } }).compile(db)
+    const param = (compiled: { sql: string; parameters: readonly unknown[] }, pattern: RegExp) => {
+      const match = pattern.exec(compiled.sql)
+      return match ? compiled.parameters[Number(match[1]) - 1] : undefined
+    }
+    expect(param(hot, orderId)).toBe(TENANT)
+    expect(param(lines, orderId)).toBe(TENANT)
+    expect(param(lines, lineId)).toBe(TENANT)
   })
 
   test('reset deletes only seeded rows of the tenant, lines first', () => {
