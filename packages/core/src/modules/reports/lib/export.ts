@@ -164,7 +164,16 @@ export type ExportTranslate = (key: string, fallback: string) => string
  */
 export type ExportColumnPlan = {
   columns: CrudExportColumn[]
-  mapRow: (row: Record<string, unknown>) => Record<string, unknown>
+  /** `fkLabels` (record id -> display label, `meta.fkLabels`) replaces fk ids with their labels. */
+  mapRow: (row: Record<string, unknown>, fkLabels?: Readonly<Record<string, string>>) => Record<string, unknown>
+}
+
+/**
+ * Formats read by people show a record's label for an fk column, like the
+ * report UI; JSON keeps the ids for the systems that import it.
+ */
+export function exportShowsFkLabels(format: string): boolean {
+  return format !== 'json'
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
@@ -247,12 +256,21 @@ export function planExportColumns(
     const kind = byKey.get(column.field)?.kind
     if (kind === 'date' || kind === 'datetime') dateFields.push({ field: column.field, kind })
   }
-  if (!extra.length && !dateFields.length) return { columns, mapRow: (row) => row }
+  const fkFields = baseColumns.map((column) => column.field).filter((field) => byKey.get(field)?.kind === 'fk')
+  if (!extra.length && !dateFields.length && !fkFields.length) return { columns, mapRow: (row) => row }
   return {
     columns,
-    mapRow: (row) => {
+    mapRow: (row, fkLabels) => {
       const copy: Record<string, unknown> = { ...row }
       for (const e of extra) copy[e.field] = e.value(row)
+      if (fkLabels) {
+        for (const field of fkFields) {
+          const value = copy[field]
+          if (value === null || value === undefined) continue
+          const label = fkLabels[String(value)]
+          if (label) copy[field] = label
+        }
+      }
       for (const { field, kind } of dateFields) {
         if (copy[field] !== null && copy[field] !== undefined) copy[field] = normalizeExportDateValue(copy[field], kind, options.timeZone)
       }
@@ -267,9 +285,10 @@ function withCurrencyColumns(
   descriptors: readonly ReportColumnDescriptor[] | undefined,
   translate?: ExportTranslate,
   timeZone?: string,
+  fkLabels?: Readonly<Record<string, string>>,
 ): { columns: CrudExportColumn[]; rows: Record<string, unknown>[] } {
   const plan = planExportColumns(columns, descriptors, translate, { timeZone })
-  return { columns: plan.columns, rows: rows.map(plan.mapRow) }
+  return { columns: plan.columns, rows: rows.map((row) => plan.mapRow(row, fkLabels)) }
 }
 
 /** XLSX column descriptors for planned export columns (typed cells, money precision). */
@@ -310,7 +329,8 @@ export function serializeReportResult(
   options: { sheetName?: string; translate?: ExportTranslate; timeZone?: string } = {},
 ): ReportSerializedExport {
   const baseColumns = pickExportColumns(definition, result)
-  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate, options.timeZone)
+  const fkLabels = exportShowsFkLabels(format) ? result.meta.fkLabels : undefined
+  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate, options.timeZone, fkLabels)
   if (format === 'xlsx') {
     const body = buildXlsx({
       sheetName: options.sheetName,

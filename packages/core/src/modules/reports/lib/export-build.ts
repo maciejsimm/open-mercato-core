@@ -3,6 +3,7 @@ import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shar
 import { executeReport, type ExecutionResult } from './execute'
 import {
   pickExportColumns,
+  exportShowsFkLabels,
   planExportColumns,
   xlsxColumnsFor,
   type ExportColumnPlan,
@@ -163,10 +164,12 @@ export async function buildReportRowsFile(
             plan = planExportColumns(pickExportColumns(input.definition, page), page.meta.columns, options.translate, { timeZone: options.timeZone })
             writer = createRowWriter(format, plan, page, true, options, input.definition)
           }
-          await writer.writeRows(page.rows.map(plan.mapRow))
+          const labels = exportShowsFkLabels(format) ? page.meta.fkLabels : undefined
+          const pagePlan: ExportColumnPlan = plan
+          await writer.writeRows(page.rows.map((row) => pagePlan.mapRow(row, labels)))
           await options.onProgress?.(readSoFar, firstPage?.total ?? null)
         },
-        { isCancelled: options.isCancelled },
+        { isCancelled: options.isCancelled, resolveFkLabels: exportShowsFkLabels(format) },
       )
       if (!writer) {
         const empty: ExecutionResult = { mode: 'sync', rows: [], total: 0, meta: { duration_ms: 0, truncated: false, cap: 0 } }
@@ -198,12 +201,13 @@ export async function buildReportRowsFile(
     aggregateDeps: input.aggregateDeps,
     timeoutMs: input.timeoutMs,
     signal: input.signal,
-    resolveFkLabels: false,
+    resolveFkLabels: exportShowsFkLabels(format),
   })
   const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate, { timeZone: options.timeZone })
   const writer = createRowWriter(format, plan, result, false, options, input.definition)
   try {
-    await writer.writeRows(result.rows.map(plan.mapRow))
+    const labels = exportShowsFkLabels(format) ? result.meta.fkLabels : undefined
+    await writer.writeRows(result.rows.map((row) => plan.mapRow(row, labels)))
     await options.onProgress?.(result.rows.length, result.rows.length)
     const body = await writer.finish()
     return { body, contentType: writer.contentType, fileExtension: writer.fileExtension, rowCount: result.rows.length, total: result.total }
