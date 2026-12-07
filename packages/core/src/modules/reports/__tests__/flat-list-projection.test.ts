@@ -55,3 +55,43 @@ describe('flat-list row projection', () => {
     expect(out.rows).toEqual([{ id: 'e1', cf_priority: 'high' }])
   })
 })
+
+describe('money columns carry their currency', () => {
+  const orders: Dataset = defineDataset({
+    id: 'sales.orders',
+    moduleId: 'sales',
+    labelKey: 'sales.reports.datasets.orders.label',
+    entityType: 'sales:sales_order',
+    fields: [
+      { key: 'id', labelKey: 'sales.fields.id', kind: 'id' },
+      { key: 'currency_code', labelKey: 'sales.fields.currency_code', kind: 'enum' },
+      { key: 'total', labelKey: 'sales.fields.total', kind: 'money', currencyField: 'currency_code' },
+      { key: 'cost', labelKey: 'sales.fields.cost', kind: 'money', currencyField: 'cost_currency' },
+      { key: 'cost_currency', labelKey: 'sales.fields.cost_currency', kind: 'enum' },
+    ],
+    fieldAcl: { cost_currency: ['sales.costs.view'] },
+  })
+  const calls: Array<{ fields?: string[] }> = []
+  const engine: QueryEngine = {
+    async query(_entity, opts) {
+      calls.push({ fields: opts?.fields as string[] | undefined })
+      return { items: [{ id: 'o1', total: '10.00', currency_code: 'EUR', cost: '4.00', cost_currency: 'USD', secret: 'x' }], page: 1, pageSize: 100, total: 1 } as QueryResult
+    },
+  }
+  const definition: ReportDefinition = { type: 'flat_list', fields: ['id', 'total', 'cost'], filters: [], sort: [] }
+
+  it('fetches and returns the currency field of a selected money column', async () => {
+    calls.length = 0
+    const out = await executeFlatList(engine, { dataset: orders, definition, userFeatures: new Set(['sales.costs.view']), tenantId: 't1', organizationId: 'o1' })
+    expect(calls[0].fields).toEqual(expect.arrayContaining(['currency_code', 'cost_currency']))
+    expect(out.rows).toEqual([{ id: 'o1', total: '10.00', currency_code: 'EUR', cost: '4.00', cost_currency: 'USD' }])
+  })
+
+  it('leaves out a currency field the viewer may not read', async () => {
+    calls.length = 0
+    const restricted: Dataset = { ...orders, fieldAcl: { cost_currency: ['sales.costs.view'] } }
+    const out = await executeFlatList(engine, { dataset: restricted, definition, userFeatures: new Set([]), tenantId: 't1', organizationId: 'o1' })
+    expect(out.rows).toEqual([{ id: 'o1', total: '10.00', currency_code: 'EUR', cost: '4.00' }])
+    expect(calls[0].fields).not.toContain('cost_currency')
+  })
+})

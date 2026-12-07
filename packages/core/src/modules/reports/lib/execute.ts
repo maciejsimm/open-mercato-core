@@ -301,7 +301,8 @@ export async function executeFlatList(
     // `id` is always the final sort key: stable paging and a keyset tiebreaker.
     const order = keysetSort(baseOpts.sort)
     const selected = new Set(baseOpts.fields ?? [])
-    const extraFields = [KEYSET_TIEBREAKER, ...order.map((entry) => entry.field)].filter((field) => !selected.has(field))
+    const currencyKeys = currencyCompanionFields(input, flatDefinition.fields)
+    const extraFields = Array.from(new Set([KEYSET_TIEBREAKER, ...order.map((entry) => entry.field), ...currencyKeys])).filter((field) => !selected.has(field))
     const opts: QueryOptions = {
       ...baseOpts,
       fields: [...(baseOpts.fields ?? []), ...extraFields],
@@ -310,7 +311,7 @@ export async function executeFlatList(
     // Rows leave with the selected fields only: paging extras go, and so do keys a
     // QueryEngine response enricher adds that the dataset does not declare (field
     // ACL governs declared fields only). Custom fields come back as `cf_<key>`.
-    const returnedKeys = new Set((baseOpts.fields ?? []).flatMap((field) => [field, field.replace(/[^a-zA-Z0-9_]/g, '_')]))
+    const returnedKeys = new Set([...(baseOpts.fields ?? []).flatMap((field) => [field, field.replace(/[^a-zA-Z0-9_]/g, '_')]), ...currencyKeys])
     const stripExtras = (row: Record<string, unknown>) => {
       const out: Record<string, unknown> = {}
       for (const key of Object.keys(row)) if (returnedKeys.has(key)) out[key] = row[key]
@@ -408,6 +409,25 @@ export async function executeFlatList(
  * the tenant encryption map) or when encryption is on and the map cannot be
  * read; the caller then pages by offset (`cursor.o`).
  */
+/**
+ * Currency fields of the selected money columns (`currencyField` on the dataset
+ * field) that are not selected themselves: a row carries them so the UI and
+ * exports can show each amount with its currency. Fields the viewer may not
+ * read under field ACL are left out.
+ */
+export function currencyCompanionFields(input: Pick<ExecutionInput, 'dataset' | 'userFeatures'>, selected: readonly string[]): string[] {
+  const declared = new Map(input.dataset.fields.map((field) => [field.key, field]))
+  const chosen = new Set(selected)
+  const out = new Set<string>()
+  for (const key of selected) {
+    const currencyField = declared.get(key)?.kind === 'money' ? declared.get(key)?.currencyField : undefined
+    if (!currencyField || chosen.has(currencyField) || !declared.has(currencyField)) continue
+    if (!isFieldVisible(currencyField, input.dataset.fieldAcl, input.userFeatures).allowed) continue
+    out.add(currencyField)
+  }
+  return [...out]
+}
+
 /**
  * Refuses a list sorted by an encrypted field when more rows match than
  * `OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS`: the engine would decrypt the sort
@@ -1249,6 +1269,7 @@ async function executeFlatListSql(
     const isBase = (field: string) => baseKeys.has(field) && !isComputedRef(definition, field)
     const sqlColumns = definition.fields.filter((field) => !isBase(field))
     const baseFields = definition.fields.filter(isBase)
+    const currencyKeys = currencyCompanionFields(input, baseFields)
     const sort = (definition.sort?.length ? definition.sort : input.dataset.defaultSort ?? []).map((entry) => ({ field: entry.field, dir: entry.dir }))
 
     const cap = Math.max(1, input.inMemoryCap ?? readEnvCap())
@@ -1260,7 +1281,7 @@ async function executeFlatListSql(
     const hydrate = async (ids: string[]): Promise<Map<string, Record<string, unknown>>> => {
       if (!baseFields.length || !ids.length) return new Map()
       const result = await queryEngine.query(input.dataset.entityType, {
-        fields: Array.from(new Set([...baseFields, KEYSET_TIEBREAKER])),
+        fields: Array.from(new Set([...baseFields, ...currencyKeys, KEYSET_TIEBREAKER])),
         filters: [{ field: KEYSET_TIEBREAKER, op: 'in', value: ids }],
         tenantId: input.tenantId,
         organizationId: input.organizationId,
@@ -1309,6 +1330,7 @@ async function executeFlatListSql(
         if (!source) continue
         const row: Record<string, unknown> = {}
         for (const field of definition.fields) row[field] = field in entry.values ? entry.values[field] : source[field] ?? null
+        for (const field of currencyKeys) row[field] = source[field] ?? null
         rows.push(row)
       }
       offset += page.rows.length
