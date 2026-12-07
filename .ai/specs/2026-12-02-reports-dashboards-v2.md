@@ -1,6 +1,6 @@
 # Reports: Dashboards v2
 
-> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers); TC-REPORTS-005, -012 (API), -013 and -022 (UI) cover dashboards. 20 concurrent opens of an 8-tile dashboard over 1M rows: first tile p95 344 ms from cache, 1.34 s when every viewer bypasses the cache (As-built note 16). Still open: run-as row visibility checked in a browser with a second user. Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers); TC-REPORTS-005, -012 (API), -013 and -022 (UI) cover dashboards. 20 concurrent opens of an 8-tile dashboard over 1M rows: first tile p95 344 ms from cache, 1.34 s when every viewer bypasses the cache (As-built note 16). Run-as row visibility checked in the browser with a second user (TC-REPORTS-023). Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
 > **Decisions applied:** D6 (add "run as specified user"), D7 (materialised tiles).
 
 ## TLDR
@@ -176,7 +176,7 @@ New keys `reports.dashboard.tile.kind.*`, `reports.dashboard.filters.*`, `report
 | — | Unit tests | Done | `__tests__/dashboards-v2-lib.test.ts`, `dashboard-tile-run.test.ts`, `validators.test.ts`, `ai-tools.test.ts`, `dashboard-view.test.tsx`, `embed-card-run.test.tsx` |
 | - | Integration test `TC-REPORTS-005` (per-tile runs, filters, values, drill, run-as API) | Done: passes (QA run 2026-12-07) | `__integration__/TC-REPORTS-005.spec.ts` |
 | - | Browser checks: dashboard create and tile add (TC-REPORTS-022), progressive load under 20 concurrent viewers (HTTP bench, As-built note 16) | Done (2026-12-07) | |
-| - | Run-as row visibility checked in a browser with a second user | Open | API covered by TC-REPORTS-005 |
+| - | Run-as row visibility checked in a browser with a second user | Done (2026-12-07): TC-REPORTS-023 | employee sees own time entries in viewer mode, the admin's under run-as; run-as does not open a dataset the viewer may not see |
 
 ## As-built notes
 
@@ -198,7 +198,7 @@ Deviations from the design above, and choices made where the spec was open:
 14. **Keyboard:** a focused tile moves with the arrow keys and resizes with Shift + arrows (one cell per press, clamped to the grid).
 15. **Tile concurrency (QA PERF-06):** the page sends at most 2 tile requests (matching `OM_REPORTS_USER_INTERACTIVE_CONCURRENCY`, default 2), not 3. A result-cache hit answers before the concurrency slot and the `EXPLAIN` guard are taken. A busy server answers the tile with 429 `reports_busy` and `Retry-After`; the tile queue backs off (growing, jittered, max 8 s, 4 retries) instead of rendering an error. Datasets without per-user row rules (sales, catalog, wms, customers entities and deals) declare `rowScope: 'organization'`, so viewers with the same features share one cached result; a registered `*.querying` subscriber turns the scope back to per user.
 
-16. **Concurrency benchmark (2026-12-07).** 20 viewers open an 8-tile dashboard over 1M orders at once, each with 2 tiles in flight and 429 back-off, as the page does (host and data as in spec 3 As-built note 17). Warm cache: first tile p95 344 ms, all tiles p95 1.4 s, at most 2 active DB connections. Every viewer pressing Refresh at once: first tile p95 1.34 s, all tiles p95 3.6 s, at most 3 active DB connections, no failed tile and no 429. Concurrent identical tile runs share one computation (spec 3 As-built notes 18 and 19); before that the refresh case had a first-tile p95 of 12.8 s.
+16. **Concurrency benchmark (2026-12-07).** 20 viewers open an 8-tile dashboard over 1M orders at once, each with 2 tiles in flight and 429 back-off, as the page does (host and data as in spec 3 As-built note 17). Warm cache: first tile p95 344 ms, all tiles p95 1.4 s, at most 2 active DB connections. Every viewer pressing Refresh at once: first tile p95 1.34 s, all tiles p95 3.6 s, at most 3 active DB connections, no failed tile and no 429. Run-as needs the dataset to be visible to both the running user and the viewer (`loadTileDataset`), like the field ACL intersection: a viewer without a dataset's feature keeps "no access" under run-as (TC-REPORTS-023). Concurrent identical tile runs share one computation (spec 3 As-built notes 18 and 19); before that the refresh case had a first-tile p95 of 12.8 s.
 
 ## Changelog
 
@@ -211,3 +211,4 @@ Deviations from the design above, and choices made where the spec was open:
 ### 2026-12-07
 - QA pass: TC-REPORTS-001..022 pass on an ephemeral app; TC-REPORTS-022 adds the dashboard, schedule, snapshot and embed forms in the browser.
 - Concurrency benchmark recorded (As-built note 16).
+- TC-REPORTS-023: run-as with a second user in the browser. The auto-refresh and run-as selects in the dashboard settings got accessible names.
