@@ -7,13 +7,15 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { RowActions } from '@open-mercato/ui/backend/RowActions'
+import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Plus } from 'lucide-react'
+import { MoveToFolderDialog } from '../../../components/MoveToFolderDialog'
+import { reportMoveTargets, type FolderNode as FolderRow } from '../../../lib/folder-tree'
 
 type DashboardRow = {
   id: string
@@ -29,6 +31,7 @@ type DashboardRow = {
   lastExecutedAt: string | null
   updatedAt: string | null
 }
+
 
 type DashboardsResponse = {
   items?: DashboardRow[]
@@ -58,6 +61,18 @@ export default function DashboardsListPage() {
   const [search, setSearch] = React.useState('')
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const [folders, setFolders] = React.useState<FolderRow[]>([])
+  const [moveTarget, setMoveTarget] = React.useState<DashboardRow | null>(null)
+
+  // Folder names for the Folder column and the Move dialog (one page holds every visible folder).
+  React.useEffect(() => {
+    let cancelled = false
+    apiCall<{ items?: FolderRow[] }>('/api/reports/folders?pageSize=100', undefined, { fallback: { items: [] } })
+      .then((call) => { if (!cancelled) setFolders(call.ok && Array.isArray(call.result?.items) ? call.result!.items! : []) })
+      .catch(() => { if (!cancelled) setFolders([]) })
+    return () => { cancelled = true }
+  }, [reloadToken, scopeVersion])
+  const folderNames = React.useMemo(() => new Map(folders.map((folder) => [folder.id, folder.name])), [folders])
 
   React.useEffect(() => {
     let cancelled = false
@@ -125,6 +140,28 @@ export default function DashboardsListPage() {
     [confirm, handleRefresh, t],
   )
 
+  const moveDashboard = React.useCallback(async (folderId: string | null) => {
+    if (!moveTarget || !folderId) return
+    const call = await apiCall<{ error?: unknown }>('/api/reports/dashboards', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: moveTarget.id, folderId }),
+    })
+    if (!call.ok) {
+      const error = call.result?.error
+      flash(typeof error === 'string' && error.trim() ? error : t('reports.dashboards.list.move.error', 'Failed to move dashboard.'), 'error')
+      throw new Error('move failed')
+    }
+    flash(t('reports.dashboards.list.move.success', 'Dashboard moved.'), 'success')
+    handleRefresh()
+  }, [handleRefresh, moveTarget, t])
+  const moveOptions = React.useMemo(
+    () => (moveTarget
+      ? reportMoveTargets(folders, moveTarget.folderId).map(({ folder, depth }) => ({ id: folder.id, name: folder.name, depth }))
+      : []),
+    [folders, moveTarget],
+  )
+
   const columns = React.useMemo<ColumnDef<DashboardRow>[]>(() => {
     const noValue = <span className="text-sm text-muted-foreground">{t('reports.dashboards.list.noValue', '—')}</span>
     return [
@@ -146,6 +183,14 @@ export default function DashboardsListPage() {
             : noValue,
       },
       {
+        accessorKey: 'folderId',
+        header: t('reports.dashboards.list.columns.folder', 'Folder'),
+        cell: ({ row }) => {
+          const folderName = folderNames.get(row.original.folderId)
+          return folderName ? <span className="text-sm">{folderName}</span> : noValue
+        },
+      },
+      {
         accessorKey: 'updatedAt',
         header: t('reports.dashboards.list.columns.updated', 'Updated'),
         cell: ({ row }) =>
@@ -154,7 +199,7 @@ export default function DashboardsListPage() {
             : noValue,
       },
     ]
-  }, [t])
+  }, [folderNames, t])
 
   const newDashboardButton = (
     <Button asChild>
@@ -205,7 +250,7 @@ export default function DashboardsListPage() {
           entityIds={['reports:dashboard']}
           onRowClick={(row) => router.push(`/backend/reports/dashboards/${row.id}`)}
           rowActions={(row) => {
-            const items = [
+            const items: RowActionItem[] = [
               {
                 id: 'open',
                 label: t('reports.dashboards.list.actions.open', 'Open'),
@@ -218,12 +263,19 @@ export default function DashboardsListPage() {
               },
             ]
             if (row.permission === 'edit') {
-              items.push({
-                id: 'delete',
-                label: t('reports.dashboards.list.actions.delete', 'Delete'),
-                destructive: true,
-                onSelect: () => handleDelete(row),
-              } as (typeof items)[number] & { destructive: boolean })
+              items.push(
+                {
+                  id: 'move',
+                  label: t('reports.dashboards.list.actions.move', 'Move…'),
+                  onSelect: () => setMoveTarget(row),
+                },
+                {
+                  id: 'delete',
+                  label: t('reports.dashboards.list.actions.delete', 'Delete'),
+                  destructive: true,
+                  onSelect: () => handleDelete(row),
+                },
+              )
             }
             return <RowActions items={items} />
           }}
@@ -232,6 +284,15 @@ export default function DashboardsListPage() {
           emptyState={emptyState}
         />
       </PageBody>
+      <MoveToFolderDialog
+        open={moveTarget !== null}
+        onOpenChange={(open) => { if (!open) setMoveTarget(null) }}
+        title={t('reports.dashboards.list.move.title', 'Move dashboard "{name}"', { name: moveTarget?.name ?? '' })}
+        description={t('reports.dashboards.list.move.description', 'The dashboard takes the access of the folder it moves to.')}
+        allowTopLevel={false}
+        targets={moveOptions}
+        onMove={moveDashboard}
+      />
       {ConfirmDialogElement}
     </Page>
   )

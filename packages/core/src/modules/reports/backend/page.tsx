@@ -7,7 +7,7 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { RowActions } from '@open-mercato/ui/backend/RowActions'
+import { RowActions, type RowActionItem } from '@open-mercato/ui/backend/RowActions'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -17,6 +17,9 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { Folder, FolderLock, FolderPlus, Share2, Plus, ChevronRight, ChevronDown } from 'lucide-react'
 import { NewFolderDialog, type NewFolderParent } from '../components/NewFolderDialog'
 import { ShareFolderDialog } from '../components/ShareFolderDialog'
+import { MoveToFolderDialog } from '../components/MoveToFolderDialog'
+import { RenameFolderDialog } from '../components/RenameFolderDialog'
+import { folderMoveTargets, orderFolderTree, reportMoveTargets, type FolderTreeEntry } from '../lib/folder-tree'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { datasetDisplayLabel } from '../lib/snapshots'
 
@@ -44,8 +47,18 @@ type ReportRow = {
   ownerUserId: string
   visibility: 'private' | 'public'
   permission: 'view' | 'edit'
+  definition?: { type?: ReportType } & Record<string, unknown> | null
+  parameters?: unknown[]
   lastExecutedAt: string | null
   updatedAt: string | null
+}
+
+type FolderDeleteConflict = { code?: string; activeSchedules?: number; activeSnapshots?: number }
+
+/** The server's error message when it sent one, else the fallback. */
+function errorMessage(result: unknown, fallback: string): string {
+  const error = result && typeof result === 'object' ? (result as { error?: unknown }).error : null
+  return typeof error === 'string' && error.trim() ? error : fallback
 }
 
 type FolderGroupKey = 'mine' | 'public' | 'shared'
@@ -55,7 +68,7 @@ type FolderGroup = {
   labelKey: string
   fallback: string
   icon: React.ReactNode
-  items: FolderRow[]
+  items: Array<FolderTreeEntry<FolderRow>>
 }
 
 type FoldersResponse = { items?: FolderRow[] }
@@ -93,21 +106,21 @@ function groupFolders(folders: FolderRow[]): FolderGroup[] {
       labelKey: 'reports.list.folders.privateRoot',
       fallback: 'My Reports',
       icon: <FolderLock className="size-4" aria-hidden />,
-      items: mine,
+      items: orderFolderTree(mine),
     },
     {
       key: 'public',
       labelKey: 'reports.list.folders.publicRoot',
       fallback: 'Public',
       icon: <Folder className="size-4" aria-hidden />,
-      items: publicFolders,
+      items: orderFolderTree(publicFolders),
     },
     {
       key: 'shared',
       labelKey: 'reports.list.folders.sharedRoot',
       fallback: 'Shared with me',
       icon: <Share2 className="size-4" aria-hidden />,
-      items: shared,
+      items: orderFolderTree(shared),
     },
   ]
 }
@@ -118,11 +131,25 @@ type FolderNavigatorProps = {
   onSelect: (folderId: string | null) => void
   onCreateFolder: () => void
   onShareFolder: (folder: FolderRow) => void
+  onRenameFolder: (folder: FolderRow) => void
+  onMoveFolder: (folder: FolderRow) => void
+  onDeleteFolder: (folder: FolderRow) => void
   isLoading: boolean
   t: ReturnType<typeof useT>
 }
 
-function FolderNavigator({ groups, selectedFolderId, onSelect, onCreateFolder, onShareFolder, isLoading, t }: FolderNavigatorProps) {
+function FolderNavigator({
+  groups,
+  selectedFolderId,
+  onSelect,
+  onCreateFolder,
+  onShareFolder,
+  onRenameFolder,
+  onMoveFolder,
+  onDeleteFolder,
+  isLoading,
+  t,
+}: FolderNavigatorProps) {
   const [openGroups, setOpenGroups] = React.useState<Record<FolderGroupKey, boolean>>({
     mine: true,
     public: true,
@@ -185,10 +212,15 @@ function FolderNavigator({ groups, selectedFolderId, onSelect, onCreateFolder, o
               {openGroups[group.key] ? (
                 group.items.length ? (
                   <ul className="space-y-0.5">
-                    {group.items.map((folder) => {
+                    {group.items.map(({ folder, depth }) => {
                       const isActive = folder.id === selectedFolderId
                       return (
-                        <li key={folder.id} className="group flex items-center gap-1">
+                        <li
+                          key={folder.id}
+                          className="group flex items-center gap-1"
+                          style={depth > 0 ? { paddingLeft: `${depth * 16}px` } : undefined}
+                          data-folder-id={folder.id}
+                        >
                           <Button
                             type="button"
                             variant={isActive ? 'secondary' : 'ghost'}
@@ -214,6 +246,15 @@ function FolderNavigator({ groups, selectedFolderId, onSelect, onCreateFolder, o
                             >
                               <Share2 className="size-4" aria-hidden />
                             </Button>
+                          ) : null}
+                          {folder.permission === 'edit' ? (
+                            <RowActions
+                              items={[
+                                { id: 'rename', label: t('reports.list.folders.actions.rename', 'Rename'), onSelect: () => onRenameFolder(folder) },
+                                { id: 'move', label: t('reports.list.folders.actions.move', 'Move…'), onSelect: () => onMoveFolder(folder) },
+                                { id: 'delete', label: t('reports.list.folders.actions.delete', 'Delete'), destructive: true, onSelect: () => onDeleteFolder(folder) },
+                              ]}
+                            />
                           ) : null}
                         </li>
                       )
@@ -258,6 +299,8 @@ export default function ReportsListPage() {
       if (cancelled || !call.ok) return
       const items = Array.isArray(call.result?.items) ? call.result!.items! : []
       setDatasetLabels(new Map(items.map((dataset) => [dataset.id, datasetDisplayLabel(dataset, t)])))
+    }).catch(() => {
+      // Labels are cosmetic: without them the list falls back to dataset ids.
     })
     return () => {
       cancelled = true
@@ -378,6 +421,138 @@ export default function ReportsListPage() {
     [confirm, handleRefresh, t],
   )
 
+  const [renameTarget, setRenameTarget] = React.useState<FolderRow | null>(null)
+  const [moveFolderTarget, setMoveFolderTarget] = React.useState<FolderRow | null>(null)
+  const [moveReportTarget, setMoveReportTarget] = React.useState<ReportRow | null>(null)
+
+  const renameFolder = React.useCallback(async (name: string) => {
+    if (!renameTarget) return
+    const call = await apiCall('/api/reports/folders', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: renameTarget.id, name }),
+    })
+    if (!call.ok) {
+      flash(errorMessage(call.result, t('reports.list.folders.rename.error', 'Failed to rename folder.')), 'error')
+      throw new Error('rename failed')
+    }
+    flash(t('reports.list.folders.rename.success', 'Folder renamed.'), 'success')
+    handleRefresh()
+  }, [handleRefresh, renameTarget, t])
+
+  const moveFolder = React.useCallback(async (parentFolderId: string | null) => {
+    if (!moveFolderTarget) return
+    const call = await apiCall('/api/reports/folders', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: moveFolderTarget.id, parentFolderId }),
+    })
+    if (!call.ok) {
+      flash(errorMessage(call.result, t('reports.list.folders.move.error', 'Failed to move folder.')), 'error')
+      throw new Error('move failed')
+    }
+    flash(t('reports.list.folders.move.success', 'Folder moved.'), 'success')
+    handleRefresh()
+  }, [handleRefresh, moveFolderTarget, t])
+
+  const moveReport = React.useCallback(async (folderId: string | null) => {
+    if (!moveReportTarget || !folderId) return
+    const call = await apiCall('/api/reports/reports', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: moveReportTarget.id, folderId }),
+    })
+    if (!call.ok) {
+      flash(errorMessage(call.result, t('reports.list.move.error', 'Failed to move report.')), 'error')
+      throw new Error('move failed')
+    }
+    flash(t('reports.list.move.success', 'Report moved.'), 'success')
+    handleRefresh()
+  }, [handleRefresh, moveReportTarget, t])
+
+  const handleDeleteFolder = React.useCallback(async (folder: FolderRow) => {
+    const confirmed = await confirm({
+      title: t('reports.list.folders.delete.confirm', 'Delete folder "{name}"?', { name: folder.name }),
+      text: t('reports.list.folders.delete.description', 'Its sub-folders, reports and dashboards are deleted with it. You can undo this right after.'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    const remove = (withSchedules: boolean) =>
+      apiCall<FolderDeleteConflict & { error?: string }>(
+        `/api/reports/folders?id=${encodeURIComponent(folder.id)}${withSchedules ? '&withSchedules=true' : ''}`,
+        { method: 'DELETE' },
+      )
+    let call = await remove(false)
+    if (call.status === 409 && call.result?.code === 'folder_has_active_schedules') {
+      const alsoConfirmed = await confirm({
+        title: t('reports.list.folders.delete.activeTitle', 'The folder has active schedules'),
+        text: t(
+          'reports.list.folders.delete.activeText',
+          'Reports in this folder have active schedules: {schedules}, active snapshot captures: {snapshots}. They stop and are deleted with the folder.',
+          { schedules: String(call.result.activeSchedules ?? 0), snapshots: String(call.result.activeSnapshots ?? 0) },
+        ),
+        confirmText: t('reports.list.folders.delete.withSchedules', 'Delete with schedules'),
+        variant: 'destructive',
+      })
+      if (!alsoConfirmed) return
+      call = await remove(true)
+    }
+    if (!call.ok) {
+      flash(errorMessage(call.result, t('reports.list.folders.delete.error', 'Failed to delete folder.')), 'error')
+      return
+    }
+    flash(t('reports.list.folders.delete.success', 'Folder deleted.'), 'success')
+    setSelectedFolderId(null)
+    setPage(1)
+    handleRefresh()
+  }, [confirm, handleRefresh, t])
+
+  const handleDuplicate = React.useCallback(async (report: ReportRow) => {
+    if (!report.definition) {
+      flash(t('reports.list.duplicate.error', 'Failed to duplicate report.'), 'error')
+      return
+    }
+    const sourceFolder = folders.find((folder) => folder.id === report.folderId)
+    const ownFolder = folders.find((folder) => folder.kind === 'private' && folder.ownedByViewer && folder.permission === 'edit')
+    const folderId = sourceFolder?.permission === 'edit' ? sourceFolder.id : ownFolder?.id
+    if (!folderId) {
+      flash(t('reports.list.duplicate.noFolder', 'Create a folder first: there is no folder you can add the copy to.'), 'error')
+      return
+    }
+    const call = await apiCall<{ id?: string; error?: string }>('/api/reports/reports', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        folderId,
+        name: t('reports.list.duplicate.name', 'Copy of {name}', { name: report.name }).slice(0, 200),
+        description: report.description,
+        type: report.type,
+        datasetId: report.datasetId,
+        definition: report.definition,
+        ...(Array.isArray(report.parameters) ? { parameters: report.parameters } : {}),
+      }),
+    })
+    if (!call.ok || !call.result?.id) {
+      flash(errorMessage(call.result, t('reports.list.duplicate.error', 'Failed to duplicate report.')), 'error')
+      return
+    }
+    flash(t('reports.list.duplicate.success', 'Report duplicated.'), 'success')
+    router.push(`/backend/reports/${call.result.id}`)
+  }, [folders, router, t])
+
+  const folderMoveOptions = React.useMemo(() => {
+    if (!moveFolderTarget) return { top: false, targets: [] as Array<{ id: string; name: string; depth: number }> }
+    const { top, folders: entries } = folderMoveTargets(folders, moveFolderTarget)
+    return { top, targets: entries.map(({ folder, depth }) => ({ id: folder.id, name: folder.name, depth })) }
+  }, [folders, moveFolderTarget])
+
+  const reportMoveOptions = React.useMemo(
+    () => (moveReportTarget
+      ? reportMoveTargets(folders, moveReportTarget.folderId).map(({ folder, depth }) => ({ id: folder.id, name: folder.name, depth }))
+      : []),
+    [folders, moveReportTarget],
+  )
+
   const typeLabel = React.useCallback(
     (type: ReportType): string => t(`reports.list.types.${type}`, type),
     [t],
@@ -490,6 +665,9 @@ export default function ReportsListPage() {
             onSelect={(id) => { setSelectedFolderId(id); setPage(1) }}
             onCreateFolder={() => setNewFolderOpen(true)}
             onShareFolder={(folder) => setShareFolder({ id: folder.id, name: folder.name })}
+            onRenameFolder={setRenameTarget}
+            onMoveFolder={setMoveFolderTarget}
+            onDeleteFolder={(folder) => void handleDeleteFolder(folder)}
             isLoading={foldersLoading}
             t={t}
           />
@@ -513,7 +691,7 @@ export default function ReportsListPage() {
               entityIds={['reports:report']}
               onRowClick={(row) => router.push(`/backend/reports/${row.id}`)}
               rowActions={(row) => {
-                const items = [
+                const items: RowActionItem[] = [
                   {
                     id: 'open',
                     label: t('reports.list.actions.open', 'Open'),
@@ -524,14 +702,31 @@ export default function ReportsListPage() {
                     label: t('reports.list.actions.openInNewTab', 'Open in new tab'),
                     onSelect: () => window.open(`/backend/reports/${row.id}`, '_blank', 'noopener'),
                   },
+                  {
+                    id: 'duplicate',
+                    label: t('reports.list.actions.duplicate', 'Duplicate'),
+                    onSelect: () => void handleDuplicate(row),
+                  },
+                  {
+                    id: 'schedule',
+                    label: t('reports.list.actions.schedule', 'Schedule…'),
+                    onSelect: () => router.push(`/backend/reports/schedules/new?reportId=${encodeURIComponent(row.id)}`),
+                  },
                 ]
                 if (row.permission === 'edit') {
-                  items.push({
-                    id: 'delete',
-                    label: t('reports.list.actions.delete', 'Delete'),
-                    destructive: true,
-                    onSelect: () => handleDelete(row),
-                  } as (typeof items)[number] & { destructive: boolean })
+                  items.push(
+                    {
+                      id: 'move',
+                      label: t('reports.list.actions.move', 'Move…'),
+                      onSelect: () => setMoveReportTarget(row),
+                    },
+                    {
+                      id: 'delete',
+                      label: t('reports.list.actions.delete', 'Delete'),
+                      destructive: true,
+                      onSelect: () => handleDelete(row),
+                    },
+                  )
                 }
                 return <RowActions items={items} />
               }}
@@ -552,6 +747,30 @@ export default function ReportsListPage() {
         onOpenChange={setNewFolderOpen}
         parent={newFolderParent}
         onCreated={handleFolderCreated}
+      />
+      <RenameFolderDialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => { if (!open) setRenameTarget(null) }}
+        currentName={renameTarget?.name ?? ''}
+        onRename={renameFolder}
+      />
+      <MoveToFolderDialog
+        open={moveFolderTarget !== null}
+        onOpenChange={(open) => { if (!open) setMoveFolderTarget(null) }}
+        title={t('reports.list.folders.move.title', 'Move folder "{name}"', { name: moveFolderTarget?.name ?? '' })}
+        description={t('reports.list.folders.move.description', 'A folder moves within its visibility: private folders under private folders, public under public.')}
+        allowTopLevel={folderMoveOptions.top}
+        targets={folderMoveOptions.targets}
+        onMove={moveFolder}
+      />
+      <MoveToFolderDialog
+        open={moveReportTarget !== null}
+        onOpenChange={(open) => { if (!open) setMoveReportTarget(null) }}
+        title={t('reports.list.move.title', 'Move report "{name}"', { name: moveReportTarget?.name ?? '' })}
+        description={t('reports.list.move.description', 'The report takes the access of the folder it moves to.')}
+        allowTopLevel={false}
+        targets={reportMoveOptions}
+        onMove={moveReport}
       />
       {ConfirmDialogElement}
     </Page>
