@@ -37,6 +37,36 @@ describe('storeExportFile', () => {
     expect(call.buffer).toEqual(Buffer.from('pdf'))
     expect(call.sourcePath).toBeUndefined()
   })
+
+  it.each([
+    [413, 'export_file_too_large'],
+    [507, 'export_quota_exceeded'],
+    [409, 'export_quota_exceeded'],
+    [500, 'export_storage_failed'],
+  ])('maps an attachment %i refusal to %s', async (status, code) => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    const createScoped = jest.fn(async () => {
+      throw new CrudHttpError(status, { error: 'refused' })
+    })
+    await expect(storeExportFile(containerWith(createScoped), { ...scope, body: Buffer.from('x') })).rejects.toMatchObject({
+      name: 'ExportStorageError',
+      code,
+    })
+  })
+
+  it('caps the file at OM_REPORTS_EXPORT_MAX_MB', async () => {
+    const previous = process.env.OM_REPORTS_EXPORT_MAX_MB
+    process.env.OM_REPORTS_EXPORT_MAX_MB = '0.5'
+    try {
+      const createScoped = jest.fn(async () => ({ id: 'att-3', fileSize: 1 }))
+      await storeExportFile(containerWith(createScoped), { ...scope, body: Buffer.from('x') })
+      const [call] = createScoped.mock.calls[0] as unknown as [Record<string, unknown>]
+      expect(call.maxBytes).toBe(512 * 1024)
+    } finally {
+      if (previous === undefined) delete process.env.OM_REPORTS_EXPORT_MAX_MB
+      else process.env.OM_REPORTS_EXPORT_MAX_MB = previous
+    }
+  })
 })
 
 describe('readExportFile', () => {

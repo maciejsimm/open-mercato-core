@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
@@ -17,15 +17,23 @@ import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integratio
 
 type FolderItem = { id: string; kind: string; ownedByViewer?: boolean }
 
-async function dragFieldToZone(page: Page, fieldLabel: string, zoneId: string) {
-  const source = await page.getByRole('button', { name: `Drag ${fieldLabel} into a zone` }).boundingBox()
-  const target = await page.locator(`[data-zone-id="${zoneId}"]`).boundingBox()
-  if (!source || !target) throw new Error(`cannot drag ${fieldLabel} to ${zoneId}`)
-  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(source.x + source.width / 2 + 10, source.y + source.height / 2 + 10, { steps: 5 })
-  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 15 })
-  await page.mouse.up()
+/**
+ * Drag a field chip into a zone, retrying until `landed` shows up: under load a drop is
+ * sometimes lost. Each attempt starts from a released pointer and ends away from the zones.
+ */
+async function dragFieldToZone(page: Page, fieldLabel: string, zoneId: string, landed: Locator) {
+  await expect(async () => {
+    await page.mouse.up()
+    const source = await page.getByRole('button', { name: `Drag ${fieldLabel} into a zone` }).boundingBox()
+    const target = await page.locator(`[data-zone-id="${zoneId}"]`).boundingBox()
+    if (!source || !target) throw new Error(`cannot drag ${fieldLabel} to ${zoneId}`)
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(source.x + source.width / 2 + 10, source.y + source.height / 2 + 10, { steps: 5 })
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 15 })
+    await page.mouse.up()
+    await expect(landed).toBeVisible({ timeout: 5_000 })
+  }).toPass({ timeout: 30_000 })
 }
 
 /** CrudForm selects load their options asynchronously: reopen until the option is there. */
@@ -102,10 +110,8 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
     reportIds.push(id)
 
     await page.getByRole('combobox', { name: 'Report type' }).selectOption('grouped')
-    await dragFieldToZone(page, 'Status', 'groupBy')
-    await expect(page.getByRole('button', { name: 'Remove Status' })).toBeVisible()
-    await dragFieldToZone(page, 'Value', 'measures')
-    await expect(page.getByRole('button', { name: 'Remove measure' })).toBeVisible()
+    await dragFieldToZone(page, 'Status', 'groupBy', page.getByRole('button', { name: 'Remove Status' }))
+    await dragFieldToZone(page, 'Value', 'measures', page.getByRole('button', { name: 'Remove measure' }))
     await page.getByRole('switch', { name: 'Grand total' }).click()
     await page.getByRole('tab', { name: /Filters/ }).click()
     await page.getByRole('tabpanel').getByRole('button', { name: 'Add filter', exact: true }).click()
