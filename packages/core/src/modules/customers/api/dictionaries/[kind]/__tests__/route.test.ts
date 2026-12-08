@@ -12,6 +12,12 @@ const em = {
   flush: jest.fn(),
 }
 
+// Read access (any-of feature guard) is covered by route.dealAccess.test.ts; these tests cover scoping.
+jest.mock('../../../../lib/featureAccess', () => ({
+  ...jest.requireActual('../../../../lib/featureAccess'),
+  requireAnyFeatureSet: jest.fn(async () => null),
+}))
+
 jest.mock('../../context', () => ({
   mapDictionaryKind: jest.fn((kind?: string) => ({
     kind,

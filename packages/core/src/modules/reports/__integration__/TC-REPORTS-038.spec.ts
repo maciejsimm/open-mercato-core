@@ -683,16 +683,37 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     expect(stored.paramBindings).toEqual({ ownerUserId: { source: 'record-field', recordField: 'deal.ownerUserId' } })
   })
 
-  test('diagnostic: a deals-only user (the viewer) opening a deal page', async ({ page }) => {
-    // Not a reports assertion: records what the deal page does for a user with only
-    // `customers.deals.view` + `customers.deals.manage` (the page's own guard) and `reports.view`.
+  test('a deals-only user (the viewer) opens a deal page with no 403 on its lookups and no page error', async ({ page }) => {
+    // The viewer holds only `customers.deals.view` + `customers.deals.manage` (the page's own guard) and reports
+    // features: no `customers.people.view`, no `customers.pipelines.view`. The deal page's lookups (deal statuses,
+    // currency, pipelines, pipeline stages) accept `customers.deals.view`, and a refused auxiliary lookup degrades.
     const seen: string[] = []
+    const refusedLookups: string[] = []
     guard(page, 'viewer', seen)
+    page.on('response', (response: Response) => {
+      const path = new URL(response.url()).pathname
+      if (response.status() === 403 && /^\/api\/customers\/(dictionaries\/|pipelines$|pipeline-stages$)/.test(path)) {
+        refusedLookups.push(`${response.request().method()} ${path}`)
+      }
+    })
     await signIn(page, viewer.email, viewer.password)
+    const lookups = [
+      '/api/customers/dictionaries/deal-statuses',
+      '/api/customers/dictionaries/currency',
+      '/api/customers/pipelines',
+    ].map((path) => page.waitForResponse(
+      (response) => new URL(response.url()).pathname === path && response.request().method() === 'GET',
+      { timeout: 30_000 },
+    ))
     await page.goto(`/backend/customers/deals/${dealIds.d1}`)
+    for (const response of await Promise.all(lookups)) {
+      expect(response.status(), `GET ${new URL(response.url()).pathname}`).toBe(200)
+    }
     await expect(embedCard(page, embedTitle)).toBeVisible({ timeout: 30_000 })
+    // Late lookups (lazy fields, stage options) get a moment to land before the checks.
     await page.waitForTimeout(3_000)
-    note({ type: 'deals-only user on a deal page', description: seen.length ? seen.join('\n') : 'no page errors' })
+    expect(refusedLookups, '403 on the deal page lookups').toEqual([])
+    expect(seen, 'page errors and 5xx responses on the deal page').toEqual([])
   })
 
   test('the sales rep sees each deal\'s own owner pipeline and no customise controls', async ({ page }) => {

@@ -4,15 +4,22 @@ import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictiona
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { DEAL_METADATA_READ_FEATURES, requireAnyFeatureSet } from '../../../lib/featureAccess'
 
 const logger = createLogger('customers')
 
+const CURRENCY_READ_FEATURES = [['customers.people.view'], DEAL_METADATA_READ_FEATURES] as const
+
+// GET accepts `customers.people.view` OR `customers.deals.view` (deals pick a currency).
+// `requireFeatures` is AND-only, so the handler runs the any-of check.
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.people.view'] },
+  GET: { requireAuth: true },
 }
 
 export async function GET(req: Request) {
   try {
+    const denied = await requireAnyFeatureSet(req, CURRENCY_READ_FEATURES)
+    if (denied) return denied
     const { resolveDictionariesRouteContext } = await import('@open-mercato/core/modules/dictionaries/api/context')
     const context = await resolveDictionariesRouteContext(req)
     const { em, tenantId, organizationId, readableOrganizationIds, translate } = context
@@ -94,11 +101,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Resolve currency dictionary',
-      description: 'Returns the active currency dictionary for the current organization scope, falling back to shared entries when required.',
+      description: 'Returns the active currency dictionary for the current organization scope, falling back to shared entries when required. Requires `customers.people.view` or `customers.deals.view`.',
       responses: [
         { status: 200, description: 'Currency dictionary entries', schema: currencyDictionaryResponseSchema },
         { status: 404, description: 'Currency dictionary missing', schema: currencyDictionaryErrorSchema },
         { status: 401, description: 'Unauthorized', schema: currencyDictionaryErrorSchema },
+        { status: 403, description: 'Missing both `customers.people.view` and `customers.deals.view`', schema: currencyDictionaryErrorSchema },
         { status: 500, description: 'Unexpected error', schema: currencyDictionaryErrorSchema },
       ],
     },
