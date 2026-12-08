@@ -1,3 +1,4 @@
+import { Readable } from 'stream'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
@@ -88,22 +89,32 @@ export async function storeExportFile(
   }
 }
 
+/**
+ * Opens an execution's stored file for streaming. The bytes are not loaded
+ * into memory (attachment services without `readScopedStream` fall back to a
+ * buffered read). The caller must consume or destroy `stream`.
+ */
 export async function readExportFile(
   container: Resolver,
   input: { attachmentId: string; executionId: string; auth: NonNullable<AuthContext> },
-): Promise<{ buffer: Buffer; mimeType: string } | null> {
+): Promise<{ stream: Readable; size?: number; mimeType: string } | null> {
   const service = tryResolveAttachmentService(container)
   if (!service) return null
+  const request = {
+    attachmentId: input.attachmentId,
+    auth: input.auth,
+    expectedOwner: executionAttachmentOwner(input.executionId),
+    expectedPartitionCode: REPORTS_EXPORT_PARTITION,
+    requirePrivatePartition: true,
+    forceDownload: true,
+  }
   try {
-    const file = await service.readScoped({
-      attachmentId: input.attachmentId,
-      auth: input.auth,
-      expectedOwner: executionAttachmentOwner(input.executionId),
-      expectedPartitionCode: REPORTS_EXPORT_PARTITION,
-      requirePrivatePartition: true,
-      forceDownload: true,
-    })
-    return { buffer: file.buffer, mimeType: file.mimeType }
+    if (service.readScopedStream) {
+      const file = await service.readScopedStream(request)
+      return { stream: file.stream, size: file.size, mimeType: file.mimeType }
+    }
+    const file = await service.readScoped(request)
+    return { stream: Readable.from([file.buffer]), size: file.buffer.length, mimeType: file.mimeType }
   } catch (err) {
     if (isCrudHttpError(err)) return null
     throw err

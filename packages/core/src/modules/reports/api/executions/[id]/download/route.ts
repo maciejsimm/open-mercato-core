@@ -1,3 +1,4 @@
+import { Readable } from 'stream'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -76,14 +77,15 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     if (!file) return notFound()
     const fileMeta = (execution.resultMetaJson as { file?: { fileName?: string; contentType?: string } } | null)?.file
     const fileName = (fileMeta?.fileName ?? `report.${execution.format ?? 'csv'}`).replace(/["\r\n]/g, '_')
-    return new NextResponse(new Uint8Array(file.buffer), {
-      status: 200,
-      headers: {
-        'content-type': fileMeta?.contentType ?? file.mimeType,
-        'content-disposition': `attachment; filename="${fileName}"`,
-        'cache-control': 'no-store',
-      },
-    })
+    // Streamed: the server never holds the whole file. Cancelling the
+    // response (client gone) destroys the source stream and closes the file.
+    const headers: Record<string, string> = {
+      'content-type': fileMeta?.contentType ?? file.mimeType,
+      'content-disposition': `attachment; filename="${fileName}"`,
+      'cache-control': 'no-store',
+    }
+    if (file.size !== undefined) headers['content-length'] = String(file.size)
+    return new NextResponse(Readable.toWeb(file.stream) as ReadableStream<Uint8Array>, { status: 200, headers })
   }
   if (execution.requestedByUserId !== access.userId || !execution.reportId) return notFound()
   if (execution.status !== 'completed' || !execution.resultJson || !execution.resultMetaJson) return notReady()

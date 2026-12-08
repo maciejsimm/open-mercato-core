@@ -2,7 +2,8 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { storeExportFile } from '../lib/export-storage'
+import { Readable } from 'node:stream'
+import { readExportFile, storeExportFile } from '../lib/export-storage'
 import { createTempFileSink } from '../lib/export-writers'
 
 const scope = { tenantId: 't-1', organizationId: 'o-1', executionId: 'e-1', fileName: 'orders.csv', mimeType: 'text/csv' }
@@ -35,5 +36,45 @@ describe('storeExportFile', () => {
     const [call] = createScoped.mock.calls[0] as unknown as [Record<string, unknown>]
     expect(call.buffer).toEqual(Buffer.from('pdf'))
     expect(call.sourcePath).toBeUndefined()
+  })
+})
+
+describe('readExportFile', () => {
+  const auth = { sub: 'u-1', tenantId: 't-1', orgId: 'o-1' } as never
+  const input = { attachmentId: 'att-1', executionId: 'e-1', auth }
+  const service = (methods: Record<string, unknown>) =>
+    ({ resolve: (name: string) => (name === 'attachmentService' ? { createScoped: jest.fn(), ...methods } : undefined) }) as never
+  const collect = async (stream: NodeJS.ReadableStream) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer))
+    return Buffer.concat(chunks)
+  }
+
+  it('streams the stored file through readScopedStream with the owner and partition checks', async () => {
+    const stream = Readable.from([Buffer.from('a,b\n')])
+    const readScopedStream = jest.fn(async () => ({ stream, size: 4, mimeType: 'text/csv' }))
+    const readScoped = jest.fn()
+    const file = await readExportFile(service({ readScopedStream, readScoped }), input)
+    expect(file).toEqual({ stream, size: 4, mimeType: 'text/csv' })
+    expect(readScoped).not.toHaveBeenCalled()
+    expect(readScopedStream).toHaveBeenCalledWith(expect.objectContaining({
+      attachmentId: 'att-1',
+      expectedOwner: { entityId: 'reports:execution', recordId: 'e-1' },
+      requirePrivatePartition: true,
+      forceDownload: true,
+    }))
+  })
+
+  it('falls back to readScoped for an attachment service without streaming', async () => {
+    const readScoped = jest.fn(async () => ({ buffer: Buffer.from('xlsx'), mimeType: 'application/xlsx' }))
+    const file = await readExportFile(service({ readScoped }), input)
+    expect(file).toMatchObject({ size: 4, mimeType: 'application/xlsx' })
+    await expect(collect(file!.stream)).resolves.toEqual(Buffer.from('xlsx'))
+  })
+
+  it('returns null when the attachment service refuses the read', async () => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    const readScopedStream = jest.fn(async () => { throw new CrudHttpError(404, { error: 'File not available' }) })
+    await expect(readExportFile(service({ readScopedStream, readScoped: jest.fn() }), input)).resolves.toBeNull()
   })
 })
