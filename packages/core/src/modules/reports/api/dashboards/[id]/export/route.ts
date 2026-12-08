@@ -4,6 +4,7 @@ import { detectLocale } from '@open-mercato/shared/lib/i18n/server'
 import { resolveReportsRequestAccess } from '../../../../lib/access'
 import { dispatchExport } from '../../../../lib/export-dispatch'
 import { canViewDashboard, loadScopedDashboard, markArtifactExecuted } from '../../../../lib/report-access'
+import { dashboardFilterValuesSchema } from '../../../../data/validators'
 import { reportsTag, reportsErrorSchema } from '../../../openapi'
 
 export const metadata = {
@@ -13,6 +14,8 @@ export const metadata = {
 const bodySchema = z.object({
   format: z.literal('pdf'),
   params: z.record(z.string(), z.unknown()).optional(),
+  /** Filter-bar selection as on screen; unset filters use their defaults. */
+  filters: dashboardFilterValuesSchema.optional(),
   timeZone: z.string().trim().max(64).optional(),
 })
 
@@ -69,6 +72,7 @@ export async function POST(req: Request, ctx: { params?: { id?: string } }) {
     target: { kind: 'dashboard', id: dashboard.id, name: dashboard.name },
     format: 'pdf',
     params: parsed.data.params ?? {},
+    filters: parsed.data.filters,
     locale: await detectLocale(),
     timeZone: validTimeZone(parsed.data.timeZone),
     container,
@@ -84,8 +88,9 @@ export const openApi = {
     POST: {
       summary: 'Export a dashboard to PDF in the background',
       description:
-        'Body `{ format: "pdf", params?, timeZone? }`. Runs every tile as the requester (live folder + field ACL, 4 tiles at a time in the `async` tier), prints them on a grid following the stored 12-column layout with charts as static SVG, stores the PDF in attachments and notifies `reports.export_ready`. Returns 202 `{ mode, format, executionId, progressJobId }`; download with `GET /api/reports/executions/:id/download`.',
+        'Body `{ format: "pdf", params?, filters?, timeZone? }`. `filters` is the filter-bar selection keyed by filter id (as the tile run takes it); filters left out use their defaults, so the PDF matches the screen, and the PDF lists the applied filters under its title. Runs every tile as the requester (live folder + field ACL, 4 tiles at a time in the `async` tier), prints them on a grid following the stored 12-column layout with charts as static SVG, stores the PDF in attachments and notifies `reports.export_ready`. Returns 202 `{ mode, format, executionId, progressJobId }`; download with `GET /api/reports/executions/:id/download`.',
       tags: [reportsTag],
+      requestBody: { contentType: 'application/json', schema: bodySchema },
       responses: [{ status: 202, description: 'Export accepted' }],
       errors: [
         { status: 400, description: 'Unsupported format', schema: reportsErrorSchema },

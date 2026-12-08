@@ -77,6 +77,40 @@ function readDateRangeSelection(value: unknown, now: Date): { from: string; to: 
   }
 }
 
+function describeFilterValue(filter: DashboardFilterInput, value: unknown, now: Date): string | null {
+  if (filter.mode === 'date_range') {
+    const range = readDateRangeSelection(value, now)
+    return range ? `${range.from.slice(0, 10)} - ${range.to.slice(0, 10)}` : null
+  }
+  const labels = new Map<string, string>()
+  if (filter.source.type === 'static') {
+    for (const option of filter.source.options) labels.set(String(option.value), option.label || String(option.value))
+  }
+  const parts = (Array.isArray(value) ? value : [value])
+    .filter((item) => !isBlank(item))
+    .map((item) => labels.get(String(item)) ?? (typeof item === 'object' ? JSON.stringify(item) : String(item)))
+  return parts.length ? parts.join(', ') : null
+}
+
+/**
+ * The filter-bar selection as printable lines (`label: value`), in the bar's order; filters
+ * without a value (and no default) are left out. Static options print their labels.
+ */
+export function describeFilterSelection(
+  config: DashboardFiltersInput,
+  selection: Record<string, unknown> | undefined,
+  now: Date = new Date(),
+): Array<{ label: string; value: string }> {
+  const values = effectiveFilterValues(config.filters, selection)
+  const out: Array<{ label: string; value: string }> = []
+  for (const filter of config.filters) {
+    if (!(filter.id in values)) continue
+    const value = describeFilterValue(filter, values[filter.id], now)
+    if (value) out.push({ label: filter.label, value })
+  }
+  return out
+}
+
 /** Selected values for every filter: explicit selection first, then the filter default. */
 export function effectiveFilterValues(
   filters: readonly DashboardFilterInput[],

@@ -80,6 +80,8 @@ export type ExportBuildJob = {
   scheduleId?: string
   /** Pre-resolved parameter values. */
   params?: Record<string, unknown>
+  /** Dashboard filter-bar selection (dashboard PDF only); unset filters use their defaults. */
+  filters?: Record<string, unknown>
   /** User the export executes as (live ACL re-resolved in the worker). */
   requestedByUserId?: string
   /** Requester's locale at dispatch (headers, PDF labels). */

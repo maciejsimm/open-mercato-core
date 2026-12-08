@@ -22,7 +22,7 @@ import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
-import { ArrowLeft, Copy, Eye, FilterX, Pencil, Plus, RefreshCw, RotateCw, Save, Settings2, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Copy, Eye, FileDown, FilterX, Pencil, Plus, RefreshCw, RotateCw, Save, Settings2, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { readParameterDefs } from '../../../../lib/embed-spots'
 import { findColumn, formatReportValue } from '../../../../lib/format'
 import { ReportResultView, readRunMeta } from '../../../../widgets/injection/record-embed-host/ReportResultView'
@@ -465,6 +465,37 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     }
   }, [dashboard, runMutation, t, tiles])
 
+  const [isExporting, setIsExporting] = React.useState(false)
+  // The PDF prints what the viewer sees: the current parameters and filter-bar selection.
+  const handleExportPdf = React.useCallback(async () => {
+    if (!dashboard) return
+    setIsExporting(true)
+    try {
+      const call = await apiCall<{ error?: { message?: string } }>(
+        `/api/reports/dashboards/${encodeURIComponent(dashboard.id)}/export`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            format: 'pdf',
+            params: runParams,
+            filters: filterValues,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }),
+        },
+      )
+      if (!call.ok) {
+        flash(call.result?.error?.message ?? t('reports.detail.error.export', 'Export failed.'), 'error')
+        return
+      }
+      flash(t('reports.detail.export.started', 'The export is being prepared. You will be notified when the file is ready to download.'), 'info')
+    } catch {
+      flash(t('reports.detail.error.export', 'Export failed.'), 'error')
+    } finally {
+      setIsExporting(false)
+    }
+  }, [dashboard, filterValues, runParams, t])
+
   const handleDelete = React.useCallback(async () => {
     if (!dashboard || !canEdit) return
     const confirmed = await confirm({
@@ -776,6 +807,12 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
                 {tiles.anyLoading ? <Spinner className="size-4" /> : <RefreshCw className="size-4" aria-hidden />}
                 <span>{t('reports.dashboards.detail.actions.refresh', 'Refresh')}</span>
               </Button>
+              {features.canExport && !editing ? (
+                <Button type="button" variant="outline" onClick={() => void handleExportPdf()} disabled={isExporting || layout.tiles.length === 0}>
+                  {isExporting ? <Spinner className="size-4" /> : <FileDown className="size-4" aria-hidden />}
+                  <span>{t('reports.dashboards.detail.actions.exportPdf', 'Export PDF')}</span>
+                </Button>
+              ) : null}
               {canEdit && !editing ? (
                 <Button type="button" variant="outline" onClick={() => setViewMode('edit')}>
                   <Pencil className="size-4" aria-hidden />

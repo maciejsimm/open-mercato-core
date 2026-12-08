@@ -11,7 +11,7 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ReportExecution, type Report, type ReportDashboard } from '../data/entities'
 import { dashboardLayoutSchema, type DashboardTileInput } from '../data/validators'
 import { runDashboardTile } from './dashboard-tile-run'
-import { parseDashboardFilters } from './dashboard-filters'
+import { appendDefinitionFilters, describeFilterSelection, parseDashboardFilters, tileFilterConditions } from './dashboard-filters'
 import { readParameterDefs } from './embed-spots'
 import { markdownToPlainText } from './markdown'
 import { resolveAccessForUser, type ReportsAccess } from './access'
@@ -315,6 +315,8 @@ async function buildDashboardFile(args: {
   dashboard: ReportDashboard
   access: ReportsAccess
   params: Record<string, unknown>
+  /** Filter-bar selection; unset filters use their defaults, as on screen. */
+  filters?: Record<string, unknown>
   locale: Locale
   timeZone: string
   translate: Translate
@@ -322,6 +324,7 @@ async function buildDashboardFile(args: {
   onProgress: (processed: number, estimate: number | null) => Promise<void>
 }): Promise<BuiltFile> {
   const { dashboard, access, translate } = args
+  const filterConfig = parseDashboardFilters(dashboard.filtersJson)
   const parsed = dashboardLayoutSchema.safeParse(dashboard.layoutJson ?? { tiles: [] })
   if (!parsed.success) throw new ExportJobError('dashboard_layout_invalid')
   const layout = parsed.data
@@ -339,14 +342,18 @@ async function buildDashboardFile(args: {
     })
     try {
       if (tile.kind !== 'report' || !tile.reportId) {
-        const built = await buildNonReportPdfTile(tile, { ...args, now, queryEngine })
+        const built = await buildNonReportPdfTile(tile, { ...args, now, queryEngine, filterConfig })
         if (tile.reportId && !built.error) rendered.add(tile.reportId)
         return { ...base, ...built }
       }
       const resolved = await resolvePdfReportTile(args.em, tile, access, translate)
       if ('error' in resolved) return fail(resolved.title, resolved.error)
       const { report, dataset, title } = resolved
-      const definition = report.definitionJson as ReportDefinition
+      const applied = tileFilterConditions(filterConfig, tile.id, args.filters, {
+        now,
+        allowedFields: new Set(dataset.fields.map((field) => field.key)),
+      })
+      const definition = appendDefinitionFilters(report.definitionJson as ReportDefinition, applied.filters)
       const { result, total } = await readPdfResult(
         {
           queryEngine,
@@ -392,9 +399,12 @@ async function buildDashboardFile(args: {
   })
   const labels = pdfLabels(translate)
   const runBy = await runByLabel(args.em, access.userId, access)
-  const criteria = Object.entries(args.params)
-    .filter(([, value]) => value !== undefined && value !== null && value !== '')
-    .map(([key, value]) => ({ label: key, value: typeof value === 'object' ? JSON.stringify(value) : String(value) }))
+  const criteria = [
+    ...Object.entries(args.params)
+      .filter(([, value]) => value !== undefined && value !== null && value !== '')
+      .map(([key, value]) => ({ label: key, value: typeof value === 'object' ? JSON.stringify(value) : String(value) })),
+    ...describeFilterSelection(filterConfig, args.filters, now),
+  ]
   const doc = {
     title: dashboard.name,
     description: dashboard.description ?? null,
@@ -569,6 +579,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
       built = await buildDashboardFile({
         ctx, em, dashboard, access,
         params: payload.params ?? {},
+        filters: payload.filters,
         locale, timeZone, translate,
         signal: abort.signal,
         onProgress: (processed, estimate) => tracker.update(processed, estimate),
@@ -672,7 +683,7 @@ async function isCancelledNow(em: EntityManager, executionId: string, scope: { t
  */
 async function buildNonReportPdfTile(
   tile: DashboardTileInput,
-  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; params: Record<string, unknown>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine; timeZone?: string },
+  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; params: Record<string, unknown>; filters?: Record<string, unknown>; filterConfig: ReturnType<typeof parseDashboardFilters>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine; timeZone?: string },
 ): Promise<Omit<DashboardPdfTile, 'x' | 'y' | 'w' | 'h'>> {
   const { translate } = args
   const title = tile.title || translate(`reports.dashboard.tile.kind.${tile.kind}`, tile.kind)
@@ -690,7 +701,8 @@ async function buildNonReportPdfTile(
     viewerAccess: args.access,
     dashboardParams: args.params,
     dashboardParameterDefs: readParameterDefs(args.dashboard.parametersJson),
-    filterConfig: parseDashboardFilters(args.dashboard.filtersJson),
+    filterConfig: args.filterConfig,
+    filterValues: args.filters,
     tier: 'run',
     refresh: false,
     signal: args.signal,

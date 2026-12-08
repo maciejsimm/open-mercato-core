@@ -28,6 +28,8 @@ export async function dispatchExport(input: {
   target: ExportTarget
   format: ReportFileFormat
   params: Record<string, unknown>
+  /** Dashboard filter-bar selection, printed as the viewer sees it. */
+  filters?: Record<string, unknown>
   locale?: string
   timeZone?: string
   container?: { resolve: <T = unknown>(name: string) => T }
@@ -58,7 +60,7 @@ export async function dispatchExport(input: {
     reportId: target.kind === 'report' ? target.id : null,
     dashboardId: target.kind === 'dashboard' ? target.id : null,
     requestedByUserId: access.userId,
-    paramsHash: hashParams(input.params),
+    paramsHash: hashParams(input.filters && Object.keys(input.filters).length ? { params: input.params, filters: input.filters } : input.params),
     status: 'pending',
     tier: 'async',
     format: input.format,
@@ -77,6 +79,7 @@ export async function dispatchExport(input: {
     organizationId: access.organizationId,
     format: input.format,
     params: input.params,
+    ...(input.filters && Object.keys(input.filters).length ? { filters: input.filters } : {}),
     requestedByUserId: access.userId,
     locale: input.locale,
     timeZone: input.timeZone,

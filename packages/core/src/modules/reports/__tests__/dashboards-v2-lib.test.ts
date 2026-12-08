@@ -13,6 +13,7 @@ import {
 } from '../lib/dashboard-tiles'
 import {
   appendDefinitionFilters,
+  describeFilterSelection,
   effectiveFilterValues,
   filterSelectionExpr,
   parseDashboardFilters,
@@ -240,6 +241,28 @@ describe('dashboard filters', () => {
     expect(tile3.ignored).toEqual(['region'])
   })
 
+  it('describes the selection for the dashboard PDF: labels, defaults, option labels, ranges', () => {
+    const labelled: DashboardFiltersInput = {
+      ...config,
+      filters: [
+        { ...config.filters[0], source: { type: 'static', options: [{ value: 'EU', label: 'Europe' }, { value: 'US' }] } },
+        config.filters[1],
+        config.filters[2],
+      ],
+    }
+    expect(describeFilterSelection(labelled, undefined)).toEqual([{ label: 'Status', value: 'paid' }])
+    expect(describeFilterSelection(labelled, {
+      region: ['EU', 'US'],
+      status: 'open',
+      period: { from: '2026-01-01T00:00:00.000Z', to: '2026-01-31T23:59:59.999Z' },
+    })).toEqual([
+      { label: 'Region', value: 'Europe, US' },
+      { label: 'Status', value: 'open' },
+      { label: 'Period', value: '2026-01-01 - 2026-01-31' },
+    ])
+    expect(describeFilterSelection(labelled, { region: [], period: { from: 'x', to: 'y' } })).toEqual([{ label: 'Status', value: 'paid' }])
+  })
+
   it('appends conditions to a definition', () => {
     const definition = { type: 'summary', measures: [], filters: [{ kind: 'literal', field: 'a', op: 'eq', value: 1 }] } as unknown as ReportDefinition
     expect(appendDefinitionFilters(definition, [])).toBe(definition)
@@ -456,5 +479,14 @@ describe('dataset values for filter pickers', () => {
     expect(values).toEqual([{ value: 'c1', label: 'Acme', count: 3 }])
     const enumValues = readDistinctValues({ rows: [{ status: 'paid', _count: 4 }], meta: {} as never }, 'status', { search: null, limit: 10, field: dataset.fields[0] })
     expect(enumValues).toEqual([{ value: 'paid', label: 'paid', labelKey: 'sales.status.paid', count: 4 }])
+  })
+
+  it('reads dictionary labels for enum values and searches by them', () => {
+    const values = readDistinctValues(
+      { rows: [{ stage: 'qualified', _count: 2 }, { stage: 'won', _count: 1 }], meta: { fkLabels: { 'enum:stage:qualified': 'Qualified lead' } } as never },
+      'stage',
+      { search: 'lead', limit: 10 },
+    )
+    expect(values).toEqual([{ value: 'qualified', label: 'Qualified lead', count: 2 }])
   })
 })
