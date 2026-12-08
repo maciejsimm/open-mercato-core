@@ -15,7 +15,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Plus } from 'lucide-react'
 import { MoveToFolderDialog } from '../../../components/MoveToFolderDialog'
-import { reportMoveTargets, type FolderNode as FolderRow } from '../../../lib/folder-tree'
+import { reportMoveTargets, type FolderNode as FolderRow, folderDisplayName } from '../../../lib/folder-tree'
 
 type DashboardRow = {
   id: string
@@ -72,7 +72,7 @@ export default function DashboardsListPage() {
       .catch(() => { if (!cancelled) setFolders([]) })
     return () => { cancelled = true }
   }, [reloadToken, scopeVersion])
-  const folderNames = React.useMemo(() => new Map(folders.map((folder) => [folder.id, folder.name])), [folders])
+  const folderNames = React.useMemo(() => new Map(folders.map((folder) => [folder.id, folderDisplayName(folder)])), [folders])
 
   React.useEffect(() => {
     let cancelled = false
@@ -157,7 +157,7 @@ export default function DashboardsListPage() {
   }, [handleRefresh, moveTarget, t])
   const moveOptions = React.useMemo(
     () => (moveTarget
-      ? reportMoveTargets(folders, moveTarget.folderId).map(({ folder, depth }) => ({ id: folder.id, name: folder.name, depth }))
+      ? reportMoveTargets(folders, moveTarget.folderId).map(({ folder, depth }) => ({ id: folder.id, name: folderDisplayName(folder), depth }))
       : []),
     [folders, moveTarget],
   )

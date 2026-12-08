@@ -11,6 +11,8 @@ export type FolderNode = {
   name: string
   position: number
   permission: 'view' | 'edit'
+  ownedByViewer?: boolean
+  ownerLabel?: string | null
 }
 
 export type FolderTreeEntry<T extends FolderNode> = { folder: T; depth: number }
@@ -83,4 +85,21 @@ export function folderMoveTargets<T extends FolderNode>(folders: T[], folder: Fo
 /** Editable folders a report in `currentFolderId` may move to (any visibility). */
 export function reportMoveTargets<T extends FolderNode>(folders: T[], currentFolderId: string | null): Array<FolderTreeEntry<T>> {
   return orderFolderTree(folders).filter(({ folder }) => folder.permission === 'edit' && folder.id !== currentFolderId)
+}
+
+/**
+ * The name a folder is shown under: another user's private root folder adds its owner
+ * ("My Reports (anna@acme.com)"), since every user's root has the same default name.
+ */
+export function folderDisplayName(folder: {
+  name: string
+  kind: 'private' | 'public'
+  parentFolderId: string | null
+  ownedByViewer?: boolean
+  ownerLabel?: string | null
+}): string {
+  if (folder.kind === 'private' && folder.ownedByViewer === false && folder.parentFolderId === null && folder.ownerLabel) {
+    return `${folder.name} (${folder.ownerLabel})`
+  }
+  return folder.name
 }

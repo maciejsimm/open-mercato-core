@@ -10,6 +10,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { datasetOptionLabel } from '../../../lib/snapshots'
+import { folderDisplayName } from '../../../lib/folder-tree'
 
 const reportNewSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -25,6 +26,8 @@ type FolderOption = {
   name: string
   kind: 'private' | 'public'
   ownedByViewer: boolean
+  parentFolderId: string | null
+  ownerLabel?: string | null
 }
 
 type DatasetOption = {
@@ -70,7 +73,7 @@ export default function ReportsNewPage() {
     const items = Array.isArray(call.result?.items) ? call.result!.items! : []
     return items.map((folder) => ({
       value: folder.id,
-      label: `${folderGroupLabel(folder, t)} / ${folder.name}`,
+      label: `${folderGroupLabel(folder, t)} / ${folderDisplayName(folder)}`,
     }))
   }, [t])
 

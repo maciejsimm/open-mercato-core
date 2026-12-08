@@ -1,4 +1,4 @@
-import { descendantFolderIds, folderMoveTargets, orderFolderTree, reportMoveTargets, type FolderNode } from '../lib/folder-tree'
+import { descendantFolderIds, folderMoveTargets, orderFolderTree, reportMoveTargets, type FolderNode, folderDisplayName } from '../lib/folder-tree'
 
 function folder(id: string, parentFolderId: string | null, extra: Partial<FolderNode> = {}): FolderNode {
   return { id, parentFolderId, kind: 'private', name: id, position: 0, permission: 'edit', ...extra }
@@ -45,5 +45,20 @@ describe('folder tree', () => {
 
   it('moves a report to any editable folder but its own', () => {
     expect(reportMoveTargets(folders, 'a').map(({ folder: f }) => f.id)).toEqual(['orphan', 'pub', 'a2', 'a1', 'a1x', 'b'])
+  })
+})
+
+describe('folderDisplayName', () => {
+  const root = { name: 'My Reports', kind: 'private' as const, parentFolderId: null }
+
+  it("adds the owner to another user's private root", () => {
+    expect(folderDisplayName({ ...root, ownedByViewer: false, ownerLabel: 'anna@acme.com' })).toBe('My Reports (anna@acme.com)')
+  })
+
+  it('keeps the plain name for own, public, nested or unlabelled folders', () => {
+    expect(folderDisplayName({ ...root, ownedByViewer: true, ownerLabel: 'me@acme.com' })).toBe('My Reports')
+    expect(folderDisplayName({ ...root, kind: 'public', ownedByViewer: false, ownerLabel: 'x' })).toBe('My Reports')
+    expect(folderDisplayName({ ...root, parentFolderId: 'p1', ownedByViewer: false, ownerLabel: 'x' })).toBe('My Reports')
+    expect(folderDisplayName({ ...root, ownedByViewer: false, ownerLabel: null })).toBe('My Reports')
   })
 })

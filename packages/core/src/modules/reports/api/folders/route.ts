@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { resolveReportsRequestAccess } from '../../lib/access'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
@@ -89,6 +91,31 @@ async function ensureMyReportsRoot(opts: {
   await opts.em.flush()
 }
 
+/** Name, else email, of each folder owner: one batched, decrypted lookup. */
+async function resolveOwnerLabels(
+  em: EntityManager,
+  ownerIds: Array<string | null>,
+  scope: { tenantId: string; organizationId: string | null },
+): Promise<Map<string, string>> {
+  const ids = Array.from(new Set(ownerIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+  const labels = new Map<string, string>()
+  if (!ids.length) return labels
+  const users = await findWithDecryption(
+    em,
+    User,
+    { id: { $in: ids }, tenantId: scope.tenantId } as Record<string, unknown>,
+    {} as Record<string, unknown>,
+    scope,
+  )
+  for (const user of users) {
+    const name = typeof user.name === 'string' && user.name.trim() ? user.name.trim() : null
+    const email = typeof user.email === 'string' && user.email ? user.email : null
+    const label = name ?? email
+    if (label) labels.set(user.id, label)
+  }
+  return labels
+}
+
 export async function GET(req: Request) {
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
@@ -175,7 +202,18 @@ export async function GET(req: Request) {
 
   const total = visible.length
   const start = (parsed.data.page - 1) * parsed.data.pageSize
-  const items = visible.slice(start, start + parsed.data.pageSize)
+  const pageItems = visible.slice(start, start + parsed.data.pageSize)
+  const ownerLabels = await resolveOwnerLabels(
+    em,
+    pageItems.filter((folder) => folder.kind === 'private' && !folder.ownedByViewer).map((folder) => folder.ownerUserId),
+    { tenantId: access.tenantId, organizationId },
+  )
+  // Another user's private folders all carry their default names ("My Reports"); the owner
+  // label tells an administrator which is whose.
+  const items = pageItems.map((folder) => ({
+    ...folder,
+    ownerLabel: folder.kind === 'private' && !folder.ownedByViewer && folder.ownerUserId ? ownerLabels.get(folder.ownerUserId) ?? null : null,
+  }))
   return NextResponse.json({
     items,
     total,
@@ -197,7 +235,7 @@ export const openApi = {
       summary: 'List visible folders',
       tags: [reportsTag],
       query: listQuerySchema,
-      responses: [{ status: 200, description: 'Folders visible to the caller' }],
+      responses: [{ status: 200, description: 'Folders visible to the caller. Another user\'s private folder carries `ownerLabel` (name, else email).' }],
       errors: [
         { status: 401, description: 'Authentication required', schema: reportsErrorSchema },
         { status: 400, description: 'Invalid query', schema: reportsErrorSchema },

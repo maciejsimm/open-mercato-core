@@ -19,7 +19,7 @@ import { NewFolderDialog, type NewFolderParent } from '../components/NewFolderDi
 import { ShareFolderDialog } from '../components/ShareFolderDialog'
 import { MoveToFolderDialog } from '../components/MoveToFolderDialog'
 import { RenameFolderDialog } from '../components/RenameFolderDialog'
-import { folderMoveTargets, orderFolderTree, reportMoveTargets, type FolderTreeEntry } from '../lib/folder-tree'
+import { folderMoveTargets, orderFolderTree, reportMoveTargets, type FolderTreeEntry, folderDisplayName } from '../lib/folder-tree'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { datasetDisplayLabel } from '../lib/snapshots'
 
@@ -31,6 +31,7 @@ type FolderRow = {
   kind: 'private' | 'public'
   ownerUserId: string | null
   ownedByViewer: boolean
+  ownerLabel?: string | null
   name: string
   position: number
   permission: 'view' | 'edit'
@@ -232,7 +233,7 @@ function FolderNavigator({
                             onClick={() => onSelect(folder.id)}
                           >
                             <Folder className="size-4 text-muted-foreground" aria-hidden />
-                            <span className="truncate">{folder.name}</span>
+                            <span className="truncate">{folderDisplayName(folder)}</span>
                           </Button>
                           {folder.canShare ? (
                             <Button
@@ -472,7 +473,7 @@ export default function ReportsListPage() {
 
   const handleDeleteFolder = React.useCallback(async (folder: FolderRow) => {
     const confirmed = await confirm({
-      title: t('reports.list.folders.delete.confirm', 'Delete folder "{name}"?', { name: folder.name }),
+      title: t('reports.list.folders.delete.confirm', 'Delete folder "{name}"?', { name: folderDisplayName(folder) }),
       text: t('reports.list.folders.delete.description', 'Its sub-folders, reports and dashboards are deleted with it. You can undo this right after.'),
       variant: 'destructive',
     })
@@ -543,12 +544,12 @@ export default function ReportsListPage() {
   const folderMoveOptions = React.useMemo(() => {
     if (!moveFolderTarget) return { top: false, targets: [] as Array<{ id: string; name: string; depth: number }> }
     const { top, folders: entries } = folderMoveTargets(folders, moveFolderTarget)
-    return { top, targets: entries.map(({ folder, depth }) => ({ id: folder.id, name: folder.name, depth })) }
+    return { top, targets: entries.map(({ folder, depth }) => ({ id: folder.id, name: folderDisplayName(folder), depth })) }
   }, [folders, moveFolderTarget])
 
   const reportMoveOptions = React.useMemo(
     () => (moveReportTarget
-      ? reportMoveTargets(folders, moveReportTarget.folderId).map(({ folder, depth }) => ({ id: folder.id, name: folder.name, depth }))
+      ? reportMoveTargets(folders, moveReportTarget.folderId).map(({ folder, depth }) => ({ id: folder.id, name: folderDisplayName(folder), depth }))
       : []),
     [folders, moveReportTarget],
   )
@@ -664,7 +665,7 @@ export default function ReportsListPage() {
             selectedFolderId={selectedFolderId}
             onSelect={(id) => { setSelectedFolderId(id); setPage(1) }}
             onCreateFolder={() => setNewFolderOpen(true)}
-            onShareFolder={(folder) => setShareFolder({ id: folder.id, name: folder.name })}
+            onShareFolder={(folder) => setShareFolder({ id: folder.id, name: folderDisplayName(folder) })}
             onRenameFolder={setRenameTarget}
             onMoveFolder={setMoveFolderTarget}
             onDeleteFolder={(folder) => void handleDeleteFolder(folder)}
