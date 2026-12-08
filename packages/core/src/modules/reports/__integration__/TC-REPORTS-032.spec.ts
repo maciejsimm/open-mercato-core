@@ -446,7 +446,8 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await login(page, 'admin')
     await openBuilder(page, id)
     await page.getByRole('tab', { name: /Filters/ }).click()
-    await expect(page.getByRole('tabpanel')).toContainText('@st')
+    // The bound parameter shows as a parameter filter row (operator and parameter selects).
+    await expect(page.getByRole('tabpanel')).toContainText(/Parameter\s*Status\s*=\s*st/)
     await page.getByRole('tab', { name: /Parameters/ }).click()
     const panel = page.getByRole('tabpanel')
     await expect(panel).toContainText('1 declared')

@@ -77,7 +77,7 @@ test.describe('TC-REPORTS-022: schedule, snapshot, dashboard and embed forms', (
     await page.goto('/backend/reports/schedules/new')
     await searchOption(page, /^Report/, source, reportName)
     await page.getByRole('textbox', { name: 'Name *' }).fill(name)
-    await page.getByRole('textbox', { name: 'Recipient emails *' }).fill('admin@acme.com')
+    await page.getByRole('textbox', { name: /^Recipient emails/ }).fill('admin@acme.com')
     await page.getByRole('checkbox', { name: 'Send only when a condition is met' }).check()
     const measure = page.getByRole('combobox', { name: 'Measure' })
     await expect(measure).not.toHaveText(/sum_value_amount/)

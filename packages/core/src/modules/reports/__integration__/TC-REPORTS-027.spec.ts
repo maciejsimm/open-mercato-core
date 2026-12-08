@@ -163,8 +163,9 @@ test.describe.serial('TC-REPORTS-027: snapshots captured for real', () => {
     const row = rows[0]
     expect(Number(row.deals)).toBe(3)
     expect(Number(row.amount)).toBe(600)
-    // customers.deals.owner_user_id has no label join: the id is stored as-is.
-    expect(row.owner_user_id).toBe(adminId)
+    // customers.deals.owner_user_id resolves to the user's name, else the email (labelSource);
+    // FK group keys are stored as their display label.
+    expect(row.owner_user_id).toBe('admin@acme.com')
   })
 
   test('an FK group with a label join is stored as its display label', async () => {

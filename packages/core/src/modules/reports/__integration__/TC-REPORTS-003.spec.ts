@@ -51,7 +51,7 @@ test.describe('TC-REPORTS-003: exports and async execution', () => {
 
       const csv = await apiRequest(request, 'GET', `/api/reports/reports/${reportId}/export?format=csv`, { token })
       expect(csv.ok()).toBe(true)
-      expect((await csv.text()).split('\n')[0]).toContain('Count Id')
+      expect((await csv.text()).split('\n')[0]).toContain('COUNT · ID')
 
       const run = await apiRequest(request, 'POST', `/api/reports/reports/${reportId}/run`, {
         token,

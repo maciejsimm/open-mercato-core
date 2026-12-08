@@ -80,7 +80,8 @@ async function exportPdf(request: APIRequestContext, token: string, path: string
 }
 
 function occurrences(text: string, word: string): number {
-  return text.split(new RegExp(`\\b${word}\\b`)).length - 1
+  // Case-insensitive: statuses print their dictionary label ("Open").
+  return text.split(new RegExp(`\\b${word}\\b`, 'i')).length - 1
 }
 
 test.describe('TC-REPORTS-025: report and dashboard PDF', () => {
@@ -212,7 +213,7 @@ test.describe('TC-REPORTS-025: report and dashboard PDF', () => {
     })
     const widePdf = await exportPdf(request, token, `/api/reports/reports/${wide}/export`)
     expect(widePdf.width, '13+ columns: landscape').toBeGreaterThan(widePdf.height)
-    for (const status of STATUSES) expect(widePdf.text).toContain(status)
+    for (const status of STATUSES) expect(widePdf.text.toLowerCase()).toContain(status)
     const narrowPdf = await exportPdf(request, token, `/api/reports/reports/${narrow}/export`)
     expect(narrowPdf.width, 'about 6 columns: portrait').toBeLessThan(narrowPdf.height)
   })
@@ -275,7 +276,7 @@ test.describe('TC-REPORTS-025: report and dashboard PDF', () => {
     expect(pdf.text).toContain(dashboardName)
     expect(pdf.text).toContain('Run by: employee@acme.com')
     expect(pdf.text).toContain(`TC025 public grouped ${source}`)
-    for (const status of STATUSES) expect(pdf.text).toContain(status)
+    for (const status of STATUSES) expect(pdf.text.toLowerCase()).toContain(status)
     expect(pdf.text).toContain('You do not have access to this tile.')
     expect(pdf.text, 'the forbidden tile never names the private report').not.toContain(privateName)
     expect(pdf.text).toContain('TC025 note')
