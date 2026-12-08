@@ -231,6 +231,8 @@ Deviations from the design above, and choices made where the spec was open:
 19. **Refresh still joins a run in flight.** `refresh: true` skips the stored result but awaits an identical run that is already computing (`peekReportCache` with `refresh`), and stores its own result, so 20 simultaneous Refresh clicks cost one query per tile.
 20. **Keyset pages bound the leading sort key.** With two or more sort keys the cursor predicate is an `OR` chain, which Postgres cannot use as an index range: a deep page in the 1M export scanned the org (1062 ms per page). `buildKeysetFilters` now adds `lead <= value` (desc) or `lead >= value` (asc) in front of the `OR` chain, which gives an index range (1.1 ms).
 
+21. **Flat lists sorted by an encrypted field are bounded.** The stored value is ciphertext, so the QueryEngine sorts such a list in memory: it decrypts the sort column of every matching row, once per page. `executeFlatList` counts the matching rows first and answers 422 `dataset_not_aggregatable` (reason `encrypted_sort_too_large`) above `OM_REPORTS_ENCRYPTED_SORT_MAX_ROWS` (default 10 000), with the message "Add filters or sort by another field". Below the cap the order is alphabetical and reading all pages takes one query. Product decision (2026-12-08): keep the cap and its message. Hiding encrypted fields from the sort picker would also block small lists, and a higher default costs every page more memory and time.
+
 ## Risks & Impact Review
 
 #### Shared cache or materialisation leaks rows
@@ -259,3 +261,6 @@ Deviations from the design above, and choices made where the spec was open:
 ### 2026-12-07
 - QA pass: TC-REPORTS-001..022 pass on an ephemeral app; TC-REPORTS-021 adds the builder UI flows (run, Load more, sort, cache TTL).
 - Phase 4 benchmark run (As-built note 17). Single flight for cached and tiered runs, refresh joining a run in flight and the keyset leading bound added (notes 18 to 20). Status Implemented.
+
+### 2026-12-08
+- As-built note 21: the encrypted-sort cap for flat lists (added in the QA round of 2026-12-07) is kept as the product decision.
