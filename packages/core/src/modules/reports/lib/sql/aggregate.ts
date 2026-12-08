@@ -565,7 +565,7 @@ export type DatasetAggregationInfo = {
   aggregatable: boolean
   /** Row-safety blockers (subscriber / enricher ids) when not aggregatable. */
   blockers: string[]
-  fields: Record<string, { groupable: boolean; aggregatable: boolean; granularities: DateGranularity[] }>
+  fields: Record<string, { groupable: boolean; aggregatable: boolean; granularities: DateGranularity[]; encrypted: boolean }>
 }
 
 /**
@@ -592,6 +592,7 @@ export async function describeDatasetAggregation(
       groupable: !isEncrypted && isFieldGroupable(field),
       aggregatable: !isEncrypted && isFieldAggregatable(field),
       granularities: isEncrypted ? [] : fieldGranularities(field),
+      encrypted: isEncrypted,
     }
   }
   return { aggregatable: blockers.length === 0, blockers, fields }

@@ -658,8 +658,8 @@ describe('describeDatasetAggregation', () => {
   test('flags groupable / aggregatable / granularities per field', async () => {
     const info = await describeDatasetAggregation(deps(['status']), ordersDataset, 'tenant-1')
     expect(info.aggregatable).toBe(true)
-    expect(info.fields.placed_at).toEqual({ groupable: true, aggregatable: true, granularities: ['day', 'week', 'month', 'quarter', 'year'] })
-    expect(info.fields.customer_reference).toEqual({ groupable: false, aggregatable: false, granularities: [] })
+    expect(info.fields.placed_at).toEqual({ groupable: true, aggregatable: true, granularities: ['day', 'week', 'month', 'quarter', 'year'], encrypted: false })
+    expect(info.fields.customer_reference).toEqual({ groupable: false, aggregatable: false, granularities: [], encrypted: true })
     expect(info.fields.status.groupable).toBe(false)
   })
 

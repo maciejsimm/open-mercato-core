@@ -38,12 +38,15 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
 
   // Joined (many-to-one) datasets feed "<joinId>.<field>" columns; relations
   // (one-to-many) feed cross filters. Both list only datasets and fields the
-  // caller may see.
+  // caller may see. Encrypted joined columns are refused by the engine for any
+  // use (spec "authoring parity", joins), so they are not offered.
   const joins = []
   for (const join of redacted.joins ?? []) {
     const target = join.cardinality === 'many-to-one' ? await loadDataset(join.dataset, userFeatures) : null
     const visible = target ? redactDatasetFields(target, userFeatures).visibleFields : []
-    joins.push({ ...join, labelKey: target?.labelKey ?? null, available: Boolean(target), fields: visible.filter((field) => field.kind !== 'json') })
+    const targetInfo = target ? await describeDatasetAggregation({ container }, target, access.tenantId) : null
+    const usable = visible.filter((field) => field.kind !== 'json' && targetInfo?.fields[field.key]?.encrypted !== true)
+    joins.push({ ...join, labelKey: target?.labelKey ?? null, available: Boolean(target), fields: usable })
   }
   const relations = []
   for (const relation of redacted.relations ?? []) {
@@ -81,7 +84,7 @@ export const openApi = {
   GET: {
     summary: 'Get a reports dataset',
     description:
-      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation. `joins[]` carry the visible fields of each many-to-one joined dataset (`<joinId>.<field>` columns), `relations[]` the one-to-many relations usable in cross filters with the related dataset\'s visible fields, and `formulaFunctions` the functions formulas may call.',
+      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation. `joins[]` carry the visible, unencrypted fields of each many-to-one joined dataset (`<joinId>.<field>` columns), `relations[]` the one-to-many relations usable in cross filters with the related dataset\'s visible fields, and `formulaFunctions` the functions formulas may call.',
     tags: ['Reports'],
     responses: {
       200: { description: 'Dataset detail (fields ACL-filtered)' },
