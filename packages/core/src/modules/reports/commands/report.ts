@@ -35,6 +35,7 @@ import {
 import { loadDataset } from '../lib/datasets-registry'
 import { getMaterializeRefreshQueue, type MaterializeRefreshJob } from '../lib/queues'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import { createRowUndo, rawInputId } from './row-undo'
 
 async function enqueueMaterializationRefresh(job: MaterializeRefreshJob): Promise<void> {
   try {
@@ -71,6 +72,15 @@ const reportEvents: CrudEventsConfig<Report> = {
     tenantId: ctx.identifiers.tenantId,
   }),
 }
+
+
+const reportUndo = createRowUndo({
+  entity: Report,
+  resourceKind: 'reports.report',
+  indexer: reportIndexer,
+  events: reportEvents,
+  afterRestore: (ctx, row) => invalidateCacheForReport(ctx.container, row),
+})
 
 const createReportCommand: CommandHandler<ReportCreateInput, { reportId: string }> = {
   id: 'reports.report.create',
@@ -112,11 +122,7 @@ const createReportCommand: CommandHandler<ReportCreateInput, { reportId: string 
     })
     return { reportId: report.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Create report',
-    resourceKind: 'reports.report',
-    resourceId: result.reportId,
-  }),
+  ...reportUndo.forCreate('Create report', (result: { reportId: string }) => result.reportId),
 }
 
 const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string }> = {
@@ -188,11 +194,7 @@ const updateReportCommand: CommandHandler<ReportUpdateInput, { reportId: string 
     }
     return { reportId: report.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Update report',
-    resourceKind: 'reports.report',
-    resourceId: result.reportId,
-  }),
+  ...reportUndo.forChange('Update report', rawInputId, (result: { reportId: string }) => result.reportId),
 }
 
 const deleteReportCommand: CommandHandler<ReportDeleteInput, { reportId: string }> = {
@@ -232,11 +234,7 @@ const deleteReportCommand: CommandHandler<ReportDeleteInput, { reportId: string 
     await invalidateCacheForReport(ctx.container, report)
     return { reportId: report.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Delete report',
-    resourceKind: 'reports.report',
-    resourceId: result.reportId,
-  }),
+  ...reportUndo.forChange('Delete report', rawInputId, (result: { reportId: string }) => result.reportId),
 }
 
 const moveReportCommand: CommandHandler<ReportMoveInput, { reportId: string }> = {
@@ -284,11 +282,7 @@ const moveReportCommand: CommandHandler<ReportMoveInput, { reportId: string }> =
     await invalidateCacheForReport(ctx.container, report)
     return { reportId: report.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Move report',
-    resourceKind: 'reports.report',
-    resourceId: result.reportId,
-  }),
+  ...reportUndo.forChange('Move report', rawInputId, (result: { reportId: string }) => result.reportId),
 }
 
 const updateMaterializationCommand: CommandHandler<ReportMaterializationUpdateInput, { reportId: string; materializationIds: string[] }> = {

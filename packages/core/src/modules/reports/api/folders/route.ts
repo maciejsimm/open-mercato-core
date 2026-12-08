@@ -215,8 +215,15 @@ export const openApi = {
     },
     DELETE: {
       summary: 'Soft-delete a folder',
+      description:
+        'Soft-deletes the folder with its sub-folders, the reports and dashboards inside them and the schedules and snapshot captures of those reports. Refused with 409 `folder_has_active_schedules` while any of those schedules or snapshots is enabled, unless `withSchedules=true` (query or body) confirms deleting them too. Undoable: undo restores exactly the rows the delete took.',
       tags: [reportsTag],
       responses: [{ status: 200, description: 'Folder deleted' }],
+      errors: [
+        { status: 403, description: 'No edit permission on the folder' },
+        { status: 404, description: 'Folder not found' },
+        { status: 409, description: '`folder_has_active_schedules`: pass `withSchedules=true` to delete them with the folder' },
+      ],
     },
   },
 }

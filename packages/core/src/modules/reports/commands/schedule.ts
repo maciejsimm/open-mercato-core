@@ -23,6 +23,7 @@ import { loadCommandAccess, requireTenant } from './shared'
 import { validateAlertCondition } from '../lib/alert-condition'
 import type { AlertCondition } from '../data/validators'
 import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
+import { createRowUndo, rawInputId } from './row-undo'
 
 /** A condition must reference an output measure of an aggregated (non-pivot) report. */
 function assertConditionValid(condition: AlertCondition | null | undefined, report: Report): void {
@@ -125,6 +126,14 @@ function nextRunFor(cadenceRaw: string, timezone: string, now: Date): Date | nul
   return computeNextRunAt(parsed, now, timezone)
 }
 
+
+const scheduleUndo = createRowUndo({
+  entity: ReportSchedule,
+  resourceKind: 'reports.schedule',
+  indexer: scheduleIndexer,
+  events: scheduleEvents,
+})
+
 const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: string }> = {
   id: 'reports.schedule.create',
   async execute(rawInput, ctx) {
@@ -177,11 +186,7 @@ const createScheduleCommand: CommandHandler<ScheduleCreateInput, { scheduleId: s
     })
     return { scheduleId: schedule.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Create schedule',
-    resourceKind: 'reports.schedule',
-    resourceId: result.scheduleId,
-  }),
+  ...scheduleUndo.forCreate('Create schedule', (result: { scheduleId: string }) => result.scheduleId),
 }
 
 const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: string }> = {
@@ -257,11 +262,7 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: s
     })
     return { scheduleId: schedule.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Update schedule',
-    resourceKind: 'reports.schedule',
-    resourceId: result.scheduleId,
-  }),
+  ...scheduleUndo.forChange('Update schedule', rawInputId, (result: { scheduleId: string }) => result.scheduleId),
 }
 
 const deleteScheduleCommand: CommandHandler<ScheduleDeleteInput, { scheduleId: string }> = {
@@ -301,11 +302,7 @@ const deleteScheduleCommand: CommandHandler<ScheduleDeleteInput, { scheduleId: s
     })
     return { scheduleId: schedule.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Delete schedule',
-    resourceKind: 'reports.schedule',
-    resourceId: result.scheduleId,
-  }),
+  ...scheduleUndo.forChange('Delete schedule', rawInputId, (result: { scheduleId: string }) => result.scheduleId),
 }
 
 registerCommand(createScheduleCommand)

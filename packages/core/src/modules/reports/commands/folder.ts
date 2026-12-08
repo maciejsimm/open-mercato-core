@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
@@ -21,6 +22,8 @@ import { canEditFolder, canManageShare, canShareFolder, canViewFolder, isReports
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
 import { loadAclContext, loadCommandAccess, loadFolderRecord, requireTenant } from './shared'
+import { createRowUndo, rawInputId, type RowSnapshot } from './row-undo'
+import { applyFolderCascade, planFolderDelete, restoreFolderCascade, type FolderCascade } from '../lib/folder-cascade'
 
 const folderIndexer: CrudIndexerConfig<ReportFolder> = {
   entityType: 'reports:folder',
@@ -92,6 +95,21 @@ export async function assertParentFolderAllowed(
   }
 }
 
+
+const folderUndo = createRowUndo({
+  entity: ReportFolder,
+  resourceKind: 'reports.folder',
+  indexer: folderIndexer,
+  events: folderEvents,
+})
+
+const shareUndo = createRowUndo({
+  entity: ReportFolderShare,
+  resourceKind: 'reports.folder_share',
+  indexer: shareIndexer,
+  events: shareEvents,
+})
+
 const createFolderCommand: CommandHandler<FolderCreateInput, { folderId: string }> = {
   id: 'reports.folder.create',
   async execute(rawInput, ctx) {
@@ -135,11 +153,7 @@ const createFolderCommand: CommandHandler<FolderCreateInput, { folderId: string 
     })
     return { folderId: folder.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Create folder',
-    resourceKind: 'reports.folder',
-    resourceId: result.folderId,
-  }),
+  ...folderUndo.forCreate('Create folder', (result: { folderId: string }) => result.folderId),
 }
 
 const updateFolderCommand: CommandHandler<FolderUpdateInput, { folderId: string }> = {
@@ -187,14 +201,54 @@ const updateFolderCommand: CommandHandler<FolderUpdateInput, { folderId: string 
     })
     return { folderId: folder.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Update folder',
-    resourceKind: 'reports.folder',
-    resourceId: result.folderId,
-  }),
+  ...folderUndo.forChange('Update folder', rawInputId, (result: { folderId: string }) => result.folderId),
 }
 
-const deleteFolderCommand: CommandHandler<FolderDeleteInput, { folderId: string }> = {
+type FolderDeleteResult = { folderId: string; deletedItemCount: number; cascade: FolderCascade; deletedAt: string }
+type FolderDeleteUndo = { before: RowSnapshot | null; cascade: FolderCascade; deletedAt: string }
+
+/** Undo of a folder delete restores the folder and exactly the rows its cascade deleted. */
+function folderDeleteUndo(): Pick<CommandHandler<FolderDeleteInput, FolderDeleteResult>, 'prepare' | 'buildLog' | 'undo'> {
+  return {
+    prepare: async (input, ctx) => {
+      const id = rawInputId(input)
+      const before = id ? await folderUndo.snapshot(ctx, id) : null
+      return before ? { before } : {}
+    },
+    buildLog: async ({ result, snapshots }) => {
+      const before = (snapshots.before as RowSnapshot | null | undefined) ?? null
+      return {
+        actionLabel: 'Delete folder',
+        resourceKind: 'reports.folder',
+        resourceId: result.folderId,
+        tenantId: before?.tenantId,
+        organizationId: before?.organizationId,
+        snapshotBefore: before,
+        payload: { undo: { before, cascade: result.cascade, deletedAt: result.deletedAt } satisfies FolderDeleteUndo },
+      }
+    },
+    undo: async ({ logEntry, ctx }) => {
+      const payload = extractUndoPayload<FolderDeleteUndo>(logEntry)
+      if (!payload?.cascade || !payload.deletedAt) return
+      const { tenantId, organizationId } = requireTenant(ctx)
+      if (payload.before && (payload.before.tenantId !== tenantId || payload.before.organizationId !== organizationId)) return
+      const em = (ctx.container.resolve('em') as EntityManager).fork()
+      await restoreFolderCascade(em, { tenantId, organizationId }, payload.cascade, new Date(payload.deletedAt))
+      const folder = await em.findOne(ReportFolder, { id: payload.cascade.folderIds[0], tenantId, organizationId } as Record<string, unknown>)
+      if (!folder) return
+      await emitCrudUndoSideEffects({
+        dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+        action: 'created',
+        entity: folder,
+        identifiers: { id: folder.id, organizationId, tenantId },
+        indexer: folderIndexer,
+        events: folderEvents,
+      })
+    },
+  }
+}
+
+const deleteFolderCommand: CommandHandler<FolderDeleteInput, FolderDeleteResult> = {
   id: 'reports.folder.delete',
   async execute(rawInput, ctx) {
     const input = folderDeleteSchema.parse(rawInput)
@@ -214,10 +268,31 @@ const deleteFolderCommand: CommandHandler<FolderDeleteInput, { folderId: string 
     )) {
       throw new CrudHttpError(403, { error: 'Forbidden' })
     }
-    folder.deletedAt = new Date()
-    await em.flush()
+    // Cascade (spec: DELETE /folders): sub-folders, their reports and dashboards, and the
+    // schedules and snapshot captures of those reports. Active ones refuse unless withSchedules.
+    const plan = await planFolderDelete(em, { tenantId, organizationId }, folder.id)
+    const active = plan.activeScheduleCount + plan.activeSnapshotCount
+    if (active > 0 && input.withSchedules !== true) {
+      throw new CrudHttpError(409, {
+        error: 'This folder contains reports with active schedules or snapshots. Delete them first or confirm deleting them too.',
+        code: 'folder_has_active_schedules',
+        activeSchedules: plan.activeScheduleCount,
+        activeSnapshots: plan.activeSnapshotCount,
+      })
+    }
+    const deletedAt = new Date()
+    const cascade: FolderCascade = {
+      folderIds: plan.folderIds,
+      reportIds: plan.reportIds,
+      dashboardIds: plan.dashboardIds,
+      scheduleIds: plan.scheduleIds,
+      snapshotIds: plan.snapshotIds,
+    }
+    const deletedCount = await applyFolderCascade(em, { tenantId, organizationId }, cascade, deletedAt)
+    em.clear()
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    folder.deletedAt = deletedAt
     await emitCrudSideEffects({
       dataEngine,
       action: 'deleted',
@@ -226,13 +301,9 @@ const deleteFolderCommand: CommandHandler<FolderDeleteInput, { folderId: string 
       indexer: folderIndexer,
       events: folderEvents,
     })
-    return { folderId: folder.id }
+    return { folderId: folder.id, deletedItemCount: Math.max(0, deletedCount - 1), cascade, deletedAt: deletedAt.toISOString() }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Delete folder',
-    resourceKind: 'reports.folder',
-    resourceId: result.folderId,
-  }),
+  ...folderDeleteUndo(),
 }
 
 /** The share principal must be a live user or role of the same tenant (users: same organization or tenant-wide). */
@@ -315,11 +386,7 @@ const createFolderShareCommand: CommandHandler<FolderShareCreateInput, { shareId
     })
     return { shareId: share.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Share folder',
-    resourceKind: 'reports.folder_share',
-    resourceId: result.shareId,
-  }),
+  ...shareUndo.forCreate('Share folder', (result: { shareId: string }) => result.shareId),
 }
 
 const deleteFolderShareCommand: CommandHandler<FolderShareDeleteInput, { shareId: string }> = {
@@ -351,11 +418,7 @@ const deleteFolderShareCommand: CommandHandler<FolderShareDeleteInput, { shareId
     })
     return { shareId: share.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Remove folder share',
-    resourceKind: 'reports.folder_share',
-    resourceId: result.shareId,
-  }),
+  ...shareUndo.forChange('Remove folder share', rawInputId, (result: { shareId: string }) => result.shareId),
 }
 
 registerCommand(createFolderCommand)

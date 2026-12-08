@@ -30,6 +30,7 @@ import {
   loadCommandAccess,
   requireTenant,
 } from './shared'
+import { createRowUndo, rawInputId } from './row-undo'
 
 const dashboardIndexer: CrudIndexerConfig<ReportDashboard> = {
   entityType: 'reports:dashboard',
@@ -44,6 +45,14 @@ const dashboardEvents: CrudEventsConfig<ReportDashboard> = {
     tenantId: ctx.identifiers.tenantId,
   }),
 }
+
+
+const dashboardUndo = createRowUndo({
+  entity: ReportDashboard,
+  resourceKind: 'reports.dashboard',
+  indexer: dashboardIndexer,
+  events: dashboardEvents,
+})
 
 const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId: string }> = {
   id: 'reports.dashboard.create',
@@ -90,11 +99,7 @@ const createDashboardCommand: CommandHandler<DashboardCreateInput, { dashboardId
     })
     return { dashboardId: dashboard.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Create dashboard',
-    resourceKind: 'reports.dashboard',
-    resourceId: result.dashboardId,
-  }),
+  ...dashboardUndo.forCreate('Create dashboard', (result: { dashboardId: string }) => result.dashboardId),
 }
 
 const updateDashboardCommand: CommandHandler<DashboardUpdateInput, { dashboardId: string }> = {
@@ -159,11 +164,7 @@ const updateDashboardCommand: CommandHandler<DashboardUpdateInput, { dashboardId
     })
     return { dashboardId: dashboard.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Update dashboard',
-    resourceKind: 'reports.dashboard',
-    resourceId: result.dashboardId,
-  }),
+  ...dashboardUndo.forChange('Update dashboard', rawInputId, (result: { dashboardId: string }) => result.dashboardId),
 }
 
 const deleteDashboardCommand: CommandHandler<DashboardDeleteInput, { dashboardId: string }> = {
@@ -202,11 +203,7 @@ const deleteDashboardCommand: CommandHandler<DashboardDeleteInput, { dashboardId
     })
     return { dashboardId: dashboard.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Delete dashboard',
-    resourceKind: 'reports.dashboard',
-    resourceId: result.dashboardId,
-  }),
+  ...dashboardUndo.forChange('Delete dashboard', rawInputId, (result: { dashboardId: string }) => result.dashboardId),
 }
 
 const moveDashboardCommand: CommandHandler<DashboardMoveInput, { dashboardId: string }> = {
@@ -253,11 +250,7 @@ const moveDashboardCommand: CommandHandler<DashboardMoveInput, { dashboardId: st
     })
     return { dashboardId: dashboard.id }
   },
-  buildLog: ({ result }) => ({
-    actionLabel: 'Move dashboard',
-    resourceKind: 'reports.dashboard',
-    resourceId: result.dashboardId,
-  }),
+  ...dashboardUndo.forChange('Move dashboard', rawInputId, (result: { dashboardId: string }) => result.dashboardId),
 }
 
 type RunAsSnapshot = { runAsMode: 'viewer' | 'specified_user'; runAsUserId: string | null; allowViewAs: boolean }
