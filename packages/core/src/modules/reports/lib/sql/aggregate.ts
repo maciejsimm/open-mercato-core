@@ -620,8 +620,23 @@ function isValueEquality(op: string, value: unknown): boolean {
  * so — like the query engine — resolve ids through the `search_tokens` index
  * and filter by id. When the index was not consulted the run fails closed.
  */
+/** The plain text of a LIKE pattern: wildcards become spaces, escaped characters stay literal. */
+export function likePatternText(pattern: string): string {
+  let out = ''
+  for (let i = 0; i < pattern.length; i += 1) {
+    const char = pattern[i]
+    if (char === '\\' && i + 1 < pattern.length) {
+      out += pattern[i + 1]
+      i += 1
+      continue
+    }
+    out += char === '%' || char === '_' ? ' ' : char
+  }
+  return out
+}
+
 async function resolveEncryptedTextMatch(db: Kysely<any>, req: Pick<AggregateRequest, 'dataset' | 'tenantId' | 'organizationId'>, field: ResolvedField, value: unknown): Promise<string[]> {
-  const term = String(value ?? '').replace(/%/g, ' ').trim()
+  const term = likePatternText(String(value ?? '')).trim()
   const result = await findEntityIdsBySearchTokens({
     db,
     entityType: req.dataset.entityType,

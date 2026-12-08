@@ -9,6 +9,7 @@ import { resolveArtifactPermission } from '../../lib/folder-acl'
 import { listableFolderIds, loadVisibleFolders } from '../../lib/visible-folders'
 import { parseDashboardFilters } from '../../lib/dashboard-filters'
 import { reportsTag, reportsErrorSchema } from '../openapi'
+import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 
 const listQuerySchema = z
   .object({
@@ -87,7 +88,7 @@ export async function GET(req: Request) {
     deletedAt: null,
   }
   if (parsed.data.id) where.id = parsed.data.id
-  if (parsed.data.q) where.name = { $ilike: `%${parsed.data.q}%` }
+  if (parsed.data.q) where.name = { $ilike: buildIlikeTerm(parsed.data.q) }
 
   const visibleFolders = await loadVisibleFolders(em, access)
   const folderIds = listableFolderIds(visibleFolders, parsed.data.folderId)

@@ -5,6 +5,7 @@ import type {
   Sort as DslSort,
 } from '@open-mercato/shared/modules/reports/dsl'
 import { SortDir, type Filter, type QueryOptions, type Sort } from '@open-mercato/shared/lib/query/types'
+import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 
 export type TranslateContext = {
   tenantId: string
@@ -86,11 +87,12 @@ function translateFilter(filter: FilterExpr): Filter[] {
   if (!op) throw new UnsupportedFilterError(`Unsupported filter op '${filter.op}'`)
   switch (filter.op) {
     case 'contains':
-      return [{ field: filter.field, op: 'ilike', value: `%${String(filter.value ?? '')}%` }]
+      // `%` and `_` typed by the user match themselves, not any text.
+      return [{ field: filter.field, op: 'ilike', value: buildIlikeTerm(String(filter.value ?? ''), 'contains') }]
     case 'starts_with':
-      return [{ field: filter.field, op: 'ilike', value: `${String(filter.value ?? '')}%` }]
+      return [{ field: filter.field, op: 'ilike', value: buildIlikeTerm(String(filter.value ?? ''), 'startsWith') }]
     case 'ends_with':
-      return [{ field: filter.field, op: 'ilike', value: `%${String(filter.value ?? '')}` }]
+      return [{ field: filter.field, op: 'ilike', value: buildIlikeTerm(String(filter.value ?? ''), 'endsWith') }]
     case 'is_null':
       return [{ field: filter.field, op: 'exists', value: false }]
     case 'is_not_null':

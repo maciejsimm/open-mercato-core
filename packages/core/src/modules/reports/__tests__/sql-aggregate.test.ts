@@ -25,6 +25,7 @@ import {
   type AggregateDeps,
   type AggregateRequest,
   type PreparedAggregate,
+  likePatternText,
 } from '../lib/sql/aggregate'
 import {
   AggregateBlockedError,
@@ -763,5 +764,13 @@ describe('BUILDER-02: ne drops NULL rows on snapshot datasets too', () => {
     const neNull = [{ kind: 'literal' as const, field: 'p', op: 'ne' as const, value: null }]
     expect(rowMatchesFilters({ p: null }, neNull, options)).toBe(false)
     expect(rowMatchesFilters({ p: 1 }, neNull, options)).toBe(true)
+  })
+})
+
+describe('likePatternText', () => {
+  it('turns wildcards into spaces and keeps escaped characters literal', () => {
+    expect(likePatternText('%50\\%\\_off%')).toBe(' 50%_off ')
+    expect(likePatternText('a\\\\b%')).toBe('a\\b ')
+    expect(likePatternText('x_y')).toBe('x y')
   })
 })
