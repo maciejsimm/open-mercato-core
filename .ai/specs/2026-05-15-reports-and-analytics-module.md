@@ -1632,3 +1632,5 @@ Remediation is planned in [Phase 6](#phase-6--remediation-post-rebase-review). T
 
 ### 2026-12-08
 - `reports.folder.delete` row corrected to the as-built cascade (no trash bucket); details in `2026-12-02-reports-pr1-fix-forward.md` As-built notes (QA 2026-12-08).
+- Mockup 1 row and folder menus implemented (Rename, Move, Delete for folders; Move…, Duplicate, Schedule… for reports); details in `2026-12-02-reports-pr1-fix-forward.md` As-built notes. Schedule and snapshot edit screens: `2026-12-02-reports-snapshots-and-alerts.md`.
+- QA round 2026-12-08 (E2E): dataset catalogue readable with `reports.view`; `AGG · Field` headers and Subtotal / Grand total labels in exports, PDF and email; dictionary labels for customer enum fields (`labelSource`); notification default links filled. Details in the exports, fix-forward and snapshots specs.

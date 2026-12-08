@@ -122,6 +122,12 @@ Verification: reports jest suite (60 suites / 1008 tests, including `authoring-u
 - **Builder load (fix):** loading a grouped / chart report dropped `granularity`, `rollup`, `having` and `otherBucket`, so saving from the builder stripped them; they are now kept.
 - **Chart series:** the builder keeps summary-formula aliases as chart Y series (single-series kinds keep one).
 - **AI:** `reports.describe_dataset` requires `reports.view` + `reports.author` and returns only fields visible to the caller.
+- **Builder QA fixes (2026-12-08):**
+  - **Parameter filters in the builder.** "Add parameter filter" binds a declared parameter to a field: only fields with a compatible parameter kind are offered, the operator list leaves out `is_null`, `is_not_null`, `in` and `nin`, and a `date_range` parameter offers only `between`. Removing a parameter that filters use asks first and removes those filters; renaming its key moves them. Saving is refused in the builder while a filter names an undeclared parameter (client check only, `backend/reports/[id]/components/parameter-filters.ts`). Before, a parameter could only be bound through the API.
+  - **Parameter labels.** The builder field is "Label"; `parameterDisplayLabel` (`lib/parameter-labels.ts`) shows `t(labelKey, labelKey)` or the key, in the parameter bar, the PDF criteria and run / export errors.
+  - **Background run keeps its meta.** The result page of an async run kept only the rows, so money and FK labels lost their formatting; `widgets/run-result.ts` passes `meta` through polling (report page and record embed).
+  - **"Show records" links to the record.** `GET /api/reports/datasets/:id` returns the dataset's `recordHref`; records runs always select `id` when the dataset has one, the title column links to the record and the raw id column is hidden unless the author chose it.
+  - **FK parameters show names.** An fk parameter bound to a filter is a select filled from `GET /api/reports/datasets/:id/values`. FK fields may declare `labelSource` (`entityType`, `valueField`, `labelField`, `fallbackLabelField`); the deals and entities `owner_user_id` fields resolve to the user's name, falling back to the email.
 
 ## Changelog
 
@@ -133,3 +139,4 @@ Verification: reports jest suite (60 suites / 1008 tests, including `authoring-u
 
 ### 2026-12-08
 - Extended QA: TC-REPORTS-032 (builder editors, 10 tests) and -035 pass. Fixed: delete without Undo (commands are undoable now, fix-forward spec), encrypted join fields offered in the picker (engine spec As-built note 19).
+- QA round 2026-12-08: parameter filters in the builder, parameter labels, background-run meta, "Show records" record links, fk parameter and owner names (As-built notes). Covered by TC-REPORTS-036, -038 and `builder-qa-fixes.test.ts`.

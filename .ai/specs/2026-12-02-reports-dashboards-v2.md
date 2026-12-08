@@ -202,6 +202,10 @@ Deviations from the design above, and choices made where the spec was open:
 
 17. **Dashboard list pages in SQL (QA 2026-12-08).** `GET /api/reports/dashboards` filters `folder_id in` the folders the user may view (`lib/visible-folders.ts`) and pages with `findAndCount` (`updated_at desc, id desc`). Before, it loaded every dashboard of the organization and filtered and paged in memory. Reports list the same way.
 
+18. **Dashboard list: Folder column and Move (QA 2026-12-08).** The list shows each dashboard's folder by name and, for dashboards the user may edit, a "Move…" row action. The dialog offers only folders the user may edit, never the current one, and saves with `PUT /api/reports/dashboards { id, folderId }` (the destination folder's edit right is checked by the command; undoable). The dashboard page has an "Export PDF" button in view mode (exports spec As-built note 20).
+
+19. **Chart drill sends the stored value (QA 2026-12-08).** A chart point click read the x value from the displayed data, which holds the formatted label (FK name, dictionary label, date). Once enum values showed their dictionary label, clicking the "In progress" bar drilled on `status = 'In progress'` and matched nothing. `chartDrillValue` (`widgets/ReportChart.tsx`) reads the value at the same index from the raw plan. Covered by TC-REPORTS-038 and `chart-presentation.test.tsx`.
+
 ## Changelog
 
 ### 2026-12-02
@@ -217,3 +221,5 @@ Deviations from the design above, and choices made where the spec was open:
 
 ### 2026-12-08
 - Extended QA: TC-REPORTS-024 (dashboard builder UI, 8 tests) passes; dashboard list pages in SQL (As-built note 17).
+- Dashboard list: Folder column and Move… (As-built note 18); Export PDF button on the dashboard page. Covered by TC-REPORTS-040.
+- Chart drill sends the stored x value, not its label (As-built note 19).

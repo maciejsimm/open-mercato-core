@@ -105,6 +105,19 @@ AI/MCP tools: `reports.list_snapshots`, `reports.create_alert` (write, approval)
 - **Dictionaries (QA 2026-12-08).** 270 to 390 reports strings per locale in `pl`, `de`, `es` and `ko` were still the English text; they are translated, and TC-REPORTS-034 fails on any English sentence left in those four dictionaries.
 - **Snapshot 422 names its reason.** Buckets, row formulas and cross filters on a snapshot dataset answer 422 `dataset_not_aggregatable` with `reason: 'snapshot_unsupported'` (engine spec As-built note 18).
 
+- **Schedules and snapshots are editable in the UI (QA 2026-12-08).** Before, the API's update routes had no screen: a schedule could only be enabled, disabled or deleted, and user or role recipients and report parameters could be set only through the API. Now:
+  - `/backend/reports/schedules/[id]` (row click or "Edit") and `/backend/reports/schedules/new` share one form (`ScheduleForm`): name, cadence, timezone, recipient users and roles (from `GET /api/reports/share-principals`), e-mail addresses, report parameter values, formats, alert condition, Enabled (edit only) and "Send as owner" (admins). The report of a schedule is fixed; the form shows it by name. A schedule needs at least one recipient of any kind.
+  - `/backend/reports/snapshots/[id]` and `/backend/reports/snapshots/new` share `SnapshotForm`: name, cadence, timezone, retention, report parameter values and Enabled (edit only). The report of a snapshot is fixed, because its history has that report's columns.
+  - `GET /api/reports/share-principals` is open to holders of `reports.share` **or** `reports.schedule` (it needs `reports.view` first), so a scheduler without the share right can pick recipients. It lists users and roles of the organization, no more than the share dialog shows.
+- **Notification links (QA 2026-12-08).** A notification type's default `linkHref` (`/backend/reports/{sourceEntityId}` and similar) was sent with the placeholder unfilled, so the bell link went nowhere. `lib/notify.ts` fills `{sourceEntityId}` from the notification's source when the caller passes no link.
+- **Schedules and notifications QA fixes (2026-12-08):**
+  - **Alert measure label.** "Alert triggered" names the measure as the schedules list does (`SUM · Value` or the author's alias), and stores `measureAggregation`, `measureField` and `measureLabelKey` so it can be rebuilt (`lib/notification-copy.ts`).
+  - **Reader's language.** Schedule failures, snapshot failures and alerts store `reasonCode`; client renderers rebuild the body in the reader's locale. The default-language `reason` stays for email: the notifications email channel still fills variables in the default language (open, needs a notifications module change).
+  - **Owners see their schedules.** A non-admin lists every schedule they own, also when they lost access to its report; the API returns `reportAvailable`, the list shows "Report unavailable" and hides Edit, and no condition label is computed for such a report.
+  - **"Report ready" opens the result.** A notification with its own `linkHref` points its actions at it (`withSpecificActionLink`); the card navigates to the link after the action for rows stored before.
+  - **Schedules list.** A "Last run" column (outcome and translated failure reason, plus disabled or retrying state) from one `DISTINCT ON` query (`lib/schedule-last-runs.ts`); next and last run in the schedule's timezone.
+  - **Re-enable checks the owner.** `enabled: true` checks that the schedule OWNER can still run the report (and is a reports admin for "Send as owner"); 422 `REPORT_SCHEDULE_OWNER_CANNOT_RUN`, `REPORT_SCHEDULE_OWNER_NOT_ADMIN`, `REPORT_SCHEDULE_OWNER_MISSING` or `REPORT_SCHEDULE_REPORT_MISSING`.
+
 ## Changelog
 
 ### 2026-12-02
@@ -115,3 +128,6 @@ AI/MCP tools: `reports.list_snapshots`, `reports.create_alert` (write, approval)
 
 ### 2026-12-08
 - Extended QA: TC-REPORTS-026 (schedules and alerts, 11 tests), -027 (snapshots, 7 tests) and -034 (all six notification types, Polish UI, dictionaries) pass. Fixed: scheduler claim window, untranslated failure reasons, untranslated dictionaries, missing snapshot `reason`.
+- Schedule and snapshot edit pages, user and role recipients and report parameters in the schedule form, parameters in the snapshot form; `share-principals` also for `reports.schedule`. Covered by TC-REPORTS-040.
+- Notification default links fill `{sourceEntityId}` (As-built notes).
+- Alert measure labels, notifications in the reader's language, owner schedule listing, "Report ready" opens the result, Last run column, owner check on re-enable (As-built notes). Covered by TC-REPORTS-037, `notification-locale-and-links.test.tsx` and `schedule-owner-access.test.ts`.
