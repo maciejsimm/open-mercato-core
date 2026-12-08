@@ -1,6 +1,6 @@
 # Reports at Scale & Salesforce Parity: Roadmap
 
-> **Status:** Implemented (2026-12-07). Umbrella roadmap. All 8 specs implemented on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers); bugs found in the pass were fixed on PR #1 with unit tests. Benchmarks ran on 2026-12-07 (results below). Each phase has its own spec (listed below); this file holds the shared scale analysis, the decisions that apply to all of them, and the dependency order.
+> **Status:** Implemented (2026-12-07). Umbrella roadmap. All 8 specs implemented on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers); bugs found in the pass were fixed on PR #1 with unit tests. Benchmarks ran on 2026-12-07 (results below). Each phase has its own spec (listed below); this file holds the shared scale analysis, the decisions that apply to all of them, and the dependency order. Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 > **Parent:** `.ai/specs/2026-05-15-reports-and-analytics-module.md` (Phases 1-6) and PR maciejsimm/open-mercato-core#1 (`feat/reports-analytics-functional-reqs`).
 > **Target scale:** 1 000 000+ records per tenant on the primary entity of a dataset, in a shared multi-tenant database (assume 10M+ rows in the same table across tenants).
 
@@ -110,3 +110,6 @@ The budgets are targets until the first benchmark run (spec 2, Phase 3) confirms
   | 20 concurrent opens, 8 tiles | first tile p95 344 ms (cache), 1.34 s (all bypass cache); max 3 of 20 DB connections | p95 ≤ 1 s, ≤ half the pool | 5 |
 
   One result is slightly over target: the first tile when all 20 viewers bypass the cache at once. The export RSS target is met since exports stream the file to storage (`attachments` `sourcePath` uploads). Details in each spec's As-built notes.
+
+### 2026-12-08
+- Extended QA round: TC-REPORTS-024..035 added (dashboard builder UI, PDF, schedules and alerts, snapshots, limits and tenant isolation, export formats, folders and sharing, embeds UI, builder editors, AI tools, notifications and i18n, engine corner cases). The full suite TC-REPORTS-001..035 passes; TC-REPORTS-028b runs against an app restarted with small limits and S3Mock. 11 bugs fixed on PR #1 with tests (undo, folder cascade, 422 `reason`, scheduler claim window, encrypted join fields, embed reload, list paging, configurator search and its "Display title" label, failure reasons, dictionaries).

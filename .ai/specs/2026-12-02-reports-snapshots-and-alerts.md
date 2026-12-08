@@ -1,6 +1,6 @@
 # Reports: Historical Snapshots & Conditional Alerts
 
-> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-008 and -017 pass, and a snapshot capture through the scheduler tick and the queue worker was checked live. Still open: UI screenshots. Drafted 2026-12-02. Spec 8 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 3 and 4.
+> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-008 and -017 pass, and a snapshot capture through the scheduler tick and the queue worker was checked live. Still open: UI screenshots. Drafted 2026-12-02. Spec 8 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 3 and 4. Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 
 ## TLDR
 
@@ -100,6 +100,11 @@ AI/MCP tools: `reports.list_snapshots`, `reports.create_alert` (write, approval)
 - **Execution status `skipped`** added to `ReportExecution.status` for runs where no identity triggered; no "delivered" notification is sent to the owner for skipped runs. A condition whose measure no longer exists in the report disables the schedule (`alert_measure_missing`).
 - **`captureNow`** on `PUT /api/reports/snapshots` sets `next_run_at = now`, so the next runner tick (≤ 1 min) captures; the UI exposes it as "Capture now".
 
+- **Claim matches a millisecond window (QA 2026-12-08).** Postgres stores `next_run_at` in microseconds and a JS date holds milliseconds, so the schedule and snapshot workers' claim `next_run_at = <value read>` never matched a row written with microseconds (by SQL `now()`, for example) and the run never happened. Both claims now match `[value, value + 1 ms)` (`nextRunAtClaimMatch` in `lib/schedule-cadence.ts`). Covered by TC-REPORTS-026 and -034.
+- **Every failure reason is translated (QA 2026-12-08).** `reports.notifications.schedule_failed.reasons.*` and `snapshot_failed.reasons.*` cover every code the workers throw, plus `field_acl_denied`, `execution_failed` and the aggregate error codes, in all five locales. `__tests__/failure-reason-keys.test.ts` reads the codes from the worker source and fails on a missing key. Before, seven schedule codes showed raw, e.g. "(report_not_found)". Known limit: the reason is translated in the server's default locale when the notification is created and stored as a variable, so a recipient with another locale reads it in the default language (the notifications module translates keys, not variables).
+- **Dictionaries (QA 2026-12-08).** 270 to 390 reports strings per locale in `pl`, `de`, `es` and `ko` were still the English text; they are translated, and TC-REPORTS-034 fails on any English sentence left in those four dictionaries.
+- **Snapshot 422 names its reason.** Buckets, row formulas and cross filters on a snapshot dataset answer 422 `dataset_not_aggregatable` with `reason: 'snapshot_unsupported'` (engine spec As-built note 18).
+
 ## Changelog
 
 ### 2026-12-02
@@ -107,3 +112,6 @@ AI/MCP tools: `reports.list_snapshots`, `reports.create_alert` (write, approval)
 
 ### 2026-12-04
 - Implemented Phases 1–3, the snapshots UI, alert condition editor, AI tools and unit tests on PR #1; Q1/Q2 resolved as recommended (730-day retention, email + in-app). `TC-REPORTS-008` written; live run and UI QA open. Deviations recorded in As-built notes.
+
+### 2026-12-08
+- Extended QA: TC-REPORTS-026 (schedules and alerts, 11 tests), -027 (snapshots, 7 tests) and -034 (all six notification types, Polish UI, dictionaries) pass. Fixed: scheduler claim window, untranslated failure reasons, untranslated dictionaries, missing snapshot `reason`.

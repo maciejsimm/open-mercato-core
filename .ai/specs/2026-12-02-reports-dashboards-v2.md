@@ -1,6 +1,6 @@
 # Reports: Dashboards v2
 
-> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers); TC-REPORTS-005, -012 (API), -013 and -022 (UI) cover dashboards. 20 concurrent opens of an 8-tile dashboard over 1M rows: first tile p95 344 ms from cache, 1.34 s when every viewer bypasses the cache (As-built note 16). Run-as row visibility checked in the browser with a second user (TC-REPORTS-023). Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation).
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers); TC-REPORTS-005, -012 (API), -013 and -022 (UI) cover dashboards. 20 concurrent opens of an 8-tile dashboard over 1M rows: first tile p95 344 ms from cache, 1.34 s when every viewer bypasses the cache (As-built note 16). Run-as row visibility checked in the browser with a second user (TC-REPORTS-023). Spec 5 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache, materialisation). Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 > **Decisions applied:** D6 (add "run as specified user"), D7 (materialised tiles).
 
 ## TLDR
@@ -175,7 +175,7 @@ New keys `reports.dashboard.tile.kind.*`, `reports.dashboard.filters.*`, `report
 | — | i18n (en/de/es/ko/pl) | Done | `i18n/*.json` |
 | — | Unit tests | Done | `__tests__/dashboards-v2-lib.test.ts`, `dashboard-tile-run.test.ts`, `validators.test.ts`, `ai-tools.test.ts`, `dashboard-view.test.tsx`, `embed-card-run.test.tsx` |
 | - | Integration test `TC-REPORTS-005` (per-tile runs, filters, values, drill, run-as API) | Done: passes (QA run 2026-12-07) | `__integration__/TC-REPORTS-005.spec.ts` |
-| - | Browser checks: dashboard create and tile add (TC-REPORTS-022), progressive load under 20 concurrent viewers (HTTP bench, As-built note 16) | Done (2026-12-07) | |
+| - | Browser checks: dashboard create and tile add (TC-REPORTS-022), progressive load under 20 concurrent viewers (HTTP bench, As-built note 16) | Done (2026-12-07); builder layout, tile kinds, filters and breakpoints in TC-REPORTS-024 (2026-12-08) | |
 | - | Run-as row visibility checked in a browser with a second user | Done (2026-12-07): TC-REPORTS-023 | employee sees own time entries in viewer mode, the admin's under run-as; run-as does not open a dataset the viewer may not see |
 
 ## As-built notes
@@ -200,6 +200,8 @@ Deviations from the design above, and choices made where the spec was open:
 
 16. **Concurrency benchmark (2026-12-07).** 20 viewers open an 8-tile dashboard over 1M orders at once, each with 2 tiles in flight and 429 back-off, as the page does (host and data as in spec 3 As-built note 17). Warm cache: first tile p95 344 ms, all tiles p95 1.4 s, at most 2 active DB connections. Every viewer pressing Refresh at once: first tile p95 1.34 s, all tiles p95 3.6 s, at most 3 active DB connections, no failed tile and no 429. Run-as needs the dataset to be visible to both the running user and the viewer (`loadTileDataset`), like the field ACL intersection: a viewer without a dataset's feature keeps "no access" under run-as (TC-REPORTS-023). Concurrent identical tile runs share one computation (spec 3 As-built notes 18 and 19); before that the refresh case had a first-tile p95 of 12.8 s.
 
+17. **Dashboard list pages in SQL (QA 2026-12-08).** `GET /api/reports/dashboards` filters `folder_id in` the folders the user may view (`lib/visible-folders.ts`) and pages with `findAndCount` (`updated_at desc, id desc`). Before, it loaded every dashboard of the organization and filtered and paged in memory. Reports list the same way.
+
 ## Changelog
 
 ### 2026-12-02
@@ -212,3 +214,6 @@ Deviations from the design above, and choices made where the spec was open:
 - QA pass: TC-REPORTS-001..022 pass on an ephemeral app; TC-REPORTS-022 adds the dashboard, schedule, snapshot and embed forms in the browser.
 - Concurrency benchmark recorded (As-built note 16).
 - TC-REPORTS-023: run-as with a second user in the browser. The auto-refresh and run-as selects in the dashboard settings got accessible names.
+
+### 2026-12-08
+- Extended QA: TC-REPORTS-024 (dashboard builder UI, 8 tests) passes; dashboard list pages in SQL (As-built note 17).

@@ -1,6 +1,6 @@
 # Reports: PR #1 Fix-Forward
 
-> **Status:** Implemented (2026-12-07), F-A14 included: QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests. See [Implementation Status](#implementation-status-2026-12-03). Spec 1 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`.
+> **Status:** Implemented (2026-12-07), F-A14 included: QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests. See [Implementation Status](#implementation-status-2026-12-03). Spec 1 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 > **Applies to:** PR maciejsimm/open-mercato-core#1 (`feat/reports-analytics-functional-reqs`). Must land before that PR merges.
 
 ## TLDR
@@ -141,6 +141,10 @@ Every item below was verified in the code on 2026-12-02. Paths are relative to `
 - **F-A13 CSV:** implemented as a reports-local serializer (`serializeReportCsv`) so platform CRUD exports keep their behaviour.
 - **F-A13 shares:** edit-share holders may remove only shares not granted by the folder owner; adding a share for a principal that already has one returns `409 share_exists`.
 
+- **Undo (QA 2026-12-08):** report create / update / delete / move, folder create / update and share add / remove, dashboard create / update / delete / move and schedule create / update / delete record a before / after row snapshot and are undoable (`commands/row-undo.ts`, `createRowUndo`). Undo of a create soft-deletes the row (or removes it where the table has no `deleted_at`); undo of a change or delete writes the before snapshot back under the same id, never across tenant or organization, and emits the CRUD undo side effects; report undo also drops the report's result cache. Before, only embeds were undoable, so a deleted report offered no Undo. Covered by TC-REPORTS-032 and `__tests__/row-undo.test.ts`.
+- **Folder delete (QA 2026-12-08):** soft-deletes the sub-folders, the reports and dashboards inside them and the schedules and snapshot captures of those reports with one timestamp (`lib/folder-cascade.ts`). It answers 409 `folder_has_active_schedules` (with `activeSchedules` and `activeSnapshots`) while any of them is enabled, unless `withSchedules=true`. The command result is `{ folderId, deletedItemCount, cascade, deletedAt }`, not the parent spec's `movedItemCount`: there is no trash bucket. Undo restores exactly the rows deleted at that timestamp. Before, the delete ignored schedules and removed only the folder row. Covered by TC-REPORTS-030 and `__tests__/folder-cascade.test.ts`.
+- **List paging (QA 2026-12-08):** `GET /api/reports/reports` and `/dashboards` filter `folder_id in` the visible folders and page in SQL instead of loading the organization's rows into memory (`lib/visible-folders.ts`).
+
 ## Risks & Impact Review
 
 #### Per-recipient execution multiplies load
@@ -162,3 +166,6 @@ Every item below was verified in the code on 2026-12-02. Paths are relative to `
 
 ### 2026-12-03
 - Implemented F-A1..F-A13 on PR #1 (see Implementation Status and As-built notes). F-A14 (live run of TC-REPORTS-001..003, Playwright for F-A2..F-A5) remains open.
+
+### 2026-12-08
+- Extended QA round (TC-REPORTS-024..035): undo for report, folder, share, dashboard and schedule commands; folder delete refuses active schedules and cascades with undo; list routes page in SQL. TC-REPORTS-030 (folders, sharing, permissions) and -033 (all 11 AI tools over the tools route and MCP) pass.

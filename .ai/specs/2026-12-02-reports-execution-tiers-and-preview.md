@@ -1,6 +1,6 @@
 # Reports: Execution Tiers, Live Preview & Materialised Results
 
-> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers); bugs found in the pass were fixed on PR #1 with unit tests, including async run, cancel and materialisation. Phase 4 benchmark run on 2026-12-07 (As-built note 17): materialised read and keyset paging are within budget; 20 concurrent dashboard opens meet the first-tile budget from cache, and miss it by 0.3 s when all 20 viewers bypass the cache at once. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`.
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers); bugs found in the pass were fixed on PR #1 with unit tests, including async run, cancel and materialisation. Phase 4 benchmark run on 2026-12-07 (As-built note 17): materialised read and keyset paging are within budget; 20 concurrent dashboard opens meet the first-tile budget from cache, and miss it by 0.3 s when all 20 viewers bypass the cache at once. Spec 3 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-sql-aggregation-engine.md`. Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 > **Decisions applied:** D4 (no read replica yet), D7 (materialised results in scope now).
 
 ## TLDR
@@ -191,7 +191,7 @@ All with `openApi`, `requireFeatures` and AI/MCP tools (`reports.run_report`, `r
 | 4 | Read path with stale serving, settings UI, `reports.materialize` | Done | run + dashboard routes, `api/reports/[id]/materialization/**`, `backend/reports/[id]/components/PerformanceSettings.tsx`, `acl.ts` |
 | 4 | Benchmark (materialised read p95 ≤ 200 ms, 20 concurrent dashboard opens) | Done (2026-12-07), results in As-built note 17 | `bench:seed` data, HTTP bench against the app |
 | — | AI tools `reports.run_report`, `reports.get_execution`, `reports.cancel_execution` | Done | `reports/ai-tools.ts` |
-| - | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | Done: TC-REPORTS-003, -016 and -020 pass (QA run 2026-12-07); UI flows in TC-REPORTS-021 (run, Load more, sort, cache TTL) | |
+| - | Integration tests (cancel visible in `pg_stat_activity`, escalation, async cancel, invalidation after order update, materialisation refresh) | Done: TC-REPORTS-003, -016 and -020 pass (QA run 2026-12-07); UI flows in TC-REPORTS-021 (run, Load more, sort, cache TTL). 2026-12-08: TC-REPORTS-028 (time zone validation, cache served and dropped after a deal update, materialisation states, async dedupe by time zone) and TC-REPORTS-028b against an app with small limits (202 escalation, sample preview, drilled `too_heavy`, count 504 with no statement left in `pg_stat_activity`, 429 `reports_busy` with `Retry-After`, 422 `encrypted_sort_too_large`) | |
 
 Verified in this change: the reports Jest suite (45 suites, 745 tests, including tier/guard/semaphore/session, keyset/shape-hash/fingerprint, materialisation maths, debounce, AI tool and tier-UI tests) and a targeted `tsc` over `packages/core/src/modules/reports/**`. Not verified: anything that needs Postgres or a browser (real `EXPLAIN` numbers, `statement_timeout`, `pg_cancel_backend`, the refresh worker against a database, UI screenshots). `yarn generate` was not run here, so the new `ai-tools.ts` and worker/subscriber files are picked up at the next generate.
 
@@ -264,3 +264,4 @@ Deviations from the design above, and choices made where the spec was open:
 
 ### 2026-12-08
 - As-built note 21: the encrypted-sort cap for flat lists (added in the QA round of 2026-12-07) is kept as the product decision.
+- Extended QA: TC-REPORTS-028 and -028b cover the cost guard, timeouts, concurrency limits, cache invalidation, materialisation and async dedupe live; all pass.

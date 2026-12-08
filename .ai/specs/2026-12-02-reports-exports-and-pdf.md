@@ -1,6 +1,6 @@
 # Reports: Exports at Scale & PDF
 
-> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers), including the background CSV export through the queue worker (TC-REPORTS-015, -020) and the builder Export menu (TC-REPORTS-021). 1M-row CSV export: 52 s (budget 2 min); the file is streamed to storage, and a second export on the same worker grows RSS by 3 MB (As-built note 18). The download streams the stored file, or redirects to a pre-signed S3 URL (note 8). XLSX checked in LibreOffice. Spec 4 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 2 and 3.
+> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..023 pass on an ephemeral app (Postgres, queue workers), including the background CSV export through the queue worker (TC-REPORTS-015, -020) and the builder Export menu (TC-REPORTS-021). 1M-row CSV export: 52 s (budget 2 min); the file is streamed to storage, and a second export on the same worker grows RSS by 3 MB (As-built note 18). The download streams the stored file, or redirects to a pre-signed S3 URL (note 8). XLSX checked in LibreOffice. Spec 4 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on specs 2 and 3. Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 > **Decisions applied:** D5 (extract the Chromium renderer into a shared `pdfRenderer` service), D8 (per-recipient schedule runs, from spec 1).
 
 ## TLDR
@@ -166,7 +166,7 @@ AI/MCP tools: `reports.export_report` (returns execution id), `reports.get_execu
 | 3 | `pdf` schedule format, per-group PDF, base64 budget, stored-file link fallback, labelled preview headers | Done | `workers/reports-schedule-execute.ts`, `lib/schedule-files.ts`, `lib/email-attachments.ts`, `emails/ScheduledReportEmail.tsx` |
 | — | AI tools `reports.export_report`, `reports.get_execution` (download URL) | Done | `ai-tools.ts`, `api/executions/[id]/route.ts` |
 | — | Builder Export menu uses the POST route (CSV / XLSX / JSON / PDF); XML and Markdown stay on GET | Done | `backend/reports/[id]/page.tsx` |
-| - | Integration tests (100k-row CSV end to end, PDF with chart SVG and row cap footer, dashboard PDF, schedule email with link fallback) | Done: TC-REPORTS-003, -015 and -020 pass (QA run 2026-12-07) | |
+| - | Integration tests (100k-row CSV end to end, PDF with chart SVG and row cap footer, dashboard PDF, schedule email with link fallback) | Done: TC-REPORTS-003, -015 and -020 pass (QA run 2026-12-07). 2026-12-08: report and dashboard PDF in TC-REPORTS-025; every export format, F-A3 and 409 in TC-REPORTS-029; `OM_REPORTS_EXPORT_MAX_MB` and the S3 302 download in TC-REPORTS-028b | |
 | - | Performance check (1M-row CSV ≤ 2 min, RSS growth ≤ 256 MB) | Done (2026-12-07): 52 s; 3 MB RSS growth on a warm worker (As-built note 18) | `bench:seed` data, HTTP bench against the app |
 | - | XLSX opened by LibreOffice headless | Done (QA 2026-12-07, manual, not in CI) | 3 files from the app (sync flat list, async streamed flat list, sync grouped) converted with `soffice --headless --convert-to csv` (Debian bookworm, libreoffice-calc-nogui); all open, values and header match |
 
@@ -227,3 +227,4 @@ Deviations from the design above, and choices made where the spec was open:
 ### 2026-12-08
 - Exports stored on S3 download through a 60 s pre-signed URL (302), so the browser gets `content-length`, which Next.js strips from route handlers (As-built note 8).
 - Download streamed (As-built note 8): `attachments` gained `readScopedStream` and an optional driver `readStream` (local and S3 implement it, other drivers fall back to `read`). 10 parallel downloads of the 1M-row CSV add 60 MB RSS to the app server. TC-REPORTS-001..023 pass.
+- Extended QA: TC-REPORTS-025 (PDF), -029 (formats, F-A3, 409) and -028b (export size limit, S3 download) pass. Storage errors map to `export_file_too_large` (413), `export_quota_exceeded` (507, 409) and `export_storage_failed` (unit tests).

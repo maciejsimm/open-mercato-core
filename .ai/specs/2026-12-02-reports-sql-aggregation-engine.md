@@ -1,6 +1,6 @@
 # Reports: SQL Aggregation Engine
 
-> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. Benchmark gate met on 2026-12-07 (1M orders in one org, 10M in the table, 5M lines): every reference report is within its p95 budget (results in As-built note 17). QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers). Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`.
+> **Status:** Implemented (2026-12-07). Phases 1-3 on PR #1. Benchmark gate met on 2026-12-07 (1M orders in one org, 10M in the table, 5M lines): every reference report is within its p95 budget (results in As-built note 17). QA pass 2026-12-07: TC-REPORTS-001..022 pass on an ephemeral app (Postgres, queue workers). Spec 2 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on `2026-12-02-reports-pr1-fix-forward.md`. Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 > **Decisions applied:** D2 (aggregation lives in the `reports` module for now, shaped for a later upstream `QueryEngine.aggregate()`), D3 (refuse, no in-memory fallback).
 
 ## TLDR
@@ -237,7 +237,7 @@ No new routes. `GET /api/reports/datasets/:id` adds `aggregatable: boolean`, per
 | 3 | `mercato reports bench:seed` | Done (run 2026-12-07: 1M + 9M orders, 5M lines in 353 s) | `reports/cli.ts`, `lib/bench.ts` |
 | 3 | `mercato reports bench:run` (p50/p95, `--explain` = `EXPLAIN (ANALYZE, BUFFERS)`) | Done (run 2026-12-07, all within budget) | `reports/cli.ts`, `lib/bench.ts` |
 | 3 | Run the benchmark, add indexes from the plans, record results | Done 2026-12-07 | As-built note 17; no index migration was needed |
-| - | Live integration tests (two tenants, querying narrows, queried blocks, cancel, timeout) | Done: TC-REPORTS-001..020 pass, engine suite TC-REPORTS-009 and security suites TC-REPORTS-018..019 included (QA run 2026-12-07) | |
+| - | Live integration tests (two tenants, querying narrows, queried blocks, cancel, timeout) | Done: TC-REPORTS-001..020 pass, engine suite TC-REPORTS-009 and security suites TC-REPORTS-018..019 included (QA run 2026-12-07); tenant isolation of run, count and executions in TC-REPORTS-028, engine corner cases (NOT, OR with unset parameters, value buckets, subtotal drill, 29 February, distinct values) in TC-REPORTS-035 (2026-12-08) | |
 
 Verified in this change: the reports Jest suite (40 suites, 666 tests, including 53 SQL-builder/runtime tests and 13 bench tests), and a targeted `tsc` over `packages/core/src/modules/reports/**` plus the touched bootstrap/enricher files. Not verified: anything that needs Postgres (statement execution, plans, timings, the cancel path against a real backend).
 
@@ -274,6 +274,9 @@ Deviations from the design above, and choices made where the spec was open:
 
     Over HTTP (`POST /run`, run tier, warm process) the same reports answer in 412-631 ms p50. Two fixes came out of the plans: the mixed-currency check uses `min()` / `max()` instead of `count(distinct)` (which blocked parallel aggregation; top products went from 3.56 s to 0.47 s p95), and list queries that select base columns only no longer join `entity_indexes` (query_index engine). No dataset index migration was needed: the existing `(organization_id, placed_at)` indexes serve every plan.
 
+18. **422 bodies name their reason (QA 2026-12-08).** `classifyRunError` (`lib/run-errors.ts`) answers `{ code: 'dataset_not_aggregatable', message, reason }`, so a client tells `snapshot_unsupported`, `snapshot_too_large` and `encrypted_sort_too_large` apart without parsing the message. Before, `reason` was dropped. Covered by TC-REPORTS-027 and -028b.
+19. **Encrypted join fields are not offered (QA 2026-12-08).** `DatasetAggregationInfo.fields[].encrypted` marks fields stored encrypted, and `GET /api/reports/datasets/:id` leaves them out of each join's field list, because the engine refuses to group or filter on them. Before, the picker offered them and the run failed. Covered by TC-REPORTS-032.
+
 ## Changelog
 
 ### 2026-12-02
@@ -287,3 +290,6 @@ Deviations from the design above, and choices made where the spec was open:
 ### 2026-12-07
 - As-built note 16: the report timezone comes from an optional `timeZone` request field (browser zone from the UIs, schedule zone for schedules, UTC by default).
 - Benchmark run (As-built note 17): all five reference reports within budget; mixed-currency check rewritten with `min` / `max`; status Implemented.
+
+### 2026-12-08
+- Extended QA: `reason` kept in 422 bodies, encrypted join fields hidden from the dataset description (As-built notes 18 and 19). TC-REPORTS-028 (tenant isolation, cache, materialisation, async dedupe) and TC-REPORTS-035 (engine corner cases) added and passing.

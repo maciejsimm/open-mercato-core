@@ -339,7 +339,7 @@ Every mutation goes through the command pattern (`packages/shared/src/lib/comman
 | `reports.report.move` | `{ reportId, folderId }` | `{ reportId }` | Yes |
 | `reports.folder.create` | `FolderCreateInput` | `{ folderId }` | Yes |
 | `reports.folder.update` | `FolderUpdateInput` | `{ folderId }` | Yes |
-| `reports.folder.delete` | `{ folderId }` | `{ folderId, movedItemCount }` | Yes (soft delete; moves children to trash bucket, restore reverses) |
+| `reports.folder.delete` | `{ folderId, withSchedules? }` | `{ folderId, deletedItemCount, cascade, deletedAt }` | Yes (soft-deletes the sub-folders, reports, dashboards, schedules and snapshot captures inside with one timestamp; undo restores exactly those rows) |
 | `reports.folder.share` | `{ folderId, principalType, principalId, permission }` | `{ shareId }` | Yes |
 | `reports.dashboard.create` | `DashboardCreateInput` | `{ dashboardId }` | Yes |
 | `reports.dashboard.update` | `DashboardUpdateInput` | `{ dashboardId }` | Yes |
@@ -759,7 +759,7 @@ type ReportRunResponse =
 | `GET /api/reports/folders/[id]` | Get one (with children, items) | `reports.view` | |
 | `POST /api/reports/folders` | Create | `reports.author` (for private) / `reports.admin` (for public top-level) | |
 | `PUT /api/reports/folders/[id]` | Update (rename, move) | folder edit | |
-| `DELETE /api/reports/folders/[id]` | Soft-delete (cascade soft-delete reports inside) | folder edit | Refuses if any report or dashboard inside has an active schedule (must delete schedule first or pass `?withSchedules=true`). |
+| `DELETE /api/reports/folders/[id]` | Soft-delete (cascade: sub-folders, reports, dashboards, their schedules and snapshot captures) | folder edit | Refuses if any report or dashboard inside has an active schedule (must delete schedule first or pass `?withSchedules=true`). |
 
 ### Folder shares
 
@@ -1629,3 +1629,6 @@ Remediation is planned in [Phase 6](#phase-6--remediation-post-rebase-review). T
 
 ### 2026-12-03
 - Status correction: F19 FK labels were not resolved at runtime (spec drift). Fixed by `2026-12-02-reports-pr1-fix-forward.md` F-A11.
+
+### 2026-12-08
+- `reports.folder.delete` row corrected to the as-built cascade (no trash bucket); details in `2026-12-02-reports-pr1-fix-forward.md` As-built notes (QA 2026-12-08).

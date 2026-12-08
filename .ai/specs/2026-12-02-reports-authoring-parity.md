@@ -1,6 +1,6 @@
 # Reports: Authoring Parity with Salesforce
 
-> **Status:** Implemented (2026-12-07). All five phases on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-007 and TC-REPORTS-010 and the builder UI suite TC-REPORTS-011 pass. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation).
+> **Status:** Implemented (2026-12-07). All five phases on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-007 and TC-REPORTS-010 and the builder UI suite TC-REPORTS-011 pass. Drafted 2026-12-02. Spec 7 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 2 (SQL aggregation). Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 
 ## TLDR
 
@@ -99,7 +99,7 @@ AI/MCP tools: dataset description tool returns joins, relations and formula func
 | UI | Builder: numbered filters + live-validated filter logic, relative date picker, joined fields grouped under the join label, cross-filter section, bucket / formula editors (server-validated), summary formula editor, Subtotals / Grand total / Hide details toggles, column-menu conditional formats. Results: tone classes, styled collapsible subtotal rows, per-group "Show records" (drill + `records: true`) with Back to groups; record-embed result view applies tones | Done |
 | AI | `reports.describe_dataset` tool (fields, many-to-one joins, relations, formula functions) | Done |
 
-Verification: reports jest suite (60 suites / 1008 tests, including `authoring-ui-editors`, `authoring-ui-results`, `authoring-ui-builder`) and a targeted `tsc` of `packages/core` reports + touched modules pass. New unit suites: `authoring-filter-logic`, `authoring-relative-dates` (Europe/Warsaw DST days), `authoring-formula` (parser, checker, injection attempts, fuzz, JS evaluation, SQL compile with bound literals), `authoring-sql` (cross filters with link table and scope guards, OR condition trees, bucket-over-formula dimensions, detail paging), `authoring-helpers` (rollup visibility, summary formulas, "Show records", save-time checks, conditional formats, XLSX tones, metric tiles). Integration: `__integration__/TC-REPORTS-007.spec.ts` (companies without deals, filter logic, formula column + sort + relative date, summary formula, formula validation) — written, not executed in this environment (no test app available).
+Verification: reports jest suite (60 suites / 1008 tests, including `authoring-ui-editors`, `authoring-ui-results`, `authoring-ui-builder`) and a targeted `tsc` of `packages/core` reports + touched modules pass. New unit suites: `authoring-filter-logic`, `authoring-relative-dates` (Europe/Warsaw DST days), `authoring-formula` (parser, checker, injection attempts, fuzz, JS evaluation, SQL compile with bound literals), `authoring-sql` (cross filters with link table and scope guards, OR condition trees, bucket-over-formula dimensions, detail paging), `authoring-helpers` (rollup visibility, summary formulas, "Show records", save-time checks, conditional formats, XLSX tones, metric tiles). Integration: `__integration__/TC-REPORTS-007.spec.ts` (companies without deals, filter logic, formula column + sort + relative date, summary formula, formula validation) passes (QA runs 2026-12-07 and 2026-12-08). Builder editors (formulas, buckets, conditional formats, parameters, chart kinds, delete with Undo) in TC-REPORTS-032; engine corner cases in TC-REPORTS-035.
 
 ## As-built notes
 
@@ -130,3 +130,6 @@ Verification: reports jest suite (60 suites / 1008 tests, including `authoring-u
 
 ### 2026-12-02
 - Draft created.
+
+### 2026-12-08
+- Extended QA: TC-REPORTS-032 (builder editors, 10 tests) and -035 pass. Fixed: delete without Undo (commands are undoable now, fix-forward spec), encrypted join fields offered in the picker (engine spec As-built note 19).

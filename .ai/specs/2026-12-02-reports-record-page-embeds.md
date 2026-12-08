@@ -1,6 +1,6 @@
 # Reports: Record-Page Embeds
 
-> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-006 and -014 pass. Still open: UI screenshots of the three placements and the 1M-row performance target. Spec 6 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache).
+> **Status:** Implemented (2026-12-07). Phases 1-4 on PR #1. QA pass 2026-12-07: TC-REPORTS-001..020 ran on an ephemeral app (Postgres, queue workers): 67 passed; 49 bugs found and fixed on PR #1 with unit tests; TC-REPORTS-006 and -014 pass. Still open: UI screenshots of the three placements and the 1M-row performance target. Spec 6 of the roadmap `.ai/specs/2026-12-02-reports-scale-and-salesforce-parity.md`. Depends on spec 3 (tiers, cache). Extended QA 2026-12-08: TC-REPORTS-001..035 pass on an ephemeral app (178 in the full run, TC-REPORTS-028b's 6 against an app restarted with small limits and S3Mock); bugs found in the round were fixed on PR #1 with unit and integration tests.
 
 ## TLDR
 
@@ -165,6 +165,9 @@ Deviations from the design above, and choices made where the spec was open:
 - **Severity:** Medium
 - **Mitigation:** lazy runs, collapsed by default on large datasets, interactive tier timeout, cache.
 
+14. **A card saved to another placement appears at once (QA 2026-12-08).** Every placement host listens to the window event `om:reports:embeds-changed` (`notifyEmbedsChanged(entity, recordId)` in `widgets/injection/record-embed-host/widget.client.tsx`) and reloads when the entity and record match; the configurator's `onSaved` fires it. Before, only the host the dialog was opened from reloaded, so a card saved as Sidebar from "Customise analytics" stayed hidden until a page reload. Covered by TC-REPORTS-031.
+15. **Configurator artifact search runs on the server (QA 2026-12-08).** The picker calls `GET /api/reports/reports` or `/dashboards` with `q` and `pageSize=50` (250 ms debounce) instead of filtering the first 100 rows in the browser. The selected artifact, and the edited embed's artifact (loaded by `?id=`), stay known across searches. The title field is labelled "Display title".
+
 ## Changelog
 
 ### 2026-12-02
@@ -172,3 +175,6 @@ Deviations from the design above, and choices made where the spec was open:
 
 ### 2026-12-04
 - Phases 1–4 implemented on PR #1: host contract and generated registry, tab and sidebar placements, batched render endpoint with lazy cards, in-page configurator with visibility rules and undoable commands, embedded dashboards with charts, compact chart, index guard, AI tools. Unit tests added; `TC-REPORTS-006` written. Status: In progress until the integration test and UI QA run against a live app.
+
+### 2026-12-08
+- Extended QA (TC-REPORTS-031, embeds UI, 7 tests): cross-placement reload and server-side artifact search fixed (As-built notes 14 and 15).
