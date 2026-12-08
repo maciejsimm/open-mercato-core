@@ -14,7 +14,7 @@ import { FilterLogicError } from './filter-logic'
 import { FormulaError } from './formula'
 
 export type RunErrorBody = {
-  error: { code: string; message: string; parameter?: string; parameters?: string[]; fields?: string[]; path?: string }
+  error: { code: string; message: string; parameter?: string; parameters?: string[]; fields?: string[]; path?: string; reason?: string }
 }
 
 /** HTTP status for a classified run error (400 unless the error carries its own). */
@@ -82,8 +82,10 @@ export function classifyRunError(err: unknown): RunErrorBody | null {
   if (err instanceof FieldNotAggregatableError) {
     return { error: { code: err.code, message: err.message, fields: err.fields } }
   }
+  if (err instanceof DatasetNotAggregatableError) {
+    return { error: { code: err.code, message: err.message, reason: err.reason } }
+  }
   if (
-    err instanceof DatasetNotAggregatableError ||
     err instanceof AggregateBlockedError ||
     err instanceof ReportCancelledError ||
     err instanceof ReportTimeoutError

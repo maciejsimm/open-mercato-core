@@ -3,6 +3,7 @@ import { canManageShare, type FolderAclContext, type ReportFolderRecord } from '
 import { findMissingBoundParams, findMissingEmbedBindings } from '../lib/embed-spots'
 import { classifyRunError } from '../lib/run-errors'
 import { ParameterError } from '../lib/parameters'
+import { DatasetNotAggregatableError } from '../lib/sql/errors'
 import { UnsupportedFilterError } from '../lib/query-translator'
 import { featureFingerprint, planRecipientDelivery } from '../lib/schedule-delivery'
 import { readJobTenantId } from '../lib/queues'
@@ -104,6 +105,13 @@ describe('F-A8 — user errors map to 400 codes', () => {
   })
   test('unsupported filter', () => {
     expect(classifyRunError(new UnsupportedFilterError('or'))?.error.code).toBe('unsupported_filter')
+  })
+  test('a dataset refusal keeps its reason (snapshot_unsupported, encrypted_sort_too_large)', () => {
+    expect(classifyRunError(new DatasetNotAggregatableError('snapshot_unsupported', 'no buckets'))?.error).toEqual({
+      code: 'dataset_not_aggregatable',
+      message: 'no buckets',
+      reason: 'snapshot_unsupported',
+    })
   })
   test('anything else stays a 500', () => {
     expect(classifyRunError(new Error('boom'))).toBeNull()
