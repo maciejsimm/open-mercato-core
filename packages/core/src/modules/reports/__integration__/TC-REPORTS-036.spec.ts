@@ -82,6 +82,12 @@ function watchContext(context: BrowserContext, who: string, watch: Watch) {
   context.on('page', attach)
 }
 
+/** A folder shared by another user is listed as "<name> (<owner>)". */
+function sharedFolderButton(page: Page, name: string): Locator {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return page.getByRole('button', { name: new RegExp(`^${escaped}( \\(.+\\))?$`) })
+}
+
 async function loginAs(page: Page, email: string, password: string) {
   await page.goto('/login')
   await page.locator('#email').fill(email)
@@ -535,7 +541,7 @@ test.describe.serial('TC-REPORTS-036: an analyst builds a report and hands it to
     await loginAs(colleague, colleagueEmail, PASSWORD)
     await colleague.goto('/backend/reports')
     await expect(colleague.getByRole('button', { name: /Shared with me/ })).toBeVisible({ timeout: 30_000 })
-    const sharedFolder = colleague.getByRole('button', { name: folderName, exact: true })
+    const sharedFolder = sharedFolderButton(colleague, folderName)
     await expect(sharedFolder).toBeVisible()
     await expect(colleague.locator('li').filter({ has: sharedFolder }).getByRole('button', { name: 'Share folder' })).toHaveCount(0)
     await sharedFolder.click()
@@ -552,7 +558,7 @@ test.describe.serial('TC-REPORTS-036: an analyst builds a report and hands it to
   test('colleague (view share, reports.view only) runs it and gets the same numbers', async () => {
     // The folder share is `view` and the role has no `reports.author`, so the page is read-only.
     await colleague.goto('/backend/reports')
-    await colleague.getByRole('button', { name: folderName, exact: true }).click()
+    await sharedFolderButton(colleague, folderName).click()
     const row = colleague.getByRole('row', { name: new RegExp(reportName) })
     await expect(row).not.toContainText('customers.deals')
     // A view share offers no Delete in the row menu.
@@ -647,7 +653,7 @@ test.describe.serial('TC-REPORTS-036: an analyst builds a report and hands it to
     await colleague.getByRole('link', { name: 'Back to reports' }).click()
     await colleague.waitForURL(/\/backend\/reports$/)
     await expect(colleague.getByRole('button', { name: /Shared with me/ })).toBeVisible()
-    await expect(colleague.getByRole('button', { name: folderName, exact: true })).toHaveCount(0)
+    await expect(sharedFolderButton(colleague, folderName)).toHaveCount(0)
   })
 
   test('author deletes the report from the list and Undo brings it back', async ({ request }) => {

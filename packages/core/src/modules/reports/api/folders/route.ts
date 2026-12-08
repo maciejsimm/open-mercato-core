@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -210,9 +211,12 @@ export async function GET(req: Request) {
   )
   // Another user's private folders all carry their default names ("My Reports"); the owner
   // label tells an administrator which is whose.
+  // An owner that no longer resolves (user removed) still gets a label, so the folder does not
+  // pass for the viewer's own "My Reports".
+  const missingOwnerLabel = ownerLabels.size < pageItems.length ? (await resolveTranslations()).translate('reports.folders.removedOwner', 'removed user') : null
   const items = pageItems.map((folder) => ({
     ...folder,
-    ownerLabel: folder.kind === 'private' && !folder.ownedByViewer && folder.ownerUserId ? ownerLabels.get(folder.ownerUserId) ?? null : null,
+    ownerLabel: folder.kind === 'private' && !folder.ownedByViewer && folder.ownerUserId ? ownerLabels.get(folder.ownerUserId) ?? missingOwnerLabel : null,
   }))
   return NextResponse.json({
     items,
@@ -235,7 +239,7 @@ export const openApi = {
       summary: 'List visible folders',
       tags: [reportsTag],
       query: listQuerySchema,
-      responses: [{ status: 200, description: 'Folders visible to the caller. Another user\'s private folder carries `ownerLabel` (name, else email).' }],
+      responses: [{ status: 200, description: 'Folders visible to the caller. Another user\'s private folder carries `ownerLabel` (name, else email, else a translated "removed user").' }],
       errors: [
         { status: 401, description: 'Authentication required', schema: reportsErrorSchema },
         { status: 400, description: 'Invalid query', schema: reportsErrorSchema },

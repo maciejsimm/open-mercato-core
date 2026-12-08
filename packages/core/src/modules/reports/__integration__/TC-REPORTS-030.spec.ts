@@ -482,7 +482,7 @@ test.describe('TC-REPORTS-030: folders, sharing and permissions', () => {
       await viewerPage.goto('/backend/reports')
       const sharedGroup = viewerPage.getByRole('button', { name: /Shared with me/ })
       await expect(sharedGroup).toBeVisible({ timeout: 30_000 })
-      const sharedFolder = viewerPage.getByRole('button', { name: uiFolder, exact: true })
+      const sharedFolder = viewerPage.getByRole('button', { name: new RegExp(`^${uiFolder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( \\(.+\\))?$`) })
       await expect(sharedFolder).toBeVisible()
       await expect(viewerPage.locator('li').filter({ has: sharedFolder }).getByRole('button', { name: 'Share folder' })).toHaveCount(0)
     } finally {
