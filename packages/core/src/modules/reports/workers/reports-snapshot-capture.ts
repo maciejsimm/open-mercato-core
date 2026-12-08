@@ -13,7 +13,7 @@ import { executeReport, readBackgroundAggregateTimeoutMs } from '../lib/execute'
 import { FieldAclDeniedError } from '../lib/field-redact'
 import { notifyReportsUser } from '../lib/notify'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
-import { computeNextRunAt, parseCadence } from '../lib/schedule-cadence'
+import { computeNextRunAt, parseCadence, nextRunAtClaimMatch } from '../lib/schedule-cadence'
 import { captureRowsFromResult, isSnapshotableDefinition, isSnapshotDatasetId, readSnapshotMaxRows, snapshotColumns } from '../lib/snapshots'
 import { isAggregateUserError } from '../lib/sql/errors'
 import { REPORTS_SNAPSHOT_CAPTURE_QUEUE, type SnapshotCaptureJob } from '../lib/queues'
@@ -70,7 +70,7 @@ export default async function handle(job: { payload: SnapshotCaptureJob }, ctx: 
   const nextRegularRun = cadence ? computeNextRunAt(cadence, now, snapshot.timezone || 'UTC') : null
   const claimed = await em.nativeUpdate(
     ReportSnapshot,
-    { id: snapshot.id, tenantId, organizationId, nextRunAt: claimedFrom } as Record<string, unknown>,
+    { id: snapshot.id, tenantId, organizationId, nextRunAt: nextRunAtClaimMatch(claimedFrom) } as Record<string, unknown>,
     { nextRunAt: nextRegularRun } as Record<string, unknown>,
   )
   if (claimed === 0) return

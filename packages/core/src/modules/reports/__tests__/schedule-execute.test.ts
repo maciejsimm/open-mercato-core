@@ -234,7 +234,7 @@ describe('F-A5 — schedules run per recipient with live ACL', () => {
     const original = row.nextRunAt
     const { ctx, em } = makeContext(row)
     await handle(job, ctx)
-    expect(em.nativeUpdate.mock.calls[0][1]).toMatchObject({ id: 'sch_1', nextRunAt: original })
+    expect(em.nativeUpdate.mock.calls[0][1]).toMatchObject({ id: 'sch_1', nextRunAt: { $gte: original, $lt: new Date(original.getTime() + 1) } })
   })
 
   test('a failed run is retried with backoff instead of on the next tick', async () => {

@@ -34,7 +34,7 @@ import { hasReportFeature } from '../lib/feature-access'
 import { resolveScheduleRecipients } from '../lib/recipients'
 import { planRecipientDelivery, type RecipientEvaluation } from '../lib/schedule-delivery'
 import { canRunReport, loadScopedReport } from '../lib/report-access'
-import { parseCadence, computeNextRunAt } from '../lib/schedule-cadence'
+import { parseCadence, computeNextRunAt, nextRunAtClaimMatch } from '../lib/schedule-cadence'
 import { REPORTS_SCHEDULE_EXECUTE_QUEUE, type ScheduleExecuteJob } from '../lib/queues'
 import { alertConditionSchema, type AlertCondition } from '../data/validators'
 import {
@@ -177,7 +177,7 @@ export default async function handle(
   const nextRegularRun = parsedCadence ? computeNextRunAt(parsedCadence, now, schedule.timezone) : null
   const claimed = await em.nativeUpdate(
     ReportSchedule,
-    { id: schedule.id, tenantId, organizationId, nextRunAt: claimedFrom } as Record<string, unknown>,
+    { id: schedule.id, tenantId, organizationId, nextRunAt: nextRunAtClaimMatch(claimedFrom) } as Record<string, unknown>,
     { nextRunAt: nextRegularRun } as Record<string, unknown>,
   )
   if (claimed === 0) return

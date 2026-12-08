@@ -8,6 +8,7 @@ import {
   parseCronExpression,
   wallTimeToUtc,
   type Cadence,
+  nextRunAtClaimMatch,
 } from '../lib/schedule-cadence'
 
 function next(raw: string, nowIso: string, timezone: string): string | undefined {
@@ -309,5 +310,15 @@ describe('computeNextRunAt — cron', () => {
 
   test('every-minute cron returns the next minute', () => {
     expect(next('cron:* * * * *', '2026-05-15T08:00:30Z', 'UTC')).toBe('2026-05-15T08:01:00.000Z')
+  })
+})
+
+describe('nextRunAtClaimMatch', () => {
+  it('matches the whole millisecond of the value read, so sub-millisecond stored values are claimable', () => {
+    const read = new Date('2026-12-08T03:00:00.123Z')
+    expect(nextRunAtClaimMatch(read)).toEqual({ $gte: read, $lt: new Date('2026-12-08T03:00:00.124Z') })
+  })
+  it('matches null for a schedule without a next run', () => {
+    expect(nextRunAtClaimMatch(null)).toBeNull()
   })
 })

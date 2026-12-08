@@ -387,3 +387,15 @@ export function isValidCadence(raw: string): boolean {
   if (parsed.kind === 'cron') return parseCronExpression(parsed.expression) !== null
   return true
 }
+
+/**
+ * Where-clause value matching a `next_run_at` read into a JS Date. Postgres
+ * keeps microseconds, a Date only milliseconds: an exact match never claims a
+ * value written with sub-millisecond precision (SQL `now()`, an import), and
+ * the row would be re-enqueued every tick without running. Matches the whole
+ * millisecond instead.
+ */
+export function nextRunAtClaimMatch(value: Date | null): Date | null | { $gte: Date; $lt: Date } {
+  if (!value) return null
+  return { $gte: value, $lt: new Date(value.getTime() + 1) }
+}
