@@ -698,6 +698,50 @@ describe('DefaultAttachmentService', () => {
     })
   })
 
+  describe('resolveScopedDownloadUrl', () => {
+    const urlInput = {
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      forceDownload: true,
+    }
+
+    it('returns null when the storage driver cannot sign URLs', async () => {
+      const { service, driver } = createHarness()
+      await expect(service.resolveScopedDownloadUrl(urlInput)).resolves.toBeNull()
+      expect(driver.read).not.toHaveBeenCalled()
+    })
+
+    it('signs a short-lived URL with the download headers readScoped would send', async () => {
+      const { service, driver } = createHarness()
+      const getDownloadUrl = jest.fn(async () => 'https://bucket.example/file?sig=1')
+      Object.assign(driver, { getDownloadUrl })
+      const before = Date.now()
+
+      const result = await service.resolveScopedDownloadUrl(urlInput)
+
+      expect(result?.url).toBe('https://bucket.example/file?sig=1')
+      expect(result!.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 60_000)
+      expect(getDownloadUrl).toHaveBeenCalledWith('privateAttachments', 'tenant-1/org-1/file.txt', {
+        contentType: 'application/octet-stream',
+        contentDisposition: expect.stringContaining('attachment'),
+        expiresInSeconds: 60,
+      })
+      expect(driver.read).not.toHaveBeenCalled()
+    })
+
+    it('checks access before signing and maps a signing failure to 404', async () => {
+      const foreign = createHarness({ attachment: attachment({ tenantId: 'tenant-2', organizationId: 'org-2' }) })
+      await expectStatus(foreign.service.resolveScopedDownloadUrl(urlInput), 404)
+      expect(foreign.factory.resolveForPartition).not.toHaveBeenCalled()
+
+      const failing = createHarness()
+      Object.assign(failing.driver, { getDownloadUrl: jest.fn(async () => { throw new Error('endpoint unsafe') }) })
+      await expectStatus(failing.service.resolveScopedDownloadUrl(urlInput), 404)
+    })
+  })
+
   it('rejects a chunked multipart body once the bounded stream exceeds the cap', async () => {
     process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = '0.001'
     const { service } = createHarness()

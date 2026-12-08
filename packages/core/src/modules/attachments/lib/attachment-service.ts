@@ -182,6 +182,16 @@ export type ReadScopedAttachmentStreamResult = Omit<ReadScopedAttachmentResult, 
   size?: number
 }
 
+export type ResolveScopedDownloadUrlInput = ReadScopedAttachmentInput & {
+  /** Lifetime of the URL; default 60 s. */
+  expiresInSeconds?: number
+}
+
+export type ScopedDownloadUrl = {
+  url: string
+  expiresAt: Date
+}
+
 export type DescribeScopedAttachmentInput = Omit<ReadScopedAttachmentInput, 'forceDownload'>
 
 export type DescribedScopedAttachment = {
@@ -228,6 +238,13 @@ export interface AttachmentService {
    * without `readStream`.
    */
   readScopedStream?(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentStreamResult>
+  /**
+   * Runs every check `readScoped` runs and returns a short-lived URL the
+   * browser can download the file from directly, with the same content type
+   * and disposition. Resolves to `null` when the partition's storage driver
+   * cannot sign URLs (local disk): read the file instead.
+   */
+  resolveScopedDownloadUrl?(input: ResolveScopedDownloadUrlInput): Promise<ScopedDownloadUrl | null>
   /**
    * Runs every check `readScoped` runs and returns the attachment's metadata
    * without reading its bytes, so a caller can validate a file before it is
@@ -288,6 +305,8 @@ async function readRequestBodyWithinLimit(request: Request, maxBytes: number): P
   return body
 }
 
+
+const SCOPED_DOWNLOAD_URL_TTL_SECONDS = 60
 
 function scopedReadHeaders(
   attachment: Attachment,
@@ -491,6 +510,25 @@ export class DefaultAttachmentService implements AttachmentService {
       throw new CrudHttpError(404, { error: 'File not available' })
     }
     return { stream: result.stream, size: result.size, ...scopedReadHeaders(attachment, input, result.contentType) }
+  }
+
+  async resolveScopedDownloadUrl(input: ResolveScopedDownloadUrlInput): Promise<ScopedDownloadUrl | null> {
+    const attachment = await this.findReadableScoped(input)
+    const driver = await this.resolveDriverFor(attachment)
+    if (!driver.getDownloadUrl) return null
+    const expiresInSeconds = Math.max(1, Math.floor(input.expiresInSeconds ?? SCOPED_DOWNLOAD_URL_TTL_SECONDS))
+    const headers = scopedReadHeaders(attachment, input, undefined)
+    let url: string
+    try {
+      url = await driver.getDownloadUrl(attachment.partitionCode, attachment.storagePath, {
+        contentType: headers.contentType,
+        contentDisposition: headers.contentDisposition,
+        expiresInSeconds,
+      })
+    } catch {
+      throw new CrudHttpError(404, { error: 'File not available' })
+    }
+    return { url, expiresAt: new Date(Date.now() + expiresInSeconds * 1000) }
   }
 
   private resolveDriverFor(attachment: Attachment) {

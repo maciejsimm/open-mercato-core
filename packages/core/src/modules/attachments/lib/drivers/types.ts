@@ -42,6 +42,13 @@ export type ReadFileStreamResult = {
   contentType?: string
 }
 
+/** Response headers a pre-signed download URL makes the storage backend send. */
+export type DownloadUrlOptions = {
+  contentType: string
+  contentDisposition: string
+  expiresInSeconds: number
+}
+
 export interface StorageDriver {
   readonly key: string
   prepareStoragePath?(payload: PrepareFilePayload): string
@@ -59,6 +66,13 @@ export interface StorageDriver {
    * `../readSource`).
    */
   readStream?(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult>
+  /**
+   * Optional short-lived URL the browser can download the file from directly
+   * (an S3 pre-signed GET). The backend then sends the file with its
+   * `content-length`. Callers must run every access check before asking for
+   * it: whoever holds the URL can read the file until it expires.
+   */
+  getDownloadUrl?(partitionCode: string, storagePath: string, options: DownloadUrlOptions): Promise<string>
   delete(partitionCode: string, storagePath: string): Promise<void>
   deleteStrict?(partitionCode: string, storagePath: string): Promise<void>
   toLocalPath(

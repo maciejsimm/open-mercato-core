@@ -11,7 +11,7 @@ import {
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult } from '@open-mercato/core/modules/attachments/lib/drivers'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult, DownloadUrlOptions } from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
   assertSafeS3Endpoint,
   assertStaticallySafeS3Endpoint,
@@ -232,6 +232,20 @@ export class S3StorageDriver implements StorageDriver {
       size: typeof response.ContentLength === 'number' ? response.ContentLength : undefined,
       contentType: response.ContentType,
     }
+  }
+
+  async getDownloadUrl(partitionCode: string, storagePath: string, options: DownloadUrlOptions): Promise<string> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+    const command = new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: storagePath,
+      ResponseContentType: options.contentType,
+      ResponseContentDisposition: options.contentDisposition,
+      ResponseCacheControl: 'no-store',
+    })
+    return getSignedUrl(this.client, command, { expiresIn: options.expiresInSeconds })
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {
