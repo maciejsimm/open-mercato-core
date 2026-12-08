@@ -89,15 +89,24 @@ export async function storeExportFile(
   }
 }
 
+export type ExportDownload =
+  | { kind: 'redirect'; url: string }
+  | { kind: 'stream'; stream: Readable; size?: number; mimeType: string }
+
 /**
- * Opens an execution's stored file for streaming. The bytes are not loaded
- * into memory (attachment services without `readScopedStream` fall back to a
- * buffered read). The caller must consume or destroy `stream`.
+ * Opens an execution's stored file for download, after the attachment
+ * service's owner and partition checks. When the storage can sign URLs (S3)
+ * the result is a short-lived URL: the browser downloads straight from
+ * storage, which sends `content-length` (Next.js drops it from route handler
+ * responses). Otherwise the file is streamed, never loaded into memory
+ * (attachment services without `readScopedStream` fall back to a buffered
+ * read); the caller must consume or destroy `stream`. `null` when the file
+ * is not available to this caller.
  */
 export async function readExportFile(
   container: Resolver,
   input: { attachmentId: string; executionId: string; auth: NonNullable<AuthContext> },
-): Promise<{ stream: Readable; size?: number; mimeType: string } | null> {
+): Promise<ExportDownload | null> {
   const service = tryResolveAttachmentService(container)
   if (!service) return null
   const request = {
@@ -109,12 +118,14 @@ export async function readExportFile(
     forceDownload: true,
   }
   try {
+    const signed = service.resolveScopedDownloadUrl ? await service.resolveScopedDownloadUrl(request) : null
+    if (signed) return { kind: 'redirect', url: signed.url }
     if (service.readScopedStream) {
       const file = await service.readScopedStream(request)
-      return { stream: file.stream, size: file.size, mimeType: file.mimeType }
+      return { kind: 'stream', stream: file.stream, size: file.size, mimeType: file.mimeType }
     }
     const file = await service.readScoped(request)
-    return { stream: Readable.from([file.buffer]), size: file.buffer.length, mimeType: file.mimeType }
+    return { kind: 'stream', stream: Readable.from([file.buffer]), size: file.buffer.length, mimeType: file.mimeType }
   } catch (err) {
     if (isCrudHttpError(err)) return null
     throw err

@@ -75,17 +75,24 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     if (!(await canDownloadExecutionFile(em, execution, access))) return notFound()
     const file = await readExportFile(container, { attachmentId: execution.resultAttachmentId, executionId: execution.id, auth })
     if (!file) return notFound()
+    // S3: send the browser to a short-lived signed URL; storage serves the
+    // file with its content-length, which Next.js strips from route handlers.
+    if (file.kind === 'redirect') {
+      return new NextResponse(null, { status: 302, headers: { location: file.url, 'cache-control': 'no-store' } })
+    }
     const fileMeta = (execution.resultMetaJson as { file?: { fileName?: string; contentType?: string } } | null)?.file
     const fileName = (fileMeta?.fileName ?? `report.${execution.format ?? 'csv'}`).replace(/["\r\n]/g, '_')
     // Streamed: the server never holds the whole file. Cancelling the
     // response (client gone) destroys the source stream and closes the file.
-    const headers: Record<string, string> = {
-      'content-type': fileMeta?.contentType ?? file.mimeType,
-      'content-disposition': `attachment; filename="${fileName}"`,
-      'cache-control': 'no-store',
-    }
-    if (file.size !== undefined) headers['content-length'] = String(file.size)
-    return new NextResponse(Readable.toWeb(file.stream) as ReadableStream<Uint8Array>, { status: 200, headers })
+    // Next.js drops content-length from route handler responses, so none is set.
+    return new NextResponse(Readable.toWeb(file.stream) as ReadableStream<Uint8Array>, {
+      status: 200,
+      headers: {
+        'content-type': fileMeta?.contentType ?? file.mimeType,
+        'content-disposition': `attachment; filename="${fileName}"`,
+        'cache-control': 'no-store',
+      },
+    })
   }
   if (execution.requestedByUserId !== access.userId || !execution.reportId) return notFound()
   if (execution.status !== 'completed' || !execution.resultJson || !execution.resultMetaJson) return notReady()
@@ -145,9 +152,12 @@ export const openApi = {
     GET: {
       summary: 'Download a completed export file or async run result',
       description:
-        'Export executions (CSV / XLSX / JSON / PDF, report or dashboard) stream the stored file from the attachments module after re-checking requester (or scheduled-delivery recipient), folder ACL and field ACL. Async run results without a stored file are serialized from the stored rows in `?format=` (csv / xlsx / json / xml / markdown).',
+        'Export executions (CSV / XLSX / JSON / PDF, report or dashboard) stream the stored file from the attachments module after re-checking requester (or scheduled-delivery recipient), folder ACL and field ACL. When the file is stored on S3 the route answers 302 with a pre-signed URL valid for 60 s instead. Async run results without a stored file are serialized from the stored rows in `?format=` (csv / xlsx / json / xml / markdown).',
       tags: [reportsTag],
-      responses: [{ status: 200, description: 'File (Content-Disposition: attachment)' }],
+      responses: [
+        { status: 200, description: 'File (Content-Disposition: attachment), streamed' },
+        { status: 302, description: 'Stored file on S3: redirect to a pre-signed URL valid for 60 s, issued after the same checks' },
+      ],
       errors: [
         { status: 400, description: 'Unsupported format', schema: reportsErrorSchema },
         { status: 403, description: 'Field ACL no longer allows this result', schema: reportsErrorSchema },

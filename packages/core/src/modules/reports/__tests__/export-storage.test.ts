@@ -55,7 +55,7 @@ describe('readExportFile', () => {
     const readScopedStream = jest.fn(async () => ({ stream, size: 4, mimeType: 'text/csv' }))
     const readScoped = jest.fn()
     const file = await readExportFile(service({ readScopedStream, readScoped }), input)
-    expect(file).toEqual({ stream, size: 4, mimeType: 'text/csv' })
+    expect(file).toEqual({ kind: 'stream', stream, size: 4, mimeType: 'text/csv' })
     expect(readScoped).not.toHaveBeenCalled()
     expect(readScopedStream).toHaveBeenCalledWith(expect.objectContaining({
       attachmentId: 'att-1',
@@ -68,8 +68,25 @@ describe('readExportFile', () => {
   it('falls back to readScoped for an attachment service without streaming', async () => {
     const readScoped = jest.fn(async () => ({ buffer: Buffer.from('xlsx'), mimeType: 'application/xlsx' }))
     const file = await readExportFile(service({ readScoped }), input)
-    expect(file).toMatchObject({ size: 4, mimeType: 'application/xlsx' })
-    await expect(collect(file!.stream)).resolves.toEqual(Buffer.from('xlsx'))
+    expect(file).toMatchObject({ kind: 'stream', size: 4, mimeType: 'application/xlsx' })
+    await expect(collect((file as { stream: NodeJS.ReadableStream }).stream)).resolves.toEqual(Buffer.from('xlsx'))
+  })
+
+  it('redirects to a signed storage URL when the storage can sign one', async () => {
+    const resolveScopedDownloadUrl = jest.fn(async () => ({ url: 'https://s3.example/f?sig=1', expiresAt: new Date() }))
+    const readScopedStream = jest.fn()
+    const file = await readExportFile(service({ resolveScopedDownloadUrl, readScopedStream, readScoped: jest.fn() }), input)
+    expect(file).toEqual({ kind: 'redirect', url: 'https://s3.example/f?sig=1' })
+    expect(readScopedStream).not.toHaveBeenCalled()
+    expect(resolveScopedDownloadUrl).toHaveBeenCalledWith(expect.objectContaining({ requirePrivatePartition: true, forceDownload: true }))
+  })
+
+  it('streams when the storage cannot sign URLs', async () => {
+    const stream = Readable.from([Buffer.from('x')])
+    const resolveScopedDownloadUrl = jest.fn(async () => null)
+    const readScopedStream = jest.fn(async () => ({ stream, size: 1, mimeType: 'text/csv' }))
+    await expect(readExportFile(service({ resolveScopedDownloadUrl, readScopedStream, readScoped: jest.fn() }), input))
+      .resolves.toMatchObject({ kind: 'stream', stream })
   })
 
   it('returns null when the attachment service refuses the read', async () => {
