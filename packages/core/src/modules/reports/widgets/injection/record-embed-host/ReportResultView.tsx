@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ReportColumnDescriptor, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
-import { findColumn, formatReportValue } from '../../../lib/format'
+import { columnHeaderLabel, findColumn, formatReportValue } from '../../../lib/format'
 import { ReportChart } from '../../ReportChart'
 import { TruncationNotice } from '../../TruncationNotice'
 import { readFkLabels } from '../../run-result'
@@ -90,8 +90,7 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
   const label = React.useCallback(
     (key: string) => {
       const column = findColumn(meta?.columns, key)
-      if (column?.labelKey) return t(column.labelKey, column.label ?? key)
-      return column?.label ?? key
+      return column ? columnHeaderLabel(key, column, (labelKey, fallback) => t(labelKey, fallback)) : key
     },
     [meta?.columns, t],
   )

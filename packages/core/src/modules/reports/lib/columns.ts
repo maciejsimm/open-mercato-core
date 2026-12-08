@@ -61,10 +61,13 @@ export function describeField(dataset: Dataset, key: string): ReportColumnDescri
  * `avg` of an integer is a float.
  */
 export function describeMeasure(dataset: Dataset, measure: MeasureExpr, key = measureAlias(measure)): ReportColumnDescriptor {
-  if (measure.aggregation === 'count' || measure.aggregation === 'count_distinct') {
-    return { key, kind: 'integer', sourceField: measure.field, aggregation: measure.aggregation }
-  }
   const source = describeField(dataset, measure.field)
+  // A measure without an alias is headed by its aggregation and field ("SUM · Value");
+  // an author alias stays the header.
+  const sourceLabel = !measure.alias && source.labelKey ? { sourceLabelKey: source.labelKey } : {}
+  if (measure.aggregation === 'count' || measure.aggregation === 'count_distinct') {
+    return { key, kind: 'integer', sourceField: measure.field, ...sourceLabel, aggregation: measure.aggregation }
+  }
   let kind = source.kind
   if (kind !== 'integer' && kind !== 'float' && kind !== 'money' && kind !== 'date' && kind !== 'datetime') {
     kind = 'float'
@@ -75,6 +78,7 @@ export function describeMeasure(dataset: Dataset, measure: MeasureExpr, key = me
     key,
     kind,
     sourceField: measure.field,
+    ...sourceLabel,
     aggregation: measure.aggregation,
   }
   if (source.format) descriptor.format = source.format

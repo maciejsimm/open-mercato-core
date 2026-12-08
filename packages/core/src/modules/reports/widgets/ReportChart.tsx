@@ -90,6 +90,21 @@ type CartesianModel = {
   showLegend: boolean
 }
 
+/**
+ * The x value a chart point click drills on: the stored value from the raw plan, not the
+ * displayed one, which holds the formatted label (FK name, dictionary label, date) and
+ * matches nothing in a filter. Display data is mapped from the raw data, so indexes match.
+ */
+export function chartDrillValue(
+  raw: { index: string; data: ReadonlyArray<Record<string, unknown>> },
+  activeIndex: number | string | null | undefined,
+): string | number | undefined {
+  const index = Number(activeIndex)
+  const point = activeIndex !== null && activeIndex !== undefined && Number.isInteger(index) ? raw.data[index] : undefined
+  const value = point?.[raw.index]
+  return typeof value === 'string' || typeof value === 'number' ? value : undefined
+}
+
 function cartesianModel(
   raw: Extract<ChartRenderPlan, { kind: 'bar' | 'line' | 'area' | 'combo' }>,
   display: ChartRenderPlan,
@@ -361,10 +376,8 @@ export function ReportChart({
           <ComposedChart
             data={model.data}
             onClick={onPointClick ? (state: { activeTooltipIndex?: number | string | null } | null) => {
-              const index = Number(state?.activeTooltipIndex)
-              const point = Number.isInteger(index) ? model.data[index] : undefined
-              const value = point ? (point as Record<string, unknown>)[model.index] : undefined
-              if (typeof value === 'string' || typeof value === 'number') onPointClick(value)
+              const value = chartDrillValue(cartesianPlan, state?.activeTooltipIndex)
+              if (value !== undefined) onPointClick(value)
             } : undefined}
             style={onPointClick ? { cursor: 'pointer' } : undefined}
             margin={{ top: showLabels ? 24 : 12, right: 16, left: 4, bottom: denseX ? 24 : 4 }}

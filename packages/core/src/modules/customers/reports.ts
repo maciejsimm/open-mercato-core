@@ -41,12 +41,12 @@ export const datasets = [
       { key: 'id', labelKey: 'customers.fields.id', kind: 'id' },
       { key: 'kind', labelKey: 'customers.fields.kind', kind: 'enum', options: ['person', 'company'] },
       { key: 'display_name', labelKey: 'customers.fields.display_name', kind: 'text', aggregations: ['count', 'count_distinct'] },
-      { key: 'status', labelKey: 'customers.fields.status', kind: 'enum' },
-      { key: 'lifecycle_stage', labelKey: 'customers.fields.lifecycle_stage', kind: 'enum' },
-      { key: 'source', labelKey: 'customers.fields.source', kind: 'enum' },
+      { key: 'status', labelKey: 'customers.fields.status', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'status' } } },
+      { key: 'lifecycle_stage', labelKey: 'customers.fields.lifecycle_stage', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'lifecycle_stage' } } },
+      { key: 'source', labelKey: 'customers.fields.source', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'source' } } },
       { key: 'primary_email', labelKey: 'customers.fields.primary_email', kind: 'text' },
       { key: 'primary_phone', labelKey: 'customers.fields.primary_phone', kind: 'text' },
-      { key: 'owner_user_id', labelKey: 'customers.fields.owner_user_id', kind: 'fk' },
+      { key: 'owner_user_id', labelKey: 'customers.fields.owner_user_id', kind: 'fk', labelSource: { entityType: 'auth:user', valueField: 'id', labelField: 'name', fallbackLabelField: 'email' } },
       { key: 'is_active', labelKey: 'customers.fields.is_active', kind: 'boolean' },
       {
         key: 'next_interaction_at',
@@ -94,9 +94,9 @@ export const datasets = [
       { key: 'title', labelKey: 'customers.reports.fields.deal.title', kind: 'text', aggregations: ['count', 'count_distinct'] },
       // Deal statuses come from the tenant's `deal-statuses` dictionary
       // (defaults: open, closed, win, lost, in_progress), so no static options:
-      // pickers read the distinct values.
-      { key: 'status', labelKey: 'customers.reports.fields.deal.status', kind: 'enum' },
-      { key: 'pipeline_stage', labelKey: 'customers.reports.fields.deal.pipeline_stage', kind: 'enum' },
+      // pickers read the distinct values and results show the dictionary labels.
+      { key: 'status', labelKey: 'customers.reports.fields.deal.status', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'deal_status' } } },
+      { key: 'pipeline_stage', labelKey: 'customers.reports.fields.deal.pipeline_stage', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'pipeline_stage' } } },
       { key: 'pipeline_id', labelKey: 'customers.reports.fields.deal.pipeline_id', kind: 'fk' },
       { key: 'pipeline_stage_id', labelKey: 'customers.reports.fields.deal.pipeline_stage_id', kind: 'fk' },
       {
@@ -119,8 +119,8 @@ export const datasets = [
         kind: 'datetime',
         aggregations: ['min', 'max', 'count'],
       },
-      { key: 'owner_user_id', labelKey: 'customers.reports.fields.deal.owner_user_id', kind: 'fk' },
-      { key: 'source', labelKey: 'customers.reports.fields.deal.source', kind: 'enum' },
+      { key: 'owner_user_id', labelKey: 'customers.reports.fields.deal.owner_user_id', kind: 'fk', labelSource: { entityType: 'auth:user', valueField: 'id', labelField: 'name', fallbackLabelField: 'email' } },
+      { key: 'source', labelKey: 'customers.reports.fields.deal.source', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'source' } } },
       {
         key: 'closure_outcome',
         labelKey: 'customers.reports.fields.deal.closure_outcome',
@@ -160,7 +160,7 @@ export const datasets = [
       { key: 'id', labelKey: 'customers.reports.fields.activity.id', kind: 'id' },
       { key: 'entity_id', labelKey: 'customers.reports.fields.activity.entity_id', kind: 'fk', joinTo: 'entity' },
       { key: 'deal_id', labelKey: 'customers.reports.fields.activity.deal_id', kind: 'fk', joinTo: 'deal' },
-      { key: 'activity_type', labelKey: 'customers.reports.fields.activity.activity_type', kind: 'enum' },
+      { key: 'activity_type', labelKey: 'customers.reports.fields.activity.activity_type', kind: 'enum', labelSource: { entityType: 'customers:customer_dictionary_entry', valueField: 'value', labelField: 'label', where: { kind: 'activity_type' } } },
       {
         key: 'subject',
         labelKey: 'customers.reports.fields.activity.subject',

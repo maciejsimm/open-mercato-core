@@ -15,7 +15,7 @@ import { buildColumnDescriptors, definitionMeasures, describeField } from './col
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { bindFiltersToParameters, resolveParameters } from './parameters'
 import { translateFlatList } from './query-translator'
-import { resolveFkLabels } from './fk-labels'
+import { resolveEnumLabels, resolveFkLabels } from './fk-labels'
 import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
 import { assertKnownFieldRefs, collectReferencedFieldPaths, FieldAclDeniedError, isFieldVisible, validateDefinitionAgainstAcl } from './field-redact'
@@ -854,7 +854,7 @@ export async function executeReport(
 ): Promise<ExecutionResult> {
   const out = await executeReportRows(queryEngine, input)
   if (input.resolveFkLabels === false) return out
-  const fkLabels = await resolveFkLabels(queryEngine, {
+  const labelContext = {
     dataset: input.dataset,
     columns: out.meta.columns,
     rows: out.rows,
@@ -862,7 +862,11 @@ export async function executeReport(
     userId: input.userId,
     tenantId: input.tenantId,
     organizationId: input.organizationId,
-  })
+  }
+  const fkLabels = {
+    ...(await resolveFkLabels(queryEngine, labelContext)),
+    ...(await resolveEnumLabels(queryEngine, labelContext)),
+  }
   return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
 }
 

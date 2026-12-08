@@ -1,5 +1,6 @@
 import { isFieldGroupable, type Dataset, type DatasetField, type ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { ExecutionResult } from './execute'
+import { enumLabelKey as dictionaryLabelKey } from './fk-labels'
 
 /**
  * Distinct values of one dataset field for dashboard filter pickers
@@ -62,7 +63,10 @@ export function readDistinctValues(
     if (row._other === true) continue
     const raw = row[fieldKey]
     const value = raw === undefined ? null : typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean' ? raw : raw === null ? null : String(raw)
-    const label = value !== null && typeof value !== 'boolean' && labels[String(value)] ? labels[String(value)] : value === null ? null : String(value)
+    const resolved = value !== null && typeof value !== 'boolean'
+      ? labels[dictionaryLabelKey(fieldKey, String(value))] ?? labels[String(value)]
+      : undefined
+    const label = resolved ? resolved : value === null ? null : String(value)
     if (needle && !(label ?? '').toLowerCase().includes(needle)) continue
     const countRaw = row._count
     const count = typeof countRaw === 'number' ? countRaw : countRaw === undefined || countRaw === null ? null : Number(countRaw)

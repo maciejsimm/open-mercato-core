@@ -11,9 +11,10 @@ import { cellTone, conditionalFormatMap } from '../conditional-format'
 import { buildChartRenderPlan, chartPaletteFor, formatChartRenderPlan, type ChartSpec } from '../chart-spec'
 import { describeField } from '../columns'
 import type { ExecutionResult } from '../execute'
-import { humanizeHeader, pickExportColumns } from '../export'
-import { findColumn, formatReportValue, NULL_DISPLAY, type FormatContext } from '../format'
+import { humanizeHeader, pickExportColumns, rollupGroupKeys } from '../export'
+import { columnHeaderLabel, findColumn, formatReportValue, NULL_DISPLAY, rollupCellLabel, type FormatContext } from '../format'
 import { renderChartSvg } from './chart-svg'
+import { parameterDisplayLabel } from '../parameter-labels'
 import {
   pageSizeForLocale,
   type PdfBlock,
@@ -168,7 +169,7 @@ export function describeCriteria(input: {
     if (usedParams.has(def.key)) continue
     const raw = params[def.key] ?? def.defaultValue
     if (raw === undefined || raw === null || raw === '') continue
-    const label = def.labelKey ? translate(def.labelKey, humanizeHeader(def.key)) : humanizeHeader(def.key)
+    const label = def.labelKey ? parameterDisplayLabel(def, translate) : humanizeHeader(def.key)
     out.push({ label, value: typeof raw === 'object' ? valueWords(raw, undefined, ctx) : String(raw) })
   }
   return out
@@ -177,8 +178,7 @@ export function describeCriteria(input: {
 const NUMERIC_KINDS = new Set(['integer', 'float', 'money', 'pivot_cell'])
 
 function columnHeader(key: string, column: ReportColumnDescriptor | undefined, translate: Translate): string {
-  if (column?.labelKey) return translate(column.labelKey, humanizeHeader(key))
-  return column?.label ?? humanizeHeader(key)
+  return columnHeaderLabel(key, column, translate)
 }
 
 /** Display table for a result: formatted cells, capped rows (and pivot columns), subtotal rows emphasised. */
@@ -199,6 +199,7 @@ export function buildPdfTable(input: {
   const rows = result.rows.slice(0, input.maxRows)
   const formats = conditionalFormatMap(input.definition.conditionalFormats)
   const toned = keys.some((key) => formats.has(key))
+  const groupKeys = rollupGroupKeys(input.definition)
   return {
     headers: keys.map((key, i) => columnHeader(key, columns[i], translate)),
     numericColumns: columns.flatMap((column, i) => (column && NUMERIC_KINDS.has(column.kind) ? [i] : [])),
@@ -208,7 +209,7 @@ export function buildPdfTable(input: {
         emphasis: level !== 0 || row._other === true,
         ...(toned ? { tones: keys.map((key) => cellTone(formats.get(key), readFieldValue(row, key))) } : {}),
         cells: keys.map((key, i) =>
-          formatReportValue(readFieldValue(row, key), columns[i], {
+          rollupCellLabel(row, groupKeys, key, translate) ?? formatReportValue(readFieldValue(row, key), columns[i], {
             locale: input.locale,
             timeZone: input.timeZone,
             translate,

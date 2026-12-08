@@ -15,7 +15,7 @@ import {
   truncateAxisLabel,
   type ChartSpec,
 } from '../lib/chart-spec'
-import { ReportChart } from '../widgets/ReportChart'
+import { ReportChart, chartDrillValue } from '../widgets/ReportChart'
 
 const spec = (overrides: Partial<ChartSpec> = {}): ChartSpec => ({
   type: 'bar',
@@ -95,5 +95,21 @@ describe('ReportChart', () => {
     const host = screen.getByTestId('report-chart')
     expect(host).toBeTruthy()
     expect(host.querySelector('[style*="height: 240px"]')).toBeTruthy()
+  })
+})
+
+describe('chartDrillValue', () => {
+  const raw = { index: 'status', data: [{ status: 'in_progress', n: 2 }, { status: 'won', n: 1 }, { status: null, n: 1 }] }
+
+  it('drills on the stored value, not the displayed label', () => {
+    expect(chartDrillValue(raw, 0)).toBe('in_progress')
+    expect(chartDrillValue(raw, '1')).toBe('won')
+  })
+
+  it('returns nothing for a missing point or a null value', () => {
+    expect(chartDrillValue(raw, 2)).toBeUndefined()
+    expect(chartDrillValue(raw, 9)).toBeUndefined()
+    expect(chartDrillValue(raw, null)).toBeUndefined()
+    expect(chartDrillValue(raw, undefined)).toBeUndefined()
   })
 })

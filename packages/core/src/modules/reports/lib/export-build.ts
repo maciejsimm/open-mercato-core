@@ -5,6 +5,7 @@ import {
   pickExportColumns,
   exportShowsFkLabels,
   planExportColumns,
+  rollupGroupKeys,
   xlsxColumnsFor,
   type ExportColumnPlan,
   type ExportTranslate,
@@ -205,7 +206,7 @@ export async function buildReportRowsFile(
     signal: input.signal,
     resolveFkLabels: exportShowsFkLabels(format),
   })
-  const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate, { timeZone: options.timeZone })
+  const plan = planExportColumns(pickExportColumns(input.definition, result), result.meta.columns, options.translate, { timeZone: options.timeZone, groupKeys: rollupGroupKeys(input.definition) })
   const writer = createRowWriter(format, plan, result, false, options, input.definition)
   try {
     const labels = exportShowsFkLabels(format) ? result.meta.fkLabels : undefined

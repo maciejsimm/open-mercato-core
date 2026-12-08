@@ -116,6 +116,9 @@ function formatDateTime(
 
 function enumLabel(value: unknown, column: ReportColumnDescriptor, ctx: FormatContext): string {
   const raw = String(value)
+  // Dictionary labels resolved at run time (`resolveEnumLabels`), carried in `fkLabels`.
+  const resolved = ctx.fkLabels?.[`enum:${column.key}:${raw}`]
+  if (resolved) return resolved
   for (const option of column.options ?? []) {
     if (typeof option === 'object' && option !== null) {
       if (String(option.value) === raw && option.labelKey && ctx.translate) {
@@ -214,4 +217,46 @@ export function findColumn(
   key: string,
 ): ReportColumnDescriptor | undefined {
   return columns?.find((c) => c.key === key)
+}
+
+/** `created_at` / `customer.name` to "Created At" / "Customer Name". */
+export function humanizeHeader(key: string): string {
+  const cleaned = key.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned) return key
+  return cleaned.replace(/\b\w/g, (c) => c.toUpperCase())
+}
+
+type HeaderTranslate = (key: string, fallback: string) => string
+
+/**
+ * Header of a result column, the same on screen, in exports and in the PDF: the column's
+ * label key, then its author label, then "AGGREGATION · Field" for a measure without an
+ * alias, then the humanized key.
+ */
+export function columnHeaderLabel(key: string, column: ReportColumnDescriptor | undefined, translate: HeaderTranslate): string {
+  if (column?.labelKey) return translate(column.labelKey, column.label ?? humanizeHeader(key))
+  if (column?.label) return column.label
+  if (column?.aggregation && column.sourceLabelKey) {
+    const aggregation = translate(`reports.detail.aggregation.${column.aggregation}`, column.aggregation.toUpperCase().replace('_', ' '))
+    return `${aggregation} · ${translate(column.sourceLabelKey, humanizeHeader(column.sourceField ?? key))}`
+  }
+  return humanizeHeader(key)
+}
+
+/**
+ * Text for the empty group-key cell of a ROLLUP row (`_level`: -1 grand total, n > 0 the
+ * subtotal of the first n keys), so an exported total row says what it is. Null otherwise.
+ */
+export function rollupCellLabel(
+  row: Record<string, unknown>,
+  groupKeys: readonly string[],
+  key: string,
+  translate: HeaderTranslate,
+): string | null {
+  const level = row._level
+  if (typeof level !== 'number' || level === 0 || !groupKeys.length) return null
+  const current = row[key]
+  if (current !== null && current !== undefined && current !== '') return null
+  if (level === -1) return key === groupKeys[0] ? translate('reports.authoring.result.grandTotal', 'Grand total') : null
+  return key === groupKeys[level] ? translate('reports.authoring.result.subtotal', 'Subtotal') : null
 }

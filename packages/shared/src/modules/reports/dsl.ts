@@ -134,12 +134,23 @@ export type DatasetEnumField = DatasetFieldBase & {
   dictionary?: string
   /** Static enum options, when not backed by a dictionary. */
   options?: Array<string | number | { value: string | number; labelKey?: string }>
+  /**
+   * Labels read at run time from an entity (e.g. a tenant dictionary): rows of `entityType`
+   * matching `where` whose `valueField` equals the cell value show their `labelField`.
+   */
+  labelSource?: { entityType: string; valueField: string; labelField: string; where?: Record<string, string> }
 }
 
 export type DatasetFkField = DatasetFieldBase & {
   kind: 'fk'
   /** The dataset id to join to via `joins[].id`. */
   joinTo: string
+  /**
+   * Labels read at run time from the referenced entity when the field has no
+   * label join (e.g. an owner user id): rows of `entityType` whose `valueField`
+   * equals the cell value show their `labelField`, else `fallbackLabelField`.
+   */
+  labelSource?: { entityType: string; valueField: string; labelField: string; fallbackLabelField?: string }
 }
 
 export type DatasetCustomField = DatasetFieldBase & {
@@ -348,6 +359,8 @@ export type ReportColumnDescriptor = {
   options?: Array<string | number | { value: string | number; labelKey?: string }>
   /** Source dataset field when the column is a measure. */
   sourceField?: string
+  /** Label key of `sourceField`, set on measures without an author alias: headers read "SUM · Value". */
+  sourceLabelKey?: string
   aggregation?: Aggregation
   /** Date bucket of a group-key column; values are `YYYY-MM-DD` bucket starts in the report timezone. */
   granularity?: DateGranularity

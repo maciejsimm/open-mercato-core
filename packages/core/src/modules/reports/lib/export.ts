@@ -1,4 +1,5 @@
 import { conditionalFormatMap } from './conditional-format'
+import { columnHeaderLabel, humanizeHeader, rollupCellLabel } from './format'
 import type { Dataset, ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { ConditionalFormat, ReportColumnDescriptor } from '@open-mercato/shared/modules/reports/dsl'
@@ -85,10 +86,11 @@ export function pickExportColumns(
   return [{ field: 'id', header: 'ID' }]
 }
 
-export function humanizeHeader(key: string): string {
-  const cleaned = key.replace(/[._]+/g, ' ').replace(/\s+/g, ' ').trim()
-  if (!cleaned) return key
-  return cleaned.replace(/\b\w/g, (c) => c.toUpperCase())
+export { humanizeHeader } from './format'
+
+/** Group keys whose ROLLUP rows (subtotals, grand total) get a label in exports. */
+export function rollupGroupKeys(definition: ReportDefinition): string[] {
+  return definition.type === 'grouped' ? definition.groupBy : []
 }
 
 export type ReportExportFormat = CrudExportFormat | 'xlsx'
@@ -222,15 +224,15 @@ export function planExportColumns(
   baseColumns: CrudExportColumn[],
   descriptors: readonly ReportColumnDescriptor[] | undefined,
   translate?: ExportTranslate,
-  options: { timeZone?: string } = {},
+  options: { timeZone?: string; groupKeys?: readonly string[] } = {},
 ): ExportColumnPlan {
   const byKey = new Map((descriptors ?? []).map((descriptor) => [descriptor.key, descriptor]))
+  const tr: ExportTranslate = translate ?? ((_key, fallback) => fallback)
   const headerFor = (column: CrudExportColumn): string => {
     const descriptor = byKey.get(column.field)
-    const labelKey = descriptor?.labelKey
-    if (translate && labelKey) return translate(labelKey, column.header)
-    return descriptor?.label ?? column.header
+    return descriptor ? columnHeaderLabel(column.field, descriptor, tr) : column.header
   }
+  const groupKeys = (options.groupKeys ?? []).filter((key) => baseColumns.some((column) => column.field === key))
   const present = new Set(baseColumns.map((c) => c.field))
   const extra: Array<{ after: string; field: string; value: (row: Record<string, unknown>) => unknown }> = []
   for (const descriptor of descriptors ?? []) {
@@ -257,11 +259,15 @@ export function planExportColumns(
     if (kind === 'date' || kind === 'datetime') dateFields.push({ field: column.field, kind })
   }
   const fkFields = baseColumns.map((column) => column.field).filter((field) => byKey.get(field)?.kind === 'fk')
-  if (!extra.length && !dateFields.length && !fkFields.length) return { columns, mapRow: (row) => row }
+  if (!extra.length && !dateFields.length && !fkFields.length && !groupKeys.length) return { columns, mapRow: (row) => row }
   return {
     columns,
     mapRow: (row, fkLabels) => {
       const copy: Record<string, unknown> = { ...row }
+      for (const key of groupKeys) {
+        const label = rollupCellLabel(row, groupKeys, key, tr)
+        if (label) copy[key] = label
+      }
       for (const e of extra) copy[e.field] = e.value(row)
       if (fkLabels) {
         for (const field of fkFields) {
@@ -286,8 +292,9 @@ function withCurrencyColumns(
   translate?: ExportTranslate,
   timeZone?: string,
   fkLabels?: Readonly<Record<string, string>>,
+  groupKeys?: readonly string[],
 ): { columns: CrudExportColumn[]; rows: Record<string, unknown>[] } {
-  const plan = planExportColumns(columns, descriptors, translate, { timeZone })
+  const plan = planExportColumns(columns, descriptors, translate, { timeZone, groupKeys })
   return { columns: plan.columns, rows: rows.map((row) => plan.mapRow(row, fkLabels)) }
 }
 
@@ -330,7 +337,7 @@ export function serializeReportResult(
 ): ReportSerializedExport {
   const baseColumns = pickExportColumns(definition, result)
   const fkLabels = exportShowsFkLabels(format) ? result.meta.fkLabels : undefined
-  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate, options.timeZone, fkLabels)
+  const { columns, rows } = withCurrencyColumns(baseColumns, result.rows, result.meta.columns, options.translate, options.timeZone, fkLabels, rollupGroupKeys(definition))
   if (format === 'xlsx') {
     const body = buildXlsx({
       sheetName: options.sheetName,
