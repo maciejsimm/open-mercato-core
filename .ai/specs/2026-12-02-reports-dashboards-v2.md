@@ -98,14 +98,14 @@ Rules:
 | Method & path | Change |
 |---|---|
 | `POST /api/reports/dashboards/:id/tiles/:tileId/run` | new; `{ params, filters, viewAsUserId? }`; per-tile result with `asOf`, `materialized`, `status` |
-| `POST /api/reports/dashboards/:id/run` | embeds, PDF and schedules; concurrency 4; per-tile `status`; `runAs` in the response |
+| `POST /api/reports/dashboards/:id/run` | embeds, PDF and schedules; concurrency 4; per-tile `status`; `runAs` in the response; body takes `filters` and `viewAsUserId` like the per-tile run (As-built note 20) |
 | `GET /api/reports/datasets/:id/values` | new; distinct values for filters |
 | `PUT /api/reports/dashboards/:id` | validates tile kinds, filters, run-as rules |
 | `GET /api/reports/dashboards/:id/run-as` | new; current identity (`mode`, `runAsUserId`, `runAsUserName`, `allowViewAs`) |
 | `PUT /api/reports/dashboards/:id/run-as` | new; `reports.dashboard.run_as`; audited |
 | `POST /api/reports/reports/:id/run` | gains `drill` (≤ 10 AND filters, not saved, never cached) |
 
-AI/MCP tools: `reports.run_dashboard_tile`, `reports.list_dashboards`.
+AI/MCP tools: `reports.run_dashboard_tile`, `reports.list_dashboards`, `reports.export_dashboard` (As-built note 22).
 
 ## ACL
 
@@ -193,7 +193,7 @@ Deviations from the design above, and choices made where the spec was open:
 9. **View-as "below in the org tree"** means the target user's home organization is in the viewer's organization subtree (`descendantIds`); viewing as yourself is always allowed. The view-as picker lists principals from `/api/reports/share-principals?scope=subtree` (users of the active organization and the organizations below it); the server enforces the rule, and the live candidate check accepts a view-as target whose home organization is below the dashboard's (QA DASH-02). The run-as user picker uses the organization-only list: a run-as user must belong to the dashboard's organization.
 10. **Running-user validity is checked live** on every tile run: a deleted user or a user moved to another tenant/organization answers `409 run_as_user_invalid`, and the tiles show the error until an admin changes the identity.
 11. **`reports.dashboard.run_as` and `reports.dashboard.view_as` are granted to `admin` only** by default. Existing tenants need `yarn mercato auth sync-role-acls`. Switching a dashboard back to `viewer` also needs `reports.dashboard.run_as`.
-12. **The dashboard PDF still runs as the exporting user**, not as the run-as user (printing is an export by the requester; spec 4 note 10 stands).
+12. **The dashboard PDF runs as the dashboard identity** (superseded on 2026-12-08, see note 21). Until then it ran as the exporting user.
 13. **Breakpoints in the editor:** the layout switcher (Desktop / Tablet / Phone) narrows the canvas to preview `md` / `sm`. Moving a tile there stores that breakpoint's layout; "Reset to automatic layout" removes it. Tiles added after a breakpoint was edited are appended by reflow below the edited ones.
 14. **Keyboard:** a focused tile moves with the arrow keys and resizes with Shift + arrows (one cell per press, clamped to the grid).
 15. **Tile concurrency (QA PERF-06):** the page sends at most 2 tile requests (matching `OM_REPORTS_USER_INTERACTIVE_CONCURRENCY`, default 2), not 3. A result-cache hit answers before the concurrency slot and the `EXPLAIN` guard are taken. A busy server answers the tile with 429 `reports_busy` and `Retry-After`; the tile queue backs off (growing, jittered, max 8 s, 4 retries) instead of rendering an error. Datasets without per-user row rules (sales, catalog, wms, customers entities and deals) declare `rowScope: 'organization'`, so viewers with the same features share one cached result; a registered `*.querying` subscriber turns the scope back to per user.
@@ -205,6 +205,12 @@ Deviations from the design above, and choices made where the spec was open:
 18. **Dashboard list: Folder column and Move (QA 2026-12-08).** The list shows each dashboard's folder by name and, for dashboards the user may edit, a "Move…" row action. The dialog offers only folders the user may edit, never the current one, and saves with `PUT /api/reports/dashboards { id, folderId }` (the destination folder's edit right is checked by the command; undoable). The dashboard page has an "Export PDF" button in view mode (exports spec As-built note 20).
 
 19. **Chart drill sends the stored value (QA 2026-12-08).** A chart point click read the x value from the displayed data, which holds the formatted label (FK name, dictionary label, date). Once enum values showed their dictionary label, clicking the "In progress" bar drilled on `status = 'In progress'` and matched nothing. `chartDrillValue` (`widgets/ReportChart.tsx`) reads the value at the same index from the raw plan. Covered by TC-REPORTS-038 and `chart-presentation.test.tsx`.
+
+20. **The all-tiles run takes filters and view-as (QA 2026-12-08).** `dashboardRunSchema` had neither `filters` nor `viewAsUserId`, so zod stripped them and `POST /api/reports/dashboards/:id/run` (embeds, scripts) ran every tile unfiltered and as the dashboard's own identity, although `prepareDashboardRun` accepts both. The schema now matches `dashboardTileRunSchema` on these two fields and the route's openApi documents the request body. Covered by `dashboard-run-route.test.ts`.
+
+21. **Dashboard PDF runs as the dashboard identity (QA 2026-12-08).** The identity resolution is split out of the route prologue: `resolveDashboardRunIdentity` (`lib/dashboard-request.ts`) returns `{ ok: true, identity, runAccess } | { ok: false, code }` (`run_as_user_missing`, `view_as_forbidden`, `run_as_user_invalid`), and the routes keep their HTTP mapping (403 / 409) through `dashboardIdentityErrorResponse`. The export job resolves it live after the folder check, with the requester's view-as selection (`viewAsUserId` on the export body and job payload; the dashboard page sends its current "View as" choice). Report tiles load and check the report as the running user, need the dataset visible to both identities and pass `assertViewerFieldAcl` before the rows are read as the running user; metric, gauge and record-list tiles run with `runAccess` and the requester as `viewerAccess`, as on screen. A report's name heads its tile only when the requester may run the report too. An identity that does not resolve fails the export with that code (the export route answers it up front with the same 403 / 409). The PDF adds a "Run as" criterion with the running user's name (else email) when it is not the requester. The file's meta carries `runAs: { viewAsUserId }`; the download re-resolves the identity live and checks each rendered tile report as the running user with the requester's dataset visibility and field ACL intersected (`canDownloadExecutionFile`, which now takes the container). Covered by `dashboard-pdf-identity.test.ts`.
+
+22. **AI tool `reports.export_dashboard` (QA 2026-12-08).** Mirrors `reports.export_report`: `dashboardId`, optional `params`, `filters`, `viewAsUserId`, `timeZone`; calls `POST /api/reports/dashboards/:id/export` with `format: 'pdf'` through the API operation runner, needs `reports.view` + `reports.export`, and returns the execution id with a hint to poll `reports.get_execution`. No agent allowlist lists report tools, so nothing else needed the name.
 
 ## Changelog
 
@@ -223,3 +229,4 @@ Deviations from the design above, and choices made where the spec was open:
 - Extended QA: TC-REPORTS-024 (dashboard builder UI, 8 tests) passes; dashboard list pages in SQL (As-built note 17).
 - Dashboard list: Folder column and Move… (As-built note 18); Export PDF button on the dashboard page. Covered by TC-REPORTS-040.
 - Chart drill sends the stored x value, not its label (As-built note 19).
+- QA 2026-12-08: the all-tiles run keeps `filters` and `viewAsUserId` (As-built note 20); the dashboard PDF runs as the dashboard identity with the requester's field ACL intersected and the download re-checks it (note 21, replaces note 12); AI tool `reports.export_dashboard` (note 22).
