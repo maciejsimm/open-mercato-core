@@ -106,6 +106,8 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const [artifacts, setArtifacts] = React.useState<ArtifactOption[]>([])
+  /** Every option seen so far (search results and the edited embed's artifact), so a selection survives a new search. */
+  const [knownArtifacts, setKnownArtifacts] = React.useState<Record<string, ArtifactOption>>({})
   const [loading, setLoading] = React.useState(true)
   const [search, setSearch] = React.useState('')
   const [artifactType, setArtifactType] = React.useState<ArtifactType>(embed?.artifactType ?? 'report')
@@ -137,25 +139,57 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
     return () => { cancelled = true }
   }, [embed])
 
+  const rememberArtifacts = React.useCallback((options: ArtifactOption[]) => {
+    if (!options.length) return
+    setKnownArtifacts((prev) => {
+      const next = { ...prev }
+      for (const option of options) next[`${option.type}:${option.id}`] = option
+      return next
+    })
+  }, [])
+
+  // Name search runs on the server: a tenant can have far more reports than one page.
   React.useEffect(() => {
     let cancelled = false
     setLoading(true)
-    Promise.all([
-      apiCall<{ items?: ArtifactListItem[] }>('/api/reports/reports?pageSize=100', undefined, { fallback: { items: [] } }),
-      apiCall<{ items?: ArtifactListItem[] }>('/api/reports/dashboards?pageSize=100', undefined, { fallback: { items: [] } }),
-    ]).then(([reportsCall, dashboardsCall]) => {
-      if (cancelled) return
-      setArtifacts([
-        ...toOptions(reportsCall.ok ? reportsCall.result?.items : [], 'report'),
-        ...toOptions(dashboardsCall.ok ? dashboardsCall.result?.items : [], 'dashboard'),
-      ])
-    }).catch(() => undefined).finally(() => {
-      if (!cancelled) setLoading(false)
-    })
-    return () => { cancelled = true }
-  }, [])
+    const query = search.trim()
+    const params = `pageSize=50${query ? `&q=${encodeURIComponent(query)}` : ''}`
+    const timer = setTimeout(() => {
+      Promise.all([
+        apiCall<{ items?: ArtifactListItem[] }>(`/api/reports/reports?${params}`, undefined, { fallback: { items: [] } }),
+        apiCall<{ items?: ArtifactListItem[] }>(`/api/reports/dashboards?${params}`, undefined, { fallback: { items: [] } }),
+      ]).then(([reportsCall, dashboardsCall]) => {
+        if (cancelled) return
+        const options = [
+          ...toOptions(reportsCall.ok ? reportsCall.result?.items : [], 'report'),
+          ...toOptions(dashboardsCall.ok ? dashboardsCall.result?.items : [], 'dashboard'),
+        ]
+        setArtifacts(options)
+        rememberArtifacts(options)
+      }).catch(() => undefined).finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    }, query ? 250 : 0)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [search, rememberArtifacts])
 
-  const artifact = artifacts.find((option) => option.id === artifactId && option.type === artifactType)
+  // The edited embed's artifact may not be on the first page of results.
+  React.useEffect(() => {
+    if (!embed) return
+    let cancelled = false
+    const path = embed.artifactType === 'dashboard' ? '/api/reports/dashboards' : '/api/reports/reports'
+    apiCall<{ items?: ArtifactListItem[] }>(`${path}?id=${encodeURIComponent(embed.artifactId)}&pageSize=1`, undefined, { fallback: { items: [] } })
+      .then((call) => {
+        if (!cancelled && call.ok) rememberArtifacts(toOptions(call.result?.items, embed.artifactType))
+      })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [embed, rememberArtifacts])
+
+  const artifact = knownArtifacts[`${artifactType}:${artifactId}`]
 
   React.useEffect(() => {
     if (!artifact) return
@@ -270,10 +304,7 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
     }
   }, [confirm, embed, onSaved, runMutation, t])
 
-  const filtered = artifacts
-    .filter((option) => option.type === artifactType)
-    .filter((option) => !search.trim() || option.name.toLowerCase().includes(search.trim().toLowerCase()))
-    .slice(0, 50)
+  const filtered = artifacts.filter((option) => option.type === artifactType)
 
   const fieldOptions = host.fields
 
@@ -379,7 +410,7 @@ export function EmbedConfiguratorDialog({ open, host, hostData, defaultPlacement
 
             <section className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <Label htmlFor="reports-embed-title">{t('reports.embeds.configurator.details.title', 'Title')}</Label>
+                <Label htmlFor="reports-embed-title">{t('reports.embeds.new.fields.displayTitle', 'Display title')}</Label>
                 <Input id="reports-embed-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder={artifact?.name ?? ''} />
               </div>
               <div className="space-y-1">

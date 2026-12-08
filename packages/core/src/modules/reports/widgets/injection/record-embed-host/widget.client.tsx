@@ -140,6 +140,18 @@ export function filterEmbedsForRecord(embeds: readonly EmbedRenderItem[], hostDa
   return embeds.filter((embed) => evaluateEmbedCondition(embed.condition, hostData))
 }
 
+const EMBEDS_CHANGED_EVENT = 'om:reports:embeds-changed'
+type EmbedsChangedDetail = { entity: string; recordId: string }
+
+/**
+ * Every embed spot of the record re-renders: a card saved from one placement
+ * may land in another (header, tab, sidebar), which has its own render request.
+ */
+export function notifyEmbedsChanged(entity: string, recordId: string): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent<EmbedsChangedDetail>(EMBEDS_CHANGED_EVENT, { detail: { entity, recordId } }))
+}
+
 /** One batched render request per host spot + placement. */
 export function useEmbedRender(entity: string | null, placement: ReportEmbedPlacement, recordId: string | null) {
   const [state, setState] = React.useState<{ loading: boolean; error: boolean; data: EmbedRenderResponse | null }>({
@@ -173,6 +185,15 @@ export function useEmbedRender(entity: string | null, placement: ReportEmbedPlac
     return () => { cancelled = true }
   }, [entity, placement, recordId, reloadToken])
   const reload = React.useCallback(() => setReloadToken((value) => value + 1), [])
+  React.useEffect(() => {
+    if (!entity || !recordId) return
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<EmbedsChangedDetail>).detail
+      if (detail?.entity === entity && detail.recordId === recordId) reload()
+    }
+    window.addEventListener(EMBEDS_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(EMBEDS_CHANGED_EVENT, onChanged)
+  }, [entity, recordId, reload])
   return { ...state, reload }
 }
 
@@ -244,7 +265,8 @@ export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmb
       onClose={() => setConfigurator({ open: false })}
       onSaved={() => {
         setConfigurator({ open: false })
-        render.reload()
+        if (entity && recordId) notifyEmbedsChanged(entity, recordId)
+        else render.reload()
       }}
     />
   ) : null
