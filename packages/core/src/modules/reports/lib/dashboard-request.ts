@@ -98,13 +98,28 @@ export async function prepareDashboardRun(
   }
 }
 
-async function resolveDashboardIdentity(
-  container: Resolved['container'],
+export type DashboardIdentityErrorCode = 'run_as_user_missing' | 'view_as_forbidden' | 'run_as_user_invalid'
+
+export type DashboardIdentityResult =
+  | { ok: true; identity: Extract<ResolvedTileIdentity, { ok: true }>; runAccess: ReportsAccess }
+  | { ok: false; code: DashboardIdentityErrorCode }
+
+type IdentityResolver = Parameters<typeof resolveAccessForUser>[0]
+
+/**
+ * Whose data a dashboard's tiles show for `viewer` (the viewer, the run-as
+ * user or a view-as user), evaluated live: a deleted or moved running user
+ * answers `run_as_user_invalid` instead of widening access. Plain result, so
+ * it serves the HTTP routes and the export worker alike. The caller has
+ * already checked the viewer may open the dashboard.
+ */
+export async function resolveDashboardRunIdentity(
+  container: IdentityResolver,
   em: EntityManager,
-  dashboard: ReportDashboard,
+  dashboard: Pick<ReportDashboard, 'runAsMode' | 'runAsUserId' | 'allowViewAs'>,
   viewer: ReportsAccess,
   viewAsUserId: string | null,
-): Promise<{ identity: Extract<ResolvedTileIdentity, { ok: true }>; runAccess: ReportsAccess } | Response> {
+): Promise<DashboardIdentityResult> {
   const scope = { tenantId: viewer.tenantId, organizationId: viewer.organizationId }
   const viewAsAllowed =
     viewAsUserId && viewAsUserId !== viewer.userId && dashboard.allowViewAs
@@ -116,16 +131,34 @@ async function resolveDashboardIdentity(
     viewAsUserId,
     viewAsAllowed,
   })
-  if (!identity.ok) {
-    const status = identity.code === 'view_as_forbidden' ? 403 : 409
-    return NextResponse.json({ error: { code: identity.code, message: identity.code === 'view_as_forbidden' ? 'You cannot view this dashboard as that user' : 'The dashboard run-as user is not set' } }, { status })
-  }
-  if (identity.userId === viewer.userId) return { identity, runAccess: viewer }
-  // The running user is evaluated live: deleted or moved users stop the dashboard instead of widening access.
+  if (!identity.ok) return { ok: false, code: identity.code }
+  if (identity.userId === viewer.userId) return { ok: true, identity, runAccess: viewer }
   const candidate = await loadRunAsCandidate(em, identity.userId, scope, { includeDescendantOrganizations: identity.kind === 'view_as' })
-  if (!candidate) {
-    return NextResponse.json({ error: { code: 'run_as_user_invalid', message: 'The user this dashboard runs as is no longer available' } }, { status: 409 })
-  }
+  if (!candidate) return { ok: false, code: 'run_as_user_invalid' }
   const runAccess = await resolveAccessForUser(container, em, identity.userId, scope)
-  return { identity, runAccess }
+  return { ok: true, identity, runAccess }
+}
+
+const IDENTITY_ERRORS: Record<DashboardIdentityErrorCode, { status: number; message: string }> = {
+  view_as_forbidden: { status: 403, message: 'You cannot view this dashboard as that user' },
+  run_as_user_missing: { status: 409, message: 'The dashboard run-as user is not set' },
+  run_as_user_invalid: { status: 409, message: 'The user this dashboard runs as is no longer available' },
+}
+
+/** HTTP answer of a failed identity resolution (403 `view_as_forbidden`, 409 for the run-as user codes). */
+export function dashboardIdentityErrorResponse(code: DashboardIdentityErrorCode): Response {
+  const error = IDENTITY_ERRORS[code]
+  return NextResponse.json({ error: { code, message: error.message } }, { status: error.status })
+}
+
+async function resolveDashboardIdentity(
+  container: Resolved['container'],
+  em: EntityManager,
+  dashboard: ReportDashboard,
+  viewer: ReportsAccess,
+  viewAsUserId: string | null,
+): Promise<{ identity: Extract<ResolvedTileIdentity, { ok: true }>; runAccess: ReportsAccess } | Response> {
+  const result = await resolveDashboardRunIdentity(container, em, dashboard, viewer, viewAsUserId)
+  if (result.ok) return { identity: result.identity, runAccess: result.runAccess }
+  return dashboardIdentityErrorResponse(result.code)
 }

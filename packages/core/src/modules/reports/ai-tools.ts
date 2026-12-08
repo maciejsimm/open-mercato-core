@@ -10,6 +10,10 @@
  *   JSON / PDF, spec `2026-12-02-reports-exports-and-pdf.md`) in the background
  *   and returns the execution id; `reports.get_execution` reports its
  *   download URL once the file is ready.
+ * - `reports.export_dashboard`: exports a dashboard as a PDF in the background
+ *   (as the dashboard identity, with parameters, filter-bar selections and an
+ *   optional view-as user) and returns the execution id; poll it with
+ *   `reports.get_execution` like a report export.
  * - `reports.cancel_execution` — cancels a pending/running execution (mutation,
  *   gated by the pending-action approval contract).
  * - `reports.list_dashboards` / `reports.run_dashboard_tile` — dashboards v2
@@ -122,6 +126,15 @@ const exportReportInput = z.object({
 })
 type ExportReportInput = z.infer<typeof exportReportInput>
 
+const exportDashboardInput = z.object({
+  dashboardId: z.string().uuid().describe('Id of the dashboard to export (from `reports.list_dashboards`).'),
+  params: z.record(z.string(), z.unknown()).optional().describe('Dashboard parameter values, keyed by parameter key.'),
+  filters: z.record(z.string(), z.unknown()).optional().describe('Dashboard filter selections, keyed by filter id (single value, list, or a date range token / { from, to }); filters left out use their defaults.'),
+  viewAsUserId: z.string().uuid().optional().describe('Run the tiles as this user, on dashboards that allow view-as (caller needs `reports.dashboard.view_as`; self or a user below the caller in the organization tree).'),
+  timeZone: z.string().trim().min(1).max(64).optional().describe('IANA time zone for dates and "As of" in the PDF (default UTC).'),
+})
+type ExportDashboardInput = z.infer<typeof exportDashboardInput>
+
 type RunBody = {
   mode?: string
   status?: string
@@ -193,6 +206,39 @@ const exportReportTool: ReportsAiToolDefinition<ExportReportInput> = {
     const body = response.data ?? {}
     if (typeof body.executionId !== 'string') throw new Error('Export did not return an execution id')
     return { status: 'running', executionId: body.executionId, progressJobId: body.progressJobId ?? null, format: input.format }
+  },
+}
+
+const exportDashboardTool: ReportsAiToolDefinition<ExportDashboardInput> = {
+  name: 'reports.export_dashboard',
+  displayName: 'Export dashboard',
+  description:
+    'Exports a dashboard as a PDF in the background and returns `{ status: "running", executionId }`. Tiles run as the dashboard identity, as on screen (the caller, the dashboard run-as user, or `viewAsUserId` when the dashboard allows view-as), with the caller field permissions applied. Poll `reports.get_execution` with the execution id until it is completed, then share its `downloadUrl` (only the requester can download). The requester is also notified when the file is ready.',
+  inputSchema: exportDashboardInput as z.ZodType<ExportDashboardInput>,
+  requiredFeatures: ['reports.view', 'reports.export'],
+  tags: ['read', 'reports'],
+  isMutation: false,
+  handler: async (rawInput, ctx) => {
+    requireTenant(ctx)
+    const input = exportDashboardInput.parse(rawInput)
+    const body: Record<string, unknown> = { format: 'pdf', params: input.params ?? {}, filters: input.filters ?? {} }
+    if (input.viewAsUserId) body.viewAsUserId = input.viewAsUserId
+    if (input.timeZone) body.timeZone = input.timeZone
+    const response = await runnerFactory(ctx).run<{ executionId?: string; progressJobId?: string | null; format?: string }>({
+      method: 'POST',
+      path: `/reports/dashboards/${encodeURIComponent(input.dashboardId)}/export`,
+      body,
+    })
+    if (!response.success) throw failure(response, `Failed to export dashboard "${input.dashboardId}"`)
+    const data = response.data ?? {}
+    if (typeof data.executionId !== 'string') throw new Error('Export did not return an execution id')
+    return {
+      status: 'running',
+      executionId: data.executionId,
+      progressJobId: data.progressJobId ?? null,
+      format: 'pdf',
+      poll: { tool: 'reports.get_execution', input: { executionId: data.executionId } },
+    }
   },
 }
 
@@ -711,6 +757,7 @@ export const aiTools: ReportsAiToolDefinition[] = [
   runReportTool as ReportsAiToolDefinition,
   getExecutionTool as ReportsAiToolDefinition,
   exportReportTool as ReportsAiToolDefinition,
+  exportDashboardTool as ReportsAiToolDefinition,
   cancelExecutionTool as ReportsAiToolDefinition,
   listDashboardsTool as ReportsAiToolDefinition,
   runDashboardTileTool as ReportsAiToolDefinition,

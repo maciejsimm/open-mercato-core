@@ -11,6 +11,8 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ReportExecution, type Report, type ReportDashboard } from '../data/entities'
 import { dashboardLayoutSchema, type DashboardTileInput } from '../data/validators'
 import { runDashboardTile } from './dashboard-tile-run'
+import { resolveDashboardRunIdentity } from './dashboard-request'
+import { assertViewerFieldAcl } from './dashboard-run-as'
 import { appendDefinitionFilters, describeFilterSelection, parseDashboardFilters, tileFilterConditions } from './dashboard-filters'
 import { readParameterDefs } from './embed-spots'
 import { markdownToPlainText } from './markdown'
@@ -79,6 +81,15 @@ export function exportErrorCode(err: unknown): string {
   if (err instanceof FieldAclDeniedError) return 'field_acl_denied'
   if (isAggregateUserError(err)) return err.code
   return 'export_failed'
+}
+
+/**
+ * Requester-facing reason of a failed export, shown by the progress bar
+ * (`reports.exports.failureReasons.<code>`); a code without a translation
+ * stays the code. `error_text` keeps the stable code.
+ */
+export function exportFailureMessage(code: string, translate: Translate): string {
+  return translate(`reports.exports.failureReasons.${code}`, code)
 }
 
 async function runByLabel(em: EntityManager, userId: string, scope: { tenantId: string; organizationId: string }): Promise<string | null> {
@@ -290,15 +301,19 @@ export async function renderReportResultPdf(args: {
 }
 
 /**
- * The report behind a dashboard PDF tile, once the viewer may run it. The
- * report name becomes the heading only then: a tile over someone's private
- * report prints the tile title or "Report", never the report's name.
+ * The report behind a dashboard PDF tile, once the running user (`access`:
+ * the requester, or the dashboard's run-as / view-as user) may run it. As on
+ * screen, the dataset must be visible to the viewer too (`loadTileDataset`).
+ * The report name becomes the heading only when the viewer may run the
+ * report: a tile over someone's private report prints the tile title or
+ * "Report", never the report's name.
  */
 export async function resolvePdfReportTile(
   em: EntityManager,
   tile: { reportId?: string | null; title?: string | null },
   access: ReportsAccess,
   translate: Translate,
+  viewer: ReportsAccess = access,
 ): Promise<{ error: 'not_found' | 'forbidden'; title: string } | { report: Report; dataset: Dataset; title: string }> {
   const untitled = tile.title || translate('reports.pdf.untitledTile', 'Report')
   const report = tile.reportId ? await loadScopedReport(em, tile.reportId, access) : null
@@ -306,17 +321,31 @@ export async function resolvePdfReportTile(
   if (!(await canRunReport(em, report, access))) return { error: 'forbidden', title: untitled }
   const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) return { error: 'forbidden', title: untitled }
-  return { report, dataset, title: tile.title || report.name || untitled }
+  const runAs = viewer.userId !== access.userId
+  if (runAs && !(await loadDataset(report.datasetId, viewer.userFeatures, { em, access: viewer }))) return { error: 'forbidden', title: untitled }
+  const nameVisible = !runAs || (await canRunReport(em, report, viewer))
+  return { report, dataset, title: tile.title || (nameVisible ? report.name : '') || untitled }
 }
 
-async function buildDashboardFile(args: {
+/**
+ * Dashboard PDF, run as the dashboard identity like the screen: tile data as
+ * `runAccess` (the requester, or the run-as / view-as user resolved live by
+ * `resolveDashboardRunIdentity`), with the requester's (`access`) dataset
+ * visibility and field ACL intersected.
+ */
+export async function buildDashboardFile(args: {
   ctx: Resolver
   em: EntityManager
   dashboard: ReportDashboard
+  /** The requester: the viewer whose field ACL is intersected. */
   access: ReportsAccess
+  /** Identity the tiles run as (defaults to the requester). */
+  runAccess?: ReportsAccess
   params: Record<string, unknown>
   /** Filter-bar selection; unset filters use their defaults, as on screen. */
   filters?: Record<string, unknown>
+  /** View-as selection the identity was resolved with (kept for the download re-check). */
+  viewAsUserId?: string | null
   locale: Locale
   timeZone: string
   translate: Translate
@@ -324,6 +353,7 @@ async function buildDashboardFile(args: {
   onProgress: (processed: number, estimate: number | null) => Promise<void>
 }): Promise<BuiltFile> {
   const { dashboard, access, translate } = args
+  const runAccess = args.runAccess ?? access
   const filterConfig = parseDashboardFilters(dashboard.filtersJson)
   const parsed = dashboardLayoutSchema.safeParse(dashboard.layoutJson ?? { tiles: [] })
   if (!parsed.success) throw new ExportJobError('dashboard_layout_invalid')
@@ -342,11 +372,11 @@ async function buildDashboardFile(args: {
     })
     try {
       if (tile.kind !== 'report' || !tile.reportId) {
-        const built = await buildNonReportPdfTile(tile, { ...args, now, queryEngine, filterConfig })
+        const built = await buildNonReportPdfTile(tile, { ...args, runAccess, now, queryEngine, filterConfig })
         if (tile.reportId && !built.error) rendered.add(tile.reportId)
         return { ...base, ...built }
       }
-      const resolved = await resolvePdfReportTile(args.em, tile, access, translate)
+      const resolved = await resolvePdfReportTile(args.em, tile, runAccess, translate, access)
       if ('error' in resolved) return fail(resolved.title, resolved.error)
       const { report, dataset, title } = resolved
       const applied = tileFilterConditions(filterConfig, tile.id, args.filters, {
@@ -354,15 +384,17 @@ async function buildDashboardFile(args: {
         allowedFields: new Set(dataset.fields.map((field) => field.key)),
       })
       const definition = appendDefinitionFilters(report.definitionJson as ReportDefinition, applied.filters)
+      // The executor enforces the running user's field ACL; this adds the requester's.
+      assertViewerFieldAcl(definition, dataset, { runUserId: runAccess.userId, viewer: access })
       const { result, total } = await readPdfResult(
         {
           queryEngine,
           dataset,
           definition,
-          userFeatures: access.userFeatures,
-          userId: access.userId,
-          tenantId: access.tenantId,
-          organizationId: access.organizationId,
+          userFeatures: runAccess.userFeatures,
+          userId: runAccess.userId,
+          tenantId: runAccess.tenantId,
+          organizationId: runAccess.organizationId,
           params: mergeTileParams(args.params, tile.paramBindings),
           parameterDefs: (report.parametersJson as ParameterDef[] | undefined) ?? undefined,
           now,
@@ -399,7 +431,10 @@ async function buildDashboardFile(args: {
   })
   const labels = pdfLabels(translate)
   const runBy = await runByLabel(args.em, access.userId, access)
+  const runsAsOther = runAccess.userId !== access.userId
+  const runAsLabel = runsAsOther ? (await runByLabel(args.em, runAccess.userId, access)) ?? runAccess.userId : null
   const criteria = [
+    ...(runAsLabel ? [{ label: translate('reports.pdf.runAs', 'Run as'), value: runAsLabel }] : []),
     ...Object.entries(args.params)
       .filter(([, value]) => value !== undefined && value !== null && value !== '')
       .map(([key, value]) => ({ label: key, value: typeof value === 'object' ? JSON.stringify(value) : String(value) })),
@@ -439,7 +474,11 @@ async function buildDashboardFile(args: {
     rowCount: tiles.length,
     total: tiles.length,
     chartsUnavailable: pdf.chartsUnavailable,
-    meta: { renderedReportIds: [...rendered] },
+    meta: {
+      renderedReportIds: [...rendered],
+      // Marks a file built as another identity: the download re-resolves it live (`canDownloadExecutionFile`).
+      ...(runsAsOther ? { runAs: { viewAsUserId: args.viewAsUserId ?? null } } : {}),
+    },
   }
 }
 
@@ -448,7 +487,8 @@ export function executionDownloadPath(executionId: string): string {
 }
 
 /**
- * Export build job: runs as the requester (live ACL re-resolved here),
+ * Export build job: runs as the requester (live ACL re-resolved here; a
+ * dashboard PDF runs its tiles as the dashboard identity, as on screen),
  * builds the file (streaming keyset reads for flat lists, the SQL engine
  * for aggregates, the PDF template for `pdf`), stores it in attachments,
  * completes the `ProgressJob` and notifies `reports.export_ready` with a
@@ -497,7 +537,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
   const run = execution
   const progress = tryResolveProgressService(ctx)
   const progressJobId = run.progressJobId ?? payload.progressJobId ?? null
-  const settle = async (status: 'failed' | 'cancelled', code: string | null) => {
+  const settle = async (status: 'failed' | 'cancelled', code: string | null, message?: string) => {
     run.status = status
     run.errorText = code
     run.completedAt = new Date()
@@ -505,7 +545,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
     if (!progress || !progressJobId) return
     try {
       if (status === 'cancelled') await progress.markCancelled(progressJobId, scope)
-      else await progress.failJob(progressJobId, { errorMessage: code ?? 'export_failed' }, scope)
+      else await progress.failJob(progressJobId, { errorMessage: message ?? code ?? 'export_failed' }, scope)
     } catch (err) {
       logger.warn('Could not settle the export progress job', { executionId: run.id, err })
     }
@@ -575,9 +615,15 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
       const dashboard = await loadScopedDashboard(em, targetId, scope)
       if (!dashboard) throw new ExportJobError('dashboard_not_found')
       if (!(await canViewDashboard(em, dashboard, access))) throw new ExportJobError('report_access_denied')
+      // Same identity as on screen (viewer, run-as or view-as user), evaluated live.
+      const viewAsUserId = payload.viewAsUserId ?? null
+      const identity = await resolveDashboardRunIdentity(ctx, em, dashboard, access, viewAsUserId)
+      if (!identity.ok) throw new ExportJobError(identity.code)
       baseName = dashboard.name || `dashboard_${dashboard.id.slice(0, 8)}`
       built = await buildDashboardFile({
         ctx, em, dashboard, access,
+        runAccess: identity.runAccess,
+        viewAsUserId,
         params: payload.params ?? {},
         filters: payload.filters,
         locale, timeZone, translate,
@@ -656,7 +702,7 @@ export async function runExportJob(payload: ExportBuildJob, ctx: Resolver): Prom
         attributes: { executionId: run.id, format },
       })
     } else logger.warn('Report export failed', { executionId: run.id, code })
-    await settle('failed', code)
+    await settle('failed', code, exportFailureMessage(code, translate))
   } finally {
     await releaseExportBody(builtBody)
   }
@@ -679,11 +725,11 @@ async function isCancelledNow(em: EntityManager, executionId: string, scope: { t
  * Dashboards v2 tile kinds in the PDF (spec 5 §2): text prints its plain
  * text, metric / gauge print their value (with target and comparison) and a
  * record list prints its rows. They run through the shared tile runner as
- * the exporting user.
+ * the dashboard identity (`runAccess`), with the exporting user as the viewer.
  */
 async function buildNonReportPdfTile(
   tile: DashboardTileInput,
-  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; params: Record<string, unknown>; filters?: Record<string, unknown>; filterConfig: ReturnType<typeof parseDashboardFilters>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine; timeZone?: string },
+  args: { ctx: Resolver; em: EntityManager; dashboard: ReportDashboard; access: ReportsAccess; runAccess: ReportsAccess; params: Record<string, unknown>; filters?: Record<string, unknown>; filterConfig: ReturnType<typeof parseDashboardFilters>; locale: Locale; translate: Translate; signal: AbortSignal; now: Date; queryEngine: QueryEngine; timeZone?: string },
 ): Promise<Omit<DashboardPdfTile, 'x' | 'y' | 'w' | 'h'>> {
   const { translate } = args
   const title = tile.title || translate(`reports.dashboard.tile.kind.${tile.kind}`, tile.kind)
@@ -697,7 +743,7 @@ async function buildNonReportPdfTile(
     cacheService: null,
     now: args.now,
     dashboardId: args.dashboard.id,
-    runAccess: args.access,
+    runAccess: args.runAccess,
     viewerAccess: args.access,
     dashboardParams: args.params,
     dashboardParameterDefs: readParameterDefs(args.dashboard.parametersJson),

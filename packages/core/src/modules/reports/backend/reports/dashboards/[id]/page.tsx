@@ -480,6 +480,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
             format: 'pdf',
             params: runParams,
             filters: filterValues,
+            ...(viewAsUserId ? { viewAsUserId } : {}),
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           }),
         },
@@ -494,7 +495,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     } finally {
       setIsExporting(false)
     }
-  }, [dashboard, filterValues, runParams, t])
+  }, [dashboard, filterValues, runParams, t, viewAsUserId])
 
   const handleDelete = React.useCallback(async () => {
     if (!dashboard || !canEdit) return

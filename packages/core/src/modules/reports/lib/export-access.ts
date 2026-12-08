@@ -5,6 +5,9 @@ import type { ReportsAccess } from './access'
 import { loadDataset } from './datasets-registry'
 import { FieldAclDeniedError, validateDefinitionAgainstAcl } from './field-redact'
 import { canRunReport, canViewDashboard, loadScopedDashboard, loadScopedReport } from './report-access'
+import { resolveDashboardRunIdentity } from './dashboard-request'
+
+type Resolver = { resolve: <T = unknown>(name: string) => T }
 
 /** Users a scheduled delivery's stored file was produced for (link fallback in emails). */
 export function executionRecipientUserIds(execution: Pick<ReportExecution, 'resultMetaJson'>): string[] {
@@ -24,13 +27,33 @@ export function isExecutionFileOwner(execution: Pick<ReportExecution, 'requested
   return Boolean(execution.scheduleId) && executionRecipientUserIds(execution).includes(userId)
 }
 
-async function canStillSeeReport(em: EntityManager, reportId: string, access: ReportsAccess, definition?: ReportDefinition): Promise<boolean> {
+/**
+ * Set on a dashboard PDF built as another identity than the requester (the
+ * dashboard's run-as user or a view-as user); `viewAsUserId` is the view-as
+ * selection it was exported with.
+ */
+export function dashboardExportRunAs(execution: Pick<ReportExecution, 'resultMetaJson'>): { viewAsUserId: string | null } | null {
+  const meta = execution.resultMetaJson as { runAs?: { viewAsUserId?: unknown } | null } | null | undefined
+  if (!meta?.runAs || typeof meta.runAs !== 'object') return null
+  return { viewAsUserId: typeof meta.runAs.viewAsUserId === 'string' ? meta.runAs.viewAsUserId : null }
+}
+
+/**
+ * `access` may still run the report and see its fields. With a different
+ * `viewer` (run-as dashboards) the viewer must also see the dataset and the
+ * fields, as on screen (field ACL is the intersection of both).
+ */
+async function canStillSeeReport(em: EntityManager, reportId: string, access: ReportsAccess, definition?: ReportDefinition, viewer: ReportsAccess = access): Promise<boolean> {
   const report = await loadScopedReport(em, reportId, access)
   if (!report || !(await canRunReport(em, report, access))) return false
   const dataset = await loadDataset(report.datasetId, access.userFeatures, { em, access })
   if (!dataset) return false
+  const differentViewer = viewer.userId !== access.userId
+  if (differentViewer && !(await loadDataset(report.datasetId, viewer.userFeatures, { em, access: viewer }))) return false
   try {
-    validateDefinitionAgainstAcl(definition ?? (report.definitionJson as ReportDefinition), dataset, access.userFeatures)
+    const checked = definition ?? (report.definitionJson as ReportDefinition)
+    validateDefinitionAgainstAcl(checked, dataset, access.userFeatures)
+    if (differentViewer) validateDefinitionAgainstAcl(checked, dataset, viewer.userFeatures)
     return true
   } catch (err) {
     if (err instanceof FieldAclDeniedError) return false
@@ -43,11 +66,15 @@ async function canStillSeeReport(em: EntityManager, reportId: string, access: Re
  * and can still see what it contains right now — folder ACL on the report
  * (or the dashboard and every tile's report) and field ACL on the
  * definition. A revoked share or field permission stops the download.
+ * A dashboard PDF built as the dashboard's run-as (or view-as) user
+ * re-resolves that identity live (`container` required, else denied) and
+ * checks the tile reports as it, with the caller's field ACL intersected.
  */
 export async function canDownloadExecutionFile(
   em: EntityManager,
   execution: Pick<ReportExecution, 'requestedByUserId' | 'scheduleId' | 'resultMetaJson' | 'reportId' | 'dashboardId'>,
   access: ReportsAccess,
+  container?: Resolver,
 ): Promise<boolean> {
   if (!isExecutionFileOwner(execution, access.userId)) return false
   if (execution.reportId) {
@@ -57,8 +84,16 @@ export async function canDownloadExecutionFile(
   if (execution.dashboardId) {
     const dashboard = await loadScopedDashboard(em, execution.dashboardId, access)
     if (!dashboard || !(await canViewDashboard(em, dashboard, access))) return false
+    const runAs = dashboardExportRunAs(execution)
+    let runAccess = access
+    if (runAs) {
+      if (!container) return false
+      const identity = await resolveDashboardRunIdentity(container, em, dashboard, access, runAs.viewAsUserId)
+      if (!identity.ok) return false
+      runAccess = identity.runAccess
+    }
     for (const reportId of renderedReportIds(execution)) {
-      if (!(await canStillSeeReport(em, reportId, access))) return false
+      if (!(await canStillSeeReport(em, reportId, runAccess, undefined, access))) return false
     }
     return true
   }

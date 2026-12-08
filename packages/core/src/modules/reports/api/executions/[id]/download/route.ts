@@ -72,7 +72,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
   if (!execution || !isExecutionFileOwner(execution, access.userId)) return notFound()
   if (execution.resultAttachmentId) {
     if (execution.status !== 'completed') return notReady()
-    if (!(await canDownloadExecutionFile(em, execution, access))) return notFound()
+    if (!(await canDownloadExecutionFile(em, execution, access, container))) return notFound()
     const file = await readExportFile(container, { attachmentId: execution.resultAttachmentId, executionId: execution.id, auth })
     if (!file) return notFound()
     // S3: send the browser to a short-lived signed URL; storage serves the

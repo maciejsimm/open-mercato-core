@@ -938,8 +938,14 @@ export const dashboardMoveSchema = z.object({
 })
 export type DashboardMoveInput = z.infer<typeof dashboardMoveSchema>
 
+export const dashboardFilterValuesSchema = z.record(z.string().min(1).max(80), z.unknown())
+
 export const dashboardRunSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
+  /** Dashboard filter selections, `filterId -> value` (as the per-tile run takes them). */
+  filters: dashboardFilterValuesSchema.optional(),
+  /** `specified_user` dashboards with `allowViewAs`: run as this user (self or a subordinate). */
+  viewAsUserId: uuid().optional(),
   embedId: uuid().optional(),
   /** `interactive` for first paint / embeds (3 s per tile), `run` (default) for refresh. */
   tier: z.enum(['interactive', 'run']).optional(),
@@ -949,8 +955,6 @@ export const dashboardRunSchema = z.object({
   timeZone: requestTimeZoneSchema.optional(),
 })
 export type DashboardRunInput = z.infer<typeof dashboardRunSchema>
-
-export const dashboardFilterValuesSchema = z.record(z.string().min(1).max(80), z.unknown())
 
 export const dashboardTileRunSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),

@@ -32,7 +32,7 @@ async function canReadExecutionFile(input: AttachmentAccessInput, executionId: s
   if (!execution || execution.status !== 'completed' || execution.resultAttachmentId !== input.attachment.id) return false
   const access = await resolveAccessForUser(container, em, userId, { tenantId, organizationId })
   if (signal.aborted) return false
-  return canDownloadExecutionFile(em, execution, access)
+  return canDownloadExecutionFile(em, execution, access, container)
 }
 
 export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{

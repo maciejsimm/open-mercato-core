@@ -19,8 +19,8 @@ export type ExportDispatchResult = { executionId: string; progressJobId: string 
 /**
  * Record a `pending` export execution for the requester, track it with a
  * cancellable `ProgressJob` and enqueue `reports-export-build`. The worker
- * re-resolves the requester's live ACL; nothing about access is trusted
- * from dispatch time.
+ * re-resolves the requester's live ACL (and a dashboard's run-as / view-as
+ * identity); nothing about access is trusted from dispatch time.
  */
 export async function dispatchExport(input: {
   em: EntityManager
@@ -30,6 +30,8 @@ export async function dispatchExport(input: {
   params: Record<string, unknown>
   /** Dashboard filter-bar selection, printed as the viewer sees it. */
   filters?: Record<string, unknown>
+  /** Dashboard view-as selection; the worker re-resolves the identity live. */
+  viewAsUserId?: string
   locale?: string
   timeZone?: string
   container?: { resolve: <T = unknown>(name: string) => T }
@@ -60,7 +62,7 @@ export async function dispatchExport(input: {
     reportId: target.kind === 'report' ? target.id : null,
     dashboardId: target.kind === 'dashboard' ? target.id : null,
     requestedByUserId: access.userId,
-    paramsHash: hashParams(input.filters && Object.keys(input.filters).length ? { params: input.params, filters: input.filters } : input.params),
+    paramsHash: hashParams(exportHashInput(input)),
     status: 'pending',
     tier: 'async',
     format: input.format,
@@ -80,11 +82,19 @@ export async function dispatchExport(input: {
     format: input.format,
     params: input.params,
     ...(input.filters && Object.keys(input.filters).length ? { filters: input.filters } : {}),
+    ...(input.viewAsUserId ? { viewAsUserId: input.viewAsUserId } : {}),
     requestedByUserId: access.userId,
     locale: input.locale,
     timeZone: input.timeZone,
   })
   return { executionId: execution.id, progressJobId }
+}
+
+/** Params alone, unless the run also carries dashboard filters or a view-as user (they change the data). */
+function exportHashInput(input: { params: Record<string, unknown>; filters?: Record<string, unknown>; viewAsUserId?: string }): Record<string, unknown> {
+  const filters = input.filters && Object.keys(input.filters).length ? input.filters : null
+  if (!filters && !input.viewAsUserId) return input.params
+  return { params: input.params, ...(filters ? { filters } : {}), ...(input.viewAsUserId ? { viewAsUserId: input.viewAsUserId } : {}) }
 }
 
 /** Sync exports stay in the request only when they fit one page and this many bytes. */

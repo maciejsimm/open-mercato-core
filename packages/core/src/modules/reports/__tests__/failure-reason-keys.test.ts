@@ -42,3 +42,30 @@ describe('failure notification reasons are translated', () => {
     expect(missing).toEqual([])
   })
 })
+
+describe('export failure reasons are translated', () => {
+  // ExportJobError codes the export job throws, plus the dashboard identity codes it passes through.
+  const thrown = Array.from(
+    fs.readFileSync(path.join(moduleDir, 'lib', 'export-job.ts'), 'utf8').matchAll(/new ExportJobError\('([a-z_]+)'\)/g),
+    (match) => match[1],
+  )
+  const identityCodes = Array.from(
+    fs.readFileSync(path.join(moduleDir, 'lib', 'dashboard-request.ts'), 'utf8').match(/DashboardIdentityErrorCode = ([^\n]+)/)?.[1].matchAll(/'([a-z_]+)'/g) ?? [],
+    (match) => match[1],
+  )
+
+  it('finds the codes the export job throws', () => {
+    expect(thrown).toEqual(expect.arrayContaining(['dashboard_not_found', 'report_access_denied']))
+    expect(identityCodes).toEqual(['run_as_user_missing', 'view_as_forbidden', 'run_as_user_invalid'])
+  })
+
+  it('has a reason for every code in every locale', () => {
+    const missing = locales.flatMap((locale) =>
+      Array.from(new Set([...thrown, ...identityCodes]))
+        .map((code) => `reports.exports.failureReasons.${code}`)
+        .filter((key) => !dictionaries[locale][key])
+        .map((key) => `${locale}:${key}`),
+    )
+    expect(missing).toEqual([])
+  })
+})

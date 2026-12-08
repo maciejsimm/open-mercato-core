@@ -8,6 +8,8 @@ import { aiTools, AI_RESULT_ROW_LIMIT, setReportsAiRunnerFactory, type ReportsTo
 
 const REPORT_ID = '11111111-1111-4111-8111-111111111111'
 const EXECUTION_ID = '22222222-2222-4222-8222-222222222222'
+const DASHBOARD_ID = '33333333-3333-4333-8333-333333333333'
+const VIEW_AS_ID = '44444444-4444-4444-8444-444444444444'
 
 const ctx = {
   tenantId: 't1',
@@ -39,6 +41,7 @@ describe('reports AI tools', () => {
       'reports.run_report',
       'reports.get_execution',
       'reports.export_report',
+      'reports.export_dashboard',
       'reports.cancel_execution',
       'reports.list_dashboards',
       'reports.run_dashboard_tile',
@@ -49,6 +52,7 @@ describe('reports AI tools', () => {
       'reports.create_alert',
     ])
     expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
+    expect(tool('reports.export_dashboard').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
     expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution', 'reports.create_record_embed', 'reports.create_alert'])
     expect(tool('reports.create_record_embed').requiredFeatures).toEqual(['reports.view', 'reports.embed.manage'])
@@ -112,6 +116,37 @@ describe('reports AI tools', () => {
     })
     expect(result).toEqual({ status: 'running', executionId: EXECUTION_ID, progressJobId: 'p1', format: 'pdf' })
     await expect(tool('reports.export_report').handler({ reportId: REPORT_ID, format: 'docx' }, ctx)).rejects.toThrow()
+  })
+
+  it('export_dashboard starts a background PDF export with params, filters, view-as and time zone', async () => {
+    const run = stubRunner([{ success: true, statusCode: 202, data: { mode: 'async', format: 'pdf', executionId: EXECUTION_ID, progressJobId: 'p1' } }])
+    const result = await tool('reports.export_dashboard').handler(
+      { dashboardId: DASHBOARD_ID, params: { region: 'EU' }, filters: { status: ['open'] }, viewAsUserId: VIEW_AS_ID, timeZone: 'Europe/Warsaw' },
+      ctx,
+    )
+    expect(run).toHaveBeenCalledWith({
+      method: 'POST',
+      path: `/reports/dashboards/${DASHBOARD_ID}/export`,
+      body: { format: 'pdf', params: { region: 'EU' }, filters: { status: ['open'] }, viewAsUserId: VIEW_AS_ID, timeZone: 'Europe/Warsaw' },
+    })
+    expect(result).toEqual({
+      status: 'running',
+      executionId: EXECUTION_ID,
+      progressJobId: 'p1',
+      format: 'pdf',
+      poll: { tool: 'reports.get_execution', input: { executionId: EXECUTION_ID } },
+    })
+  })
+
+  it('export_dashboard sends only the format and empty selections by default, and surfaces API errors', async () => {
+    const run = stubRunner([{ success: true, statusCode: 202, data: { executionId: EXECUTION_ID } }])
+    await tool('reports.export_dashboard').handler({ dashboardId: DASHBOARD_ID }, ctx)
+    expect(run.mock.calls[0][0]).toEqual({ method: 'POST', path: `/reports/dashboards/${DASHBOARD_ID}/export`, body: { format: 'pdf', params: {}, filters: {} } })
+
+    stubRunner([{ success: false, statusCode: 403, error: 'You do not have access to this dashboard', details: { error: { code: 'REPORT_FOLDER_FORBIDDEN' } } }])
+    await expect(tool('reports.export_dashboard').handler({ dashboardId: DASHBOARD_ID }, ctx)).rejects.toMatchObject({ code: 'REPORT_FOLDER_FORBIDDEN', status: 403 })
+    await expect(tool('reports.export_dashboard').handler({ dashboardId: 'not-a-uuid' }, ctx)).rejects.toThrow()
+    await expect(tool('reports.export_dashboard').handler({ dashboardId: DASHBOARD_ID, viewAsUserId: 'someone' }, ctx)).rejects.toThrow()
   })
 
   it('get_execution returns the download URL of a finished export without reading rows', async () => {

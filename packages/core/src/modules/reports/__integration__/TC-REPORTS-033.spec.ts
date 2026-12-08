@@ -161,7 +161,7 @@ test.describe('TC-REPORTS-033: reports AI tools', () => {
     }
     const all = [
       'reports.cancel_execution', 'reports.create_alert', 'reports.create_record_embed', 'reports.describe_dataset',
-      'reports.export_report', 'reports.get_execution', 'reports.list_dashboards', 'reports.list_record_embeds',
+      'reports.export_dashboard', 'reports.export_report', 'reports.get_execution', 'reports.list_dashboards', 'reports.list_record_embeds',
       'reports.list_snapshots', 'reports.run_dashboard_tile', 'reports.run_report',
     ]
     expect(await list(ctx.admin)).toEqual(all)

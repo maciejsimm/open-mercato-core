@@ -82,6 +82,12 @@ export type ExportBuildJob = {
   params?: Record<string, unknown>
   /** Dashboard filter-bar selection (dashboard PDF only); unset filters use their defaults. */
   filters?: Record<string, unknown>
+  /**
+   * Dashboard PDF only: view-as selection of the requester (`specified_user`
+   * dashboards with `allowViewAs`). The worker resolves the dashboard identity
+   * live, as the tile run does; unset runs as the dashboard's own identity.
+   */
+  viewAsUserId?: string
   /** User the export executes as (live ACL re-resolved in the worker). */
   requestedByUserId?: string
   /** Requester's locale at dispatch (headers, PDF labels). */
