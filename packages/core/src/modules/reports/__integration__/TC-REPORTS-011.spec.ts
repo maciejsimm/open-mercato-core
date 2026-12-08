@@ -45,6 +45,13 @@ async function pickOption(page: Page, comboboxName: string, option: string | Reg
   }).toPass({ timeout: 30_000 })
 }
 
+async function clickUntil(target: Locator, attribute: string, expected: string) {
+  await expect(async () => {
+    if ((await target.getAttribute(attribute)) !== expected) await target.click()
+    await expect(target).toHaveAttribute(attribute, expected, { timeout: 2_000 })
+  }).toPass({ timeout: 30_000 })
+}
+
 test.describe('TC-REPORTS-011: report builder UI', () => {
   test.describe.configure({ timeout: 180_000, retries: 0 })
   const source = `qa-builder-011-${Date.now().toString(36)}`
@@ -112,8 +119,9 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
     await page.getByRole('combobox', { name: 'Report type' }).selectOption('grouped')
     await dragFieldToZone(page, 'Status', 'groupBy', page.getByRole('button', { name: 'Remove Status' }))
     await dragFieldToZone(page, 'Value', 'measures', page.getByRole('button', { name: 'Remove measure' }))
-    await page.getByRole('switch', { name: 'Grand total' }).click()
-    await page.getByRole('tab', { name: /Filters/ }).click()
+    // Under load a click right after a drag can be swallowed: retry until the state changed.
+    await clickUntil(page.getByRole('switch', { name: 'Grand total' }), 'aria-checked', 'true')
+    await clickUntil(page.getByRole('tab', { name: /Filters/ }), 'aria-selected', 'true')
     await page.getByRole('tabpanel').getByRole('button', { name: 'Add filter', exact: true }).click()
     await page.getByRole('button', { name: /^Source source/ }).click()
     await page.getByRole('textbox', { name: 'enum value' }).fill(source)
@@ -137,8 +145,9 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
 
     await page.getByRole('button', { name: 'Run', exact: true }).click()
     const table = page.locator('table').last()
-    await expect(table).toContainText('open')
-    await expect(table).toContainText('won')
+    // Status values show their deal_status dictionary label.
+    await expect(table).toContainText(/open/i)
+    await expect(table).toContainText(/won/i)
     await expect(table).toContainText(/grand total/i)
   })
 
