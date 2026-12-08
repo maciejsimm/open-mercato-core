@@ -4,7 +4,7 @@ import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
 import { listVisibleDatasets } from '../../lib/datasets-registry'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['reports.author'] },
+  GET: { requireAuth: true, requireFeatures: ['reports.view'] },
 }
 
 type DatasetSummary = {
@@ -45,7 +45,7 @@ export const openApi = {
   GET: {
     summary: 'List visible reports datasets',
     description:
-      'Returns the datasets the caller can author reports against. Each dataset is a curated, RBAC-aware projection over an indexed entity declared in <module>/reports.ts.',
+      'Returns the datasets the caller can see (needs `reports.view`: the builder lists them, and readers of a shared report need the labels). Visibility follows each dataset\'s required features. Each dataset is a curated, RBAC-aware projection over an indexed entity declared in <module>/reports.ts.',
     tags: ['Reports'],
     responses: {
       200: { description: 'Datasets visible to the caller' },

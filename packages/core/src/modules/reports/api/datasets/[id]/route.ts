@@ -6,7 +6,7 @@ import { describeDatasetAggregation } from '../../../lib/sql/aggregate'
 import { FORMULA_FUNCTIONS } from '../../../lib/formula'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['reports.author'] },
+  GET: { requireAuth: true, requireFeatures: ['reports.view'] },
 }
 
 export async function GET(req: Request, ctx: { params?: { id?: string } }) {
@@ -77,6 +77,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     defaultPageSize: redacted.defaultPageSize ?? null,
     parameters: redacted.parameters ?? [],
     hiddenFieldPaths: redacted.hiddenFieldPaths,
+    recordHref: redacted.recordHref ?? null,
   })
 }
 
@@ -84,7 +85,7 @@ export const openApi = {
   GET: {
     summary: 'Get a reports dataset',
     description:
-      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation. `joins[]` carry the visible, unencrypted fields of each many-to-one joined dataset (`<joinId>.<field>` columns), `relations[]` the one-to-many relations usable in cross filters with the related dataset\'s visible fields, and `formulaFunctions` the functions formulas may call.',
+      'Returns one dataset with fields filtered by the caller\'s ACL. Hidden fields appear in `hiddenFieldPaths` so the builder can show a tooltip explaining the required feature. `aggregatable: false` marks a "list only" dataset (row-dropping query extensions, decision D3); each field carries `groupable`, `aggregatable` and `granularities` (date buckets) for SQL aggregation. `joins[]` carry the visible, unencrypted fields of each many-to-one joined dataset (`<joinId>.<field>` columns), `relations[]` the one-to-many relations usable in cross filters with the related dataset\'s visible fields, and `formulaFunctions` the functions formulas may call. `recordHref` (or null) is the backend record page of a row, `{id}` replaced by the row id.',
     tags: ['Reports'],
     responses: {
       200: { description: 'Dataset detail (fields ACL-filtered)' },
