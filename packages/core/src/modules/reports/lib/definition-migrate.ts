@@ -24,7 +24,7 @@ export type BuilderParameterFilter = { kind: 'parameter'; field: string; op: Fil
 export type BuilderDateRangeFilter = { kind: 'date_range'; field: string; token: DateRangeToken; from?: string; to?: string }
 export type BuilderFilter = BuilderLiteralFilter | BuilderParameterFilter | BuilderDateRangeFilter
 
-export type BuilderChartSpec = Pick<ChartSpec, 'type' | 'xField' | 'yFields' | 'stacked' | 'showLegend'>
+export type BuilderChartSpec = Pick<ChartSpec, 'type' | 'xField' | 'yFields' | 'stacked' | 'showLegend' | 'xAxisLabel' | 'yAxisLabel'>
 
 type BuilderCommon = {
   filters: BuilderFilter[]

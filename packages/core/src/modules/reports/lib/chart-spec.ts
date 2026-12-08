@@ -11,6 +11,9 @@ export type ChartSpec = {
   showLegend?: boolean
   /** Optional named DS chart colors (`blue`, `emerald`, …) overriding the default palette. */
   palette?: string[]
+  /** Optional axis titles set by the report author (cartesian charts). */
+  xAxisLabel?: string
+  yAxisLabel?: string
 }
 
 /**

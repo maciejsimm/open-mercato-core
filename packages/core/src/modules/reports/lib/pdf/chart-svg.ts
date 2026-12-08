@@ -15,10 +15,15 @@ export type ChartSvgOptions = {
   palette: readonly string[]
   /** Value label for the Y axis / data labels / pie slices. */
   formatNumber?: (value: number) => string
+  /** Axis titles set by the report author (cartesian charts). */
+  xAxisTitle?: string
+  yAxisTitle?: string
 }
 
 const PADDING = { top: 16, right: 16, bottom: 56, left: 64 }
 const LEGEND_ROW = 18
+/** Room for an axis title (author-set `xAxisLabel` / `yAxisLabel`). */
+const AXIS_TITLE = 18
 
 function toNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
@@ -88,9 +93,12 @@ function cartesianSvg(
 ): string {
   const { width, height, palette } = options
   const legend = series.length > 1
-  const plotBottom = height - PADDING.bottom - (legend ? LEGEND_ROW * 2 : 0)
+  const xTitle = options.xAxisTitle?.trim() || ''
+  const yTitle = options.yAxisTitle?.trim() || ''
+  const left = PADDING.left + (yTitle ? AXIS_TITLE : 0)
+  const plotBottom = height - PADDING.bottom - (legend ? LEGEND_ROW * 2 : 0) - (xTitle ? AXIS_TITLE : 0)
   const plotHeight = Math.max(40, plotBottom - PADDING.top)
-  const plotWidth = Math.max(40, width - PADDING.left - PADDING.right)
+  const plotWidth = Math.max(40, width - left - PADDING.right)
 
   const stackTotals = categories.map((_, i) =>
     series.filter((s) => s.kind === 'bar' && s.stacked).reduce((sum, s) => sum + Math.max(0, s.values[i] ?? 0), 0),
@@ -103,14 +111,14 @@ function cartesianSvg(
   const hi = ticks[ticks.length - 1]
   const scaleY = (v: number) => plotBottom - ((v - lo) / (hi - lo || 1)) * plotHeight
   const band = plotWidth / Math.max(1, categories.length)
-  const centerX = (i: number) => PADDING.left + band * i + band / 2
+  const centerX = (i: number) => left + band * i + band / 2
   const format = options.formatNumber ?? fmt
 
   const parts: string[] = []
   for (const tick of ticks) {
     const y = scaleY(tick)
-    parts.push(`<line x1="${PADDING.left}" x2="${width - PADDING.right}" y1="${y}" y2="${y}" class="grid"/>`)
-    parts.push(`<text x="${PADDING.left - 6}" y="${y + 3}" text-anchor="end" class="tick">${escapeHtml(format(tick))}</text>`)
+    parts.push(`<line x1="${left}" x2="${width - PADDING.right}" y1="${y}" y2="${y}" class="grid"/>`)
+    parts.push(`<text x="${left - 6}" y="${y + 3}" text-anchor="end" class="tick">${escapeHtml(format(tick))}</text>`)
   }
   const labelEvery = Math.max(1, Math.ceil(categories.length / Math.max(1, Math.floor(plotWidth / 48))))
   categories.forEach((category, i) => {
@@ -127,7 +135,7 @@ function cartesianSvg(
   grouped.forEach(({ s, index }, slot) => {
     s.values.forEach((value, i) => {
       if (value === null) return
-      const x = PADDING.left + band * i + (band - barSlot) / 2 + slot * groupedWidth
+      const x = left + band * i + (band - barSlot) / 2 + slot * groupedWidth
       const y = scaleY(value)
       parts.push(`<rect x="${x}" y="${Math.min(y, zero)}" width="${Math.max(1, groupedWidth - 2)}" height="${Math.abs(zero - y)}" fill="${color(palette, index)}"/>`)
       if (showDataLabels) {
@@ -138,7 +146,7 @@ function cartesianSvg(
   bars.filter(({ s }) => s.stacked).forEach(({ s, index }) => {
     s.values.forEach((value, i) => {
       if (value === null || value <= 0) return
-      const x = PADDING.left + band * i + (band - barSlot) / 2 + grouped.length * groupedWidth
+      const x = left + band * i + (band - barSlot) / 2 + grouped.length * groupedWidth
       const top = scaleY(stackOffsets[i] + value)
       const bottom = scaleY(stackOffsets[i])
       stackOffsets[i] += value
@@ -158,8 +166,15 @@ function cartesianSvg(
     }
     parts.push(`<polyline points="${points.join(' ')}" fill="none" stroke="${color(palette, index)}" stroke-width="2"/>`)
   })
-  parts.push(`<line x1="${PADDING.left}" x2="${width - PADDING.right}" y1="${zero}" y2="${zero}" class="axis"/>`)
-  if (legend) parts.push(legendSvg(series.map((s) => s.label), palette, plotBottom + 28, width))
+  parts.push(`<line x1="${left}" x2="${width - PADDING.right}" y1="${zero}" y2="${zero}" class="axis"/>`)
+  if (xTitle) {
+    parts.push(`<text x="${left + plotWidth / 2}" y="${plotBottom + 34}" text-anchor="middle" class="axis-title">${escapeHtml(truncateAxisLabel(xTitle, 60))}</text>`)
+  }
+  if (yTitle) {
+    const cy = PADDING.top + plotHeight / 2
+    parts.push(`<text x="14" y="${cy}" text-anchor="middle" transform="rotate(-90 14 ${cy})" class="axis-title">${escapeHtml(truncateAxisLabel(yTitle, 40))}</text>`)
+  }
+  if (legend) parts.push(legendSvg(series.map((s) => s.label), palette, plotBottom + 28 + (xTitle ? AXIS_TITLE : 0), width))
   return parts.join('')
 }
 

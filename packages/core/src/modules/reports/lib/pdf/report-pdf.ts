@@ -248,6 +248,8 @@ export function buildChartSvg(input: {
     width: input.width,
     height: input.height,
     palette: chartPaletteFor(chart),
+    xAxisTitle: chart.xAxisLabel,
+    yAxisTitle: chart.yAxisLabel,
     formatNumber: (value) =>
       yColumn?.kind === 'money' && yColumn.currency
         ? formatReportValue(value, yColumn, ctx)

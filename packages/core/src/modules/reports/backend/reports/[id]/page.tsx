@@ -3082,6 +3082,28 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
             {t('reports.detail.chart.showLegend', 'Show legend')}
           </label>
         </div>
+        <div className="grid gap-3 pt-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-muted-foreground">{t('reports.detail.chart.xAxisLabel', 'X axis title')}</span>
+            <Input
+              value={definition.chart.xAxisLabel ?? ''}
+              maxLength={120}
+              placeholder={t('reports.detail.chart.axisLabelPlaceholder', 'Optional')}
+              onChange={(e) => updateChart({ xAxisLabel: e.target.value ? e.target.value : undefined })}
+              disabled={!canEdit}
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-muted-foreground">{t('reports.detail.chart.yAxisLabel', 'Y axis title')}</span>
+            <Input
+              value={definition.chart.yAxisLabel ?? ''}
+              maxLength={120}
+              placeholder={t('reports.detail.chart.axisLabelPlaceholder', 'Optional')}
+              onChange={(e) => updateChart({ yAxisLabel: e.target.value ? e.target.value : undefined })}
+              disabled={!canEdit}
+            />
+          </label>
+        </div>
       </Zone>
 
       <Zone

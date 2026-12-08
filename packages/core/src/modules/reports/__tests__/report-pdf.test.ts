@@ -137,6 +137,15 @@ describe('chart SVG', () => {
     expect(combo).toContain('<svg')
   })
 
+  it('draws the author-set axis titles and none by default', () => {
+    const plan = { kind: 'bar' as const, index: 'x', categories: ['a'], data: [{ x: 'Q1', a: 1 }] }
+    const titled = renderChartSvg(plan, { palette, xAxisTitle: 'Quarter <1>', yAxisTitle: 'Deals' })
+    expect((titled.match(/class="axis-title"/g) ?? []).length).toBe(2)
+    expect(titled).toContain('Quarter &lt;1&gt;')
+    expect(titled).toContain('rotate(-90')
+    expect(renderChartSvg(plan, { palette })).not.toContain('axis-title')
+  })
+
   it('escapes category labels and produces round axis ticks', () => {
     const svg = renderChartSvg({ kind: 'line', index: 'x', categories: ['v'], data: [{ x: '<script>', v: 5 }] }, { palette })
     expect(svg).not.toContain('<script>')

@@ -348,6 +348,8 @@ export function ReportChart({
     : null
   if (!cartesianPlan) return null
   const model = cartesianModel(cartesianPlan, plan, palette)
+  const xAxisTitle = spec.xAxisLabel?.trim() || undefined
+  const yAxisTitle = spec.yAxisLabel?.trim() || undefined
   if (!model) return null
 
   const labelByKey = new Map(model.series.map((s) => [s.key, s.label]))
@@ -393,15 +395,17 @@ export function ReportChart({
               interval={denseX ? 'preserveStartEnd' : 0}
               angle={denseX ? -30 : 0}
               textAnchor={denseX ? 'end' : 'middle'}
-              height={denseX ? 56 : 32}
+              height={(denseX ? 56 : 32) + (xAxisTitle ? 20 : 0)}
               tickFormatter={(value: unknown) => truncateAxisLabel(value)}
+              {...(xAxisTitle ? { label: { value: xAxisTitle, position: 'insideBottom' as const, offset: 0, className: 'fill-muted-foreground text-xs font-medium' } } : {})}
             />
             <YAxis
               tickLine={false}
               axisLine={false}
               tick={AXIS_TICK}
-              width={64}
+              width={64 + (yAxisTitle ? 20 : 0)}
               tickFormatter={axisFormatter}
+              {...(yAxisTitle ? { label: { value: yAxisTitle, angle: -90, position: 'insideLeft' as const, style: { textAnchor: 'middle' }, className: 'fill-muted-foreground text-xs font-medium' } } : {})}
             />
             <Tooltip
               cursor={{ fill: 'var(--muted)', opacity: 0.5 }}

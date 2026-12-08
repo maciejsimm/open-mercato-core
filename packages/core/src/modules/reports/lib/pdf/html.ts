@@ -123,6 +123,7 @@ h2 { font-size: 12px; margin: 0 0 6px; }
 .chart { margin: 4px 0 10px; break-inside: avoid; }
 .report-chart text { font-family: inherit; }
 .report-chart .tick { font-size: 9px; fill: #6b7280; }
+.report-chart .axis-title { font-size: 10px; font-weight: 600; fill: #374151; }
 .report-chart .legend { font-size: 9px; fill: #374151; }
 .report-chart .label { font-size: 8px; fill: #374151; }
 .report-chart .grid { stroke: #e5e7eb; stroke-width: 1; }
