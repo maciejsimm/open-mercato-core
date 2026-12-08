@@ -35,7 +35,9 @@ import {
   executionResultUrl,
   executionStatusUrl,
   formatEstimate,
+  completedExecutionResult,
   pollExecution,
+  readExecutionResultPage,
   readRunError,
   readRunTierMeta,
   runErrorMessage,
@@ -508,7 +510,7 @@ export function EmbedCard({
             },
             fetchResult: async (id) => {
               const page = await apiCall<ExecutionResultPage>(executionResultUrl(id), { signal: controller.signal })
-              return page.ok && Array.isArray(page.result?.rows) ? page.result!.rows! : null
+              return page.ok ? readExecutionResultPage(page.result) : null
             },
             sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
             isCancelled: () => cancelled,
@@ -518,7 +520,7 @@ export function EmbedCard({
             setRunError(tRef.current('reports.embed.error.run', 'Failed to render embed.'))
             return
           }
-          setResult({ mode: 'sync', rows: settled.rows, total: settled.rowCount ?? settled.rows.length })
+          setResult(completedExecutionResult(settled) as ReportRunResponse)
           return
         }
         setResult(call.result ?? null)

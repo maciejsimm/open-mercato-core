@@ -287,6 +287,8 @@ export function recordsDefinition(definition: ReportDefinition, dataset: Dataset
       break
   }
   measures.forEach((measure) => add(measure.field))
+  // Rows of a dataset with a record page carry their id so the list can link each record.
+  if (dataset.recordHref && dataset.fields.some((field) => field.key === 'id')) add('id')
   for (const field of dataset.fields) {
     if (fields.length >= Math.min(6, RECORD_FIELD_LIMIT)) break
     if (field.kind === 'json') continue

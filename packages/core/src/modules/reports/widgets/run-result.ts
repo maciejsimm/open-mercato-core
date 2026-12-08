@@ -101,7 +101,7 @@ export function pollDelayMs(attempt: number): number {
 export type ExecutionStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 export type ExecutionPollResult =
-  | { status: 'completed'; rows: Record<string, unknown>[]; rowCount: number | null }
+  | { status: 'completed'; rows: Record<string, unknown>[]; rowCount: number | null; meta?: Record<string, unknown> }
   | { status: 'failed' | 'cancelled'; error: string | null }
   | { status: 'aborted' }
 
@@ -112,13 +112,19 @@ export type ExecutionStatusBody = {
   error?: string | null
 }
 
+/** What `fetchResult` may return: the rows alone, or the rows with the stored result meta. */
+export type ExecutionResultFetch = Record<string, unknown>[] | { rows: Record<string, unknown>[]; meta?: Record<string, unknown> | null }
+
 export type PollDeps = {
   fetchStatus: (executionId: string) => Promise<{ ok: boolean; body: ExecutionStatusBody | null }>
   sleep: (ms: number) => Promise<void>
   isCancelled: () => boolean
   onAttempt?: (attempt: number) => void
-  /** Load the rows of a completed execution (paged `/result` endpoint). Falls back to `body.rows`. */
-  fetchResult?: (executionId: string) => Promise<Record<string, unknown>[] | null>
+  /**
+   * Load the rows of a completed execution (paged `/result` endpoint). Falls back to `body.rows`.
+   * Return `{ rows, meta }` to keep the stored meta (columns, currencies, fk labels) for formatting.
+   */
+  fetchResult?: (executionId: string) => Promise<ExecutionResultFetch | null>
   /** Give up after this many attempts (defaults to 180 ≈ 30 min). */
   maxAttempts?: number
 }
@@ -136,10 +142,13 @@ export async function pollExecution(executionId: string, deps: PollDeps): Promis
     if (body.status === 'completed') {
       const fetched = deps.fetchResult ? await deps.fetchResult(executionId) : null
       if (deps.isCancelled()) return { status: 'aborted' }
+      const fetchedRows = Array.isArray(fetched) ? fetched : fetched?.rows ?? null
+      const meta = fetched && !Array.isArray(fetched) && fetched.meta ? fetched.meta : undefined
       return {
         status: 'completed',
-        rows: fetched ?? (Array.isArray(body.rows) ? body.rows : []),
+        rows: fetchedRows ?? (Array.isArray(body.rows) ? body.rows : []),
         rowCount: typeof body.rowCount === 'number' ? body.rowCount : null,
+        ...(meta ? { meta } : {}),
       }
     }
     if (body.status === 'failed' || body.status === 'cancelled') {
@@ -209,4 +218,30 @@ export function readRunTierMeta(body: unknown): RunTierMeta {
 export function formatEstimate(rows: number | null, locale?: string): string | null {
   if (rows === null || rows <= 0) return null
   return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(rows)
+}
+
+/** `fetchResult` payload of one `/result` page: its rows with the stored meta; null when unusable. */
+export function readExecutionResultPage(page: ExecutionResultPage | null | undefined): { rows: Record<string, unknown>[]; meta?: Record<string, unknown> } | null {
+  if (!page || !Array.isArray(page.rows)) return null
+  const meta = page.meta && typeof page.meta === 'object' && !Array.isArray(page.meta) ? page.meta : undefined
+  return meta ? { rows: page.rows, meta } : { rows: page.rows }
+}
+
+/**
+ * The sync-shaped run result of a completed background execution. Keeps the
+ * stored meta (columns, mixed currencies, fk labels) so money, dates and fk
+ * values format like a direct run.
+ */
+export function completedExecutionResult(settled: { rows: Record<string, unknown>[]; rowCount: number | null; meta?: Record<string, unknown> }): {
+  mode: 'sync'
+  rows: Record<string, unknown>[]
+  total: number
+  meta?: Record<string, unknown>
+} {
+  return {
+    mode: 'sync',
+    rows: settled.rows,
+    total: settled.rowCount ?? settled.rows.length,
+    ...(settled.meta ? { meta: settled.meta } : {}),
+  }
 }

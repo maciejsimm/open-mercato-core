@@ -26,6 +26,7 @@ import {
   DialogFooter,
 } from '@open-mercato/ui/primitives/dialog'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import {
   DndContext,
   DragOverlay,
@@ -109,19 +110,34 @@ import {
   missingRequiredParams,
 } from './components/builder-helpers'
 import { ParameterValueInput, parameterLabel } from '../../../widgets/injection/record-embed-host/ParameterValueInput'
+import {
+  coerceParameterFilterOp,
+  compatibleParameters,
+  countParameterFilters,
+  defaultParameterFilter,
+  parameterFilterOps,
+  parameterValueSource,
+  removeParameterFilters,
+  renameParameterFilters,
+  undeclaredParameterKeys,
+} from './components/parameter-filters'
+import { parameterKeysLabel } from '../../../lib/parameter-labels'
 import { TruncationNotice } from '../../../widgets/TruncationNotice'
 import { useReportsFeatures } from '../../../widgets/useReportsFeatures'
 import {
   executionCancelUrl,
   executionResultUrl,
   executionStatusUrl,
+  completedExecutionResult,
   pollExecution,
+  readExecutionResultPage,
   readFkLabels,
   readRunError,
   readRunTierMeta,
   runErrorMessage,
   type ExecutionResultPage,
   type ExecutionStatusBody,
+  type RunError,
   type RunTierMeta,
 } from '../../../widgets/run-result'
 import { RunTierStatus, TooHeavyNotice } from '../../../widgets/RunTierStatus'
@@ -201,6 +217,8 @@ type DatasetDetail = {
   hiddenFieldPaths?: string[]
   joins?: Array<{ id: string; labelKey?: string | null; available?: boolean; fields?: DatasetFieldRow[] }>
   relations?: DatasetRelationOption[]
+  /** Backend record page of a row (`{id}` placeholder), when the dataset has one. */
+  recordHref?: string | null
 }
 
 type ReportRunResponse = {
@@ -776,9 +794,8 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           }
         }
       } catch (err) {
-        const message = err instanceof Error
-          ? err.message
-          : tRef.current('reports.detail.error.load', 'Failed to load report.')
+        // Never show a bare transport message ("Forbidden") as the page error.
+        const message = tRef.current('reports.detail.error.load', 'Failed to load report.')
         if (typeof console !== 'undefined') {
           console.error('[reports/detail] load threw', err)
         }
@@ -842,6 +859,11 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   }, [canEdit, report, reportsFeatures.isLoading])
 
   const markDirty = React.useCallback(() => setIsDirty(true), [])
+  /** Run errors name parameter keys: show the parameter labels instead. */
+  const labelRunErrorParameters = React.useCallback(
+    (error: RunError): RunError => (error.parameter ? { ...error, parameter: parameterKeysLabel(error.parameter, parameters, t) } : error),
+    [parameters, t],
+  )
 
   const editRevision = React.useRef(0)
   const draftStash = React.useRef<DraftStash>({})
@@ -944,6 +966,12 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
 
   const handleSave = React.useCallback(async () => {
     if (!report || !canEdit) return
+    // A filter bound to an undeclared parameter is dropped at run time and would widen the report.
+    const unbound = undeclaredParameterKeys(definition.filters as FilterShape[], parameters)
+    if (unbound.length > 0) {
+      flash(t('reports.detail.error.parameterUndeclared', 'Filters use parameters that are not declared: {parameters}. Declare them or remove the filters.', { parameters: unbound.join(', ') }), 'error')
+      return
+    }
     setIsSaving(true)
     try {
       await apiCallOrThrow('/api/reports/reports', {
@@ -992,10 +1020,11 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         },
         fetchResult: async (id) => {
           const page = await apiCall<ExecutionResultPage>(executionResultUrl(id))
-          if (!page.ok || !Array.isArray(page.result?.rows)) return null
+          const fetched = page.ok ? readExecutionResultPage(page.result) : null
+          if (!fetched) return null
           setRunTierMeta({ ...EMPTY_TIER_META, mode: 'full', asOf: typeof page.result?.meta?.asOf === 'string' ? page.result.meta.asOf : null })
           setResultCursor({ executionId: id, cursor: page.result?.nextCursor ?? null })
-          return page.result!.rows!
+          return fetched
         },
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         isCancelled: () => pollCancelled.current,
@@ -1009,7 +1038,8 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         setRunError(t('reports.detail.run.asyncFailed', 'The background run did not finish. Try again later.'))
         return
       }
-      setRunResult({ mode: 'sync', rows: settled.rows, total: settled.rowCount ?? settled.rows.length })
+      // Keep the stored meta (columns, currencies, fk labels) so values format like a direct run.
+      setRunResult(completedExecutionResult(settled) as ReportRunResponse)
     } finally {
       setAsyncPending(false)
       setAsyncExecutionId(null)
@@ -1036,7 +1066,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     setResultCursor(null)
     const missing = missingRequiredParams(parameters, runParamValues)
     if (missing.length > 0) {
-      setRunError(runErrorMessage({ code: 'parameter_required', message: null, parameter: missing.join(', ') }, t))
+      setRunError(runErrorMessage({ code: 'parameter_required', message: null, parameter: parameterKeysLabel(missing.join(', '), parameters, t) }, t))
       return
     }
     setIsRunning(true)
@@ -1050,7 +1080,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         },
       )
       if (!call.ok) {
-        const known = runErrorMessage(readRunError(call.result), t)
+        const known = runErrorMessage(labelRunErrorParameters(readRunError(call.result)), t)
         const fallback = call.result?.error?.message ?? t('reports.detail.error.run', 'Failed to run report.')
         setRunError(known ?? fallback)
         return
@@ -1076,13 +1106,13 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     } finally {
       setIsRunning(false)
     }
-  }, [awaitExecution, parameters, report, runParamValues, t])
+  }, [awaitExecution, labelRunErrorParameters, parameters, report, runParamValues, t])
 
   const handleExportFile = React.useCallback(async (format: ExportFileFormat) => {
     if (!report) return
     const missing = missingRequiredParams(parameters, runParamValues)
     if (missing.length > 0) {
-      flash(runErrorMessage({ code: 'parameter_required', message: null, parameter: missing.join(', ') }, t) ?? t('reports.detail.error.export', 'Export failed.'), 'error')
+      flash(runErrorMessage({ code: 'parameter_required', message: null, parameter: parameterKeysLabel(missing.join(', '), parameters, t) }, t) ?? t('reports.detail.error.export', 'Export failed.'), 'error')
       return
     }
     try {
@@ -1164,7 +1194,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(buildRunRequestBody({ mode: 'sync', cursor: resultCursor.cursor, params: buildRunParams(parameters, runParamValues), drill: drillRef.current, records: recordsRef.current })),
       })
-      if (!call.ok || call.result?.mode === 'async') throw new Error(runErrorMessage(readRunError(call.result), t) ?? t('reports.detail.error.run', 'Failed to run report.'))
+      if (!call.ok || call.result?.mode === 'async') throw new Error(runErrorMessage(labelRunErrorParameters(readRunError(call.result)), t) ?? t('reports.detail.error.run', 'Failed to run report.'))
       const nextMeta = readRunTierMeta(call.result)
       const rows = call.result?.rows ?? []
       setRunResult((prev) => (prev ? { ...prev, rows: [...(prev.rows ?? []), ...rows], total: call.result?.total ?? prev.total, meta: call.result?.meta ?? prev.meta } : prev))
@@ -1175,7 +1205,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     } finally {
       setIsLoadingMore(false)
     }
-  }, [isLoadingMore, parameters, report, resultCursor, runParamValues, t])
+  }, [isLoadingMore, labelRunErrorParameters, parameters, report, resultCursor, runParamValues, t])
 
   const handleCountAll = React.useCallback(async () => {
     if (!report) return
@@ -1187,7 +1217,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         body: JSON.stringify({ params: buildRunParams(parameters, runParamValues) }),
       })
       if (!call.ok || typeof call.result?.total !== 'number') {
-        flash(runErrorMessage(readRunError(call.result), t) ?? t('reports.tiers.countFailed', 'Could not count all rows.'), 'error')
+        flash(runErrorMessage(labelRunErrorParameters(readRunError(call.result)), t) ?? t('reports.tiers.countFailed', 'Could not count all rows.'), 'error')
         return
       }
       const exact = call.result.total
@@ -1196,7 +1226,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     } finally {
       setIsCounting(false)
     }
-  }, [parameters, report, runParamValues, t])
+  }, [labelRunErrorParameters, parameters, report, runParamValues, t])
 
   const executionDeepLinkHandled = React.useRef(false)
   React.useEffect(() => {
@@ -1503,6 +1533,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                     isRunning={isPreviewing}
                     viewMode="edit"
                     fieldByKey={fieldByKey}
+                    recordHref={dataset?.recordHref ?? null}
                     onColumnFormatChange={canEdit ? handleColumnFormatChange : undefined}
                     onConditionalFormatChange={canEdit ? handleConditionalFormatChange : undefined}
                     tierMeta={previewTierMeta}
@@ -1557,6 +1588,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
             <>
               <RunParameterBar
                 parameters={parameters}
+                valueSourceFor={(param) => parameterValueSource(param.key, definition.filters as FilterShape[], report.datasetId)}
                 values={runParamValues}
                 isRunning={isRunning}
                 onChange={(key, value) => setRunParamValues((prev) => ({ ...prev, [key]: value }))}
@@ -1612,6 +1644,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                 viewMode="run"
                 fieldByKey={fieldByKey}
                 recordsMode={drill?.records === true}
+                recordHref={dataset?.recordHref ?? null}
                 onShowRecords={showRecordsGroupKeys && !drill?.records ? handleShowRecords : undefined}
                 canShowRecords={canShowRecords}
                 showRecordsGroupKeys={showRecordsGroupKeys ?? undefined}
@@ -2258,6 +2291,7 @@ function EditorTabsCard({
             }}
             filterLogic={definition.filterLogic ?? ''}
             onFilterLogicChange={(logic) => onDefinitionChange(withExtra(definition, 'filterLogic', logic))}
+            parameters={parameters}
             t={t}
           />
           <CrossFiltersSection
@@ -2294,8 +2328,15 @@ function EditorTabsCard({
         <TabsContent value="parameters" className="p-3">
           <ParametersSection
             parameters={parameters}
+            filters={definition.filters as FilterShape[]}
             canEdit={canEdit}
-            onChange={onParametersChange}
+            onChange={(nextParameters, nextFilters) => {
+              if (nextFilters) {
+                const next = { ...definition, filters: nextFilters } as Definition
+                onDefinitionChange(nextFilters.length === 0 ? withExtra(next, 'filterLogic', undefined) : next)
+              }
+              onParametersChange(nextParameters)
+            }}
             t={t}
           />
         </TabsContent>
@@ -3173,10 +3214,12 @@ type FiltersSectionProps = {
   onChange: (next: FilterShape[]) => void
   filterLogic: string
   onFilterLogicChange: (next: string) => void
+  /** Declared report parameters a filter can bind to. */
+  parameters: ParameterDef[]
   t: ReturnType<typeof useT>
 }
 
-function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filterLogic, onFilterLogicChange, t }: FiltersSectionProps) {
+function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filterLogic, onFilterLogicChange, parameters, t }: FiltersSectionProps) {
   const usedDateRangeFields = React.useMemo(
     () => new Set(filters.filter((f) => f.kind === 'date_range').map((f) => f.field)),
     [filters],
@@ -3197,6 +3240,18 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filter
 
   const addRelativeDate = (fieldKey: string) => {
     onChange([...filters, defaultRelativeDateFilter(fieldKey)])
+  }
+
+  // A parameter filter needs a declared parameter whose kind fits the field.
+  const parameterFilterFields = React.useMemo(
+    () => fields.filter((f) => !f.encrypted && compatibleParameters(f.kind, parameters).length > 0),
+    [fields, parameters],
+  )
+  const addParameterFilter = (fieldKey: string) => {
+    const field = fieldByKey.get(fieldKey)
+    if (!field) return
+    const next = defaultParameterFilter(field, parameters)
+    if (next) onChange([...filters, next])
   }
   const atLimit = filters.length >= MAX_FILTERS
 
@@ -3234,6 +3289,7 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filter
                   filter={filter}
                   fields={fields}
                   fieldByKey={fieldByKey}
+                  parameters={parameters}
                   canEdit={canEdit}
                   onChange={(next) => updateAt(idx, next)}
                   onRemove={() => removeAt(idx)}
@@ -3278,7 +3334,20 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filter
           onPick={addRelativeDate}
           t={t}
         />
+        <FilterAddPicker
+          fields={parameterFilterFields}
+          excluded={new Set()}
+          buttonLabel={t('reports.detail.filters.addParameter', 'Add parameter filter')}
+          disabled={!canEdit || atLimit}
+          onPick={addParameterFilter}
+          t={t}
+        />
       </div>
+      {parameters.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t('reports.detail.filters.parameterHint', 'Declare a parameter in the Parameters tab to filter by a value chosen at run time.')}
+        </p>
+      ) : null}
     </section>
   )
 }
@@ -3351,13 +3420,14 @@ type FilterRowProps = {
   filter: FilterShape
   fields: DatasetFieldRow[]
   fieldByKey: Map<string, DatasetFieldRow>
+  parameters: ParameterDef[]
   canEdit: boolean
   onChange: (next: FilterShape) => void
   onRemove: () => void
   t: ReturnType<typeof useT>
 }
 
-function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t }: FilterRowProps) {
+function FilterRow({ filter, fields, fieldByKey, parameters, canEdit, onChange, onRemove, t }: FilterRowProps) {
   const field = fieldByKey.get(filter.field)
 
   if (filter.kind === 'relative_date') {
@@ -3435,23 +3505,16 @@ function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t 
   }
 
   if (filter.kind === 'parameter') {
-    // Parameters land in 3.3d. Read-only summary for now.
     return (
-      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5">
-        <span className="text-xs font-medium uppercase text-muted-foreground">{t('reports.detail.filters.parameterPrefix', 'Parameter')}</span>
-        <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
-        <span className="font-mono text-xs">{filter.op}</span>
-        <span className="font-mono text-xs">@{filter.parameter}</span>
-        <button
-          type="button"
-          className="ml-auto rounded-sm p-1 hover:bg-muted disabled:opacity-50"
-          onClick={() => canEdit && onRemove()}
-          disabled={!canEdit}
-          aria-label={t('reports.detail.filters.remove', 'Remove filter')}
-        >
-          <X className="size-3.5" aria-hidden />
-        </button>
-      </div>
+      <ParameterFilterRow
+        filter={filter}
+        field={field}
+        parameters={parameters}
+        canEdit={canEdit}
+        onChange={onChange}
+        onRemove={onRemove}
+        t={t}
+      />
     )
   }
 
@@ -3485,7 +3548,7 @@ function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t 
         className="h-8 rounded-md border border-input bg-background px-2 text-xs"
       >
         {ops.map((op) => (
-          <option key={op} value={op}>{t(`reports.detail.filters.op.${op}`, op)}</option>
+          <option key={op} value={op}>{filterOpLabel(op, t)}</option>
         ))}
       </select>
       {valueComponent}
@@ -3498,6 +3561,118 @@ function FilterRow({ filter, fields, fieldByKey, canEdit, onChange, onRemove, t 
       >
         <X className="size-3.5" aria-hidden />
       </button>
+    </div>
+  )
+}
+
+/** Readable operator label ("≥", "contains"), never the raw DSL token. */
+const FILTER_OP_FALLBACKS: Record<FilterOp, string> = {
+  eq: '=',
+  ne: '≠',
+  in: 'in',
+  nin: 'not in',
+  gt: '>',
+  gte: '≥',
+  lt: '<',
+  lte: '≤',
+  contains: 'contains',
+  starts_with: 'starts with',
+  ends_with: 'ends with',
+  is_null: 'is null',
+  is_not_null: 'is not null',
+  between: 'between',
+}
+
+function filterOpLabel(op: FilterOp, t: ReturnType<typeof useT>): string {
+  return t(`reports.detail.filters.op.${op}`, FILTER_OP_FALLBACKS[op] ?? op)
+}
+
+type ParameterFilterRowProps = {
+  filter: Extract<FilterShape, { kind: 'parameter' }>
+  field: DatasetFieldRow | undefined
+  parameters: ParameterDef[]
+  canEdit: boolean
+  onChange: (next: FilterShape) => void
+  onRemove: () => void
+  t: ReturnType<typeof useT>
+}
+
+/** `<field> <operator> <parameter>`: the value comes from the parameter the viewer fills in at run time. */
+function ParameterFilterRow({ filter, field, parameters, canEdit, onChange, onRemove, t }: ParameterFilterRowProps) {
+  const fieldKind = field?.kind ?? 'text'
+  const bound = parameters.find((param) => param.key === filter.parameter)
+  const candidates = compatibleParameters(fieldKind, parameters)
+  const parameterOptions = bound && !candidates.includes(bound) ? [...candidates, bound] : candidates
+  const allowedOps = parameterFilterOps(fieldKind, bound?.kind)
+  const opOptions = allowedOps.includes(filter.op) ? allowedOps : [filter.op, ...allowedOps]
+  const fieldLabel = field ? resultFieldLabel(field, t) : filter.field
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5"
+      data-testid="reports-parameter-filter"
+    >
+      <span className="text-xs font-medium uppercase text-muted-foreground">{t('reports.detail.filters.parameterPrefix', 'Parameter')}</span>
+      <span className="font-medium">{fieldLabel}</span>
+      <Select
+        value={filter.op}
+        onValueChange={(next) => {
+          const op = opOptions.find((candidate) => candidate === next)
+          if (op) onChange({ ...filter, op })
+        }}
+        disabled={!canEdit}
+      >
+        <SelectTrigger
+          size="sm"
+          className="w-auto min-w-20"
+          aria-label={t('reports.detail.filters.parameterOperator', 'Operator for {field}', { field: fieldLabel })}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {opOptions.map((op) => (
+            <SelectItem key={op} value={op}>{filterOpLabel(op, t)}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select
+        value={bound ? filter.parameter : ''}
+        onValueChange={(key) => {
+          const next = parameters.find((param) => param.key === key)
+          if (!next) return
+          onChange({ ...filter, parameter: next.key, op: coerceParameterFilterOp(filter.op, fieldKind, next.kind) })
+        }}
+        disabled={!canEdit}
+      >
+        <SelectTrigger
+          size="sm"
+          className="w-auto min-w-40"
+          aria-label={t('reports.detail.filters.parameterPick', 'Parameter for {field}', { field: fieldLabel })}
+          aria-invalid={bound ? undefined : true}
+        >
+          <SelectValue placeholder={t('reports.parameters.choose', 'Choose…')} />
+        </SelectTrigger>
+        <SelectContent>
+          {parameterOptions.map((param) => (
+            <SelectItem key={param.key} value={param.key}>{parameterLabel(param, t)}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {!bound ? (
+        <span className="text-xs text-status-error-text" data-testid="reports-parameter-filter-unbound">
+          {t('reports.detail.filters.parameterUndeclared', 'Pick a declared parameter: "{parameter}" is not declared.', { parameter: filter.parameter })}
+        </span>
+      ) : null}
+      <IconButton
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="ml-auto"
+        onClick={() => canEdit && onRemove()}
+        disabled={!canEdit}
+        aria-label={t('reports.detail.filters.remove', 'Remove filter')}
+      >
+        <X className="size-3.5" aria-hidden />
+      </IconButton>
     </div>
   )
 }
@@ -3663,17 +3838,46 @@ const PARAM_KEY_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
 type ParametersSectionProps = {
   parameters: ParameterDef[]
+  /** Report filters: parameter filters follow a key rename and go with a removed parameter. */
+  filters: FilterShape[]
   canEdit: boolean
-  onChange: (next: ParameterDef[]) => void
+  /** `nextFilters` is set when filters bound to a parameter changed too. */
+  onChange: (next: ParameterDef[], nextFilters?: FilterShape[]) => void
   t: ReturnType<typeof useT>
 }
 
-function ParametersSection({ parameters, canEdit, onChange, t }: ParametersSectionProps) {
+function ParametersSection({ parameters, filters, canEdit, onChange, t }: ParametersSectionProps) {
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const updateAt = (idx: number, patch: Partial<ParameterDef>) => {
+    const current = parameters[idx]
     const next = parameters.map((p, i) => (i === idx ? { ...p, ...patch } : p))
-    onChange(next)
+    // A key rename moves the filters bound to it, unless another parameter shares the old key.
+    const renamed = patch.key !== undefined && current && patch.key !== current.key
+      && !parameters.some((p, i) => i !== idx && p.key === current.key)
+      && countParameterFilters(filters, current.key) > 0
+    onChange(next, renamed ? renameParameterFilters(filters, current.key, patch.key!) : undefined)
   }
-  const removeAt = (idx: number) => onChange(parameters.filter((_, i) => i !== idx))
+  const removeAt = async (idx: number) => {
+    const param = parameters[idx]
+    if (!param) return
+    const next = parameters.filter((_, i) => i !== idx)
+    const shared = next.some((p) => p.key === param.key)
+    const used = shared ? 0 : countParameterFilters(filters, param.key)
+    if (used === 0) {
+      onChange(next)
+      return
+    }
+    // A filter bound to a missing parameter would be dropped at run time and widen the report,
+    // so removing a used parameter removes its filters too, after a confirmation.
+    const confirmed = await confirm({
+      title: t('reports.detail.parameters.removeUsedTitle', 'Remove parameter "{parameter}"?', { parameter: parameterLabel(param, t) }),
+      text: t('reports.detail.parameters.removeUsedText', '{count} filter(s) use this parameter. They will be removed too.', { count: used }),
+      confirmText: t('reports.detail.parameters.removeUsedConfirm', 'Remove parameter and filters'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    onChange(next, removeParameterFilters(filters, param.key))
+  }
   const add = () => {
     const used = new Set(parameters.map((p) => p.key))
     let candidate = 'param1'
@@ -3708,7 +3912,7 @@ function ParametersSection({ parameters, canEdit, onChange, t }: ParametersSecti
               canEdit={canEdit}
               keyError={validateParameterKey(param.key, parameters, idx, t)}
               onChange={(patch) => updateAt(idx, patch)}
-              onRemove={() => removeAt(idx)}
+              onRemove={() => { void removeAt(idx) }}
               t={t}
             />
           ))}
@@ -3726,6 +3930,7 @@ function ParametersSection({ parameters, canEdit, onChange, t }: ParametersSecti
           <span>{t('reports.detail.parameters.add', 'Add parameter')}</span>
         </Button>
       </div>
+      {ConfirmDialogElement}
     </section>
   )
 }
@@ -3768,14 +3973,18 @@ function ParameterRow({ param, canEdit, keyError, onChange, onRemove, t }: Param
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.parameters.label', 'Label key')}</span>
+          <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.parameters.labelText', 'Label')}</span>
           <Input
             value={param.labelKey ?? ''}
             onChange={(e) => onChange({ labelKey: e.target.value || undefined })}
             disabled={!canEdit}
-            placeholder={t('reports.detail.parameters.labelPlaceholder', 'module.params.<key>.label')}
+            placeholder={t('reports.detail.parameters.labelTextPlaceholder', 'e.g. Minimum value')}
+            aria-describedby={`report-param-label-hint-${param.key}`}
             className="h-8 w-64 text-sm"
           />
+          <span id={`report-param-label-hint-${param.key}`} className="max-w-64 text-xs text-muted-foreground">
+            {t('reports.detail.parameters.labelHint', 'Shown to people who run the report. Type the label, or a translation key to show its translation.')}
+          </span>
         </label>
         <label className="flex flex-col gap-1">
           <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.parameters.kind', 'Kind')}</span>
@@ -3938,6 +4147,8 @@ type PreviewSectionProps = {
   onConditionalFormatChange?: (key: string, rules: Parameters<typeof setConditionalFormat>[2]) => void
   /** Run mode: the result is the flat "Show records" list of a group. */
   recordsMode?: boolean
+  /** Dataset record page; flat rows with an id link to it. */
+  recordHref?: string | null
   onShowRecords?: (row: Record<string, unknown>) => void
   canShowRecords?: (row: Record<string, unknown>) => boolean
   /** Group keys of the saved grouped definition (subtotal rows, "Show records"). */
@@ -3990,6 +4201,7 @@ function PreviewSection({
   onColumnFormatChange,
   onConditionalFormatChange,
   recordsMode,
+  recordHref,
   onShowRecords,
   canShowRecords,
   showRecordsGroupKeys,
@@ -4118,6 +4330,8 @@ function PreviewSection({
           groupKeys={groupKeys}
           onShowRecords={recordsMode ? undefined : onShowRecords}
           canShowRecords={canShowRecords}
+          recordHref={recordHref}
+          hideIdColumn={recordsMode === true}
           t={t}
         />
       )}
@@ -4136,6 +4350,8 @@ function sameKeySet(left: readonly string[] | undefined, right: readonly string[
 
 type RunParameterBarProps = {
   parameters: ParameterDef[]
+  /** Where an fk parameter reads its choices (labelled values of the field it filters). */
+  valueSourceFor?: (param: ParameterDef) => { datasetId: string; field: string } | null
   values: Record<string, unknown>
   isRunning: boolean
   onChange: (key: string, value: unknown) => void
@@ -4143,7 +4359,7 @@ type RunParameterBarProps = {
   t: ReturnType<typeof useT>
 }
 
-function RunParameterBar({ parameters, values, isRunning, onChange, onRun, t }: RunParameterBarProps) {
+function RunParameterBar({ parameters, valueSourceFor, values, isRunning, onChange, onRun, t }: RunParameterBarProps) {
   return (
     <section
       className="flex flex-wrap items-end gap-4 rounded-md border border-border bg-card px-4 py-3"
@@ -4162,6 +4378,7 @@ function RunParameterBar({ parameters, values, isRunning, onChange, onRun, t }: 
             value={values[param.key]}
             onChange={(value) => onChange(param.key, value)}
             disabled={isRunning}
+            valueSource={param.kind === 'fk' ? valueSourceFor?.(param) ?? null : null}
           />
         </div>
       ))}

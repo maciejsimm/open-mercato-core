@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import Link from 'next/link'
 import { ChevronDown, ChevronRight, ListTree, SlidersHorizontal } from 'lucide-react'
 import { useOptionalLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
@@ -21,6 +22,7 @@ import type { BuilderDefinition } from '../../../../lib/definition-migrate'
 import { TONE_CELL_CLASSES, cellTone, conditionalFormatMap } from '../../../../lib/conditional-format'
 import { isRowCollapsed, rollupRowInfo, subtotalGroupId } from './authoring-helpers'
 import { ConditionalFormatEditor } from './ConditionalFormatEditor'
+import { planRecordColumns, recordHrefFor } from '../../../../lib/record-links'
 
 type EnumOption = string | number | { value: string | number; labelKey?: string }
 
@@ -282,6 +284,10 @@ export type ResultTableProps = {
   /** Grouped results: per-group "Show records" action; return `false` when the row has no records to show. */
   onShowRecords?: (row: Record<string, unknown>) => void
   canShowRecords?: (row: Record<string, unknown>) => boolean
+  /** Flat lists: the dataset record page (`{id}` placeholder); rows with an id link to it. */
+  recordHref?: string | null
+  /** Hide the raw `id` column (the "Show records" list picks its own columns). */
+  hideIdColumn?: boolean
   t: TranslateFn
 }
 
@@ -303,6 +309,8 @@ export function ResultTable({
   groupKeys,
   onShowRecords,
   canShowRecords,
+  recordHref,
+  hideIdColumn,
   t,
 }: ResultTableProps) {
   const locale = useOptionalLocale() ?? 'en'
@@ -323,14 +331,33 @@ export function ResultTable({
     return hasRollup ? indexed.filter(({ row }) => !isRowCollapsed(row, keys, collapsed)) : indexed
   }, [collapsed, hasRollup, keys, rows])
   const showRecordsColumn = !!onShowRecords && keys.length > 0
+  // Flat rows (no group keys) link to their record from the label column.
+  const recordPlan = React.useMemo(
+    () => planRecordColumns(columnKeys.filter((key) => !INTERNAL_COLUMNS.has(key)), {
+      recordHref: keys.length === 0 ? recordHref : null,
+      hideId: keys.length === 0 && hideIdColumn === true,
+      kindOf: (key) => findColumn(columns, key)?.kind ?? fieldByKey.get(key)?.kind,
+    }),
+    [columnKeys, columns, fieldByKey, hideIdColumn, keys.length, recordHref],
+  )
   const headers = React.useMemo(
-    () => columnKeys.filter((key) => !INTERNAL_COLUMNS.has(key)).map((key) => ({
+    () => recordPlan.keys.map((key) => ({
       key,
       label: columnHeaderLabel(key, definition, fieldByKey, locale, t, fkLabels, columns),
       column: findColumn(columns, key),
     })),
-    [columnKeys, columns, definition, fieldByKey, fkLabels, locale, t],
+    [columns, definition, fieldByKey, fkLabels, locale, recordPlan.keys, t],
   )
+  const renderCell = (row: Record<string, unknown>, key: string): React.ReactNode => {
+    const text = format(row[key], key, row)
+    const href = key === recordPlan.linkKey ? recordHrefFor(recordHref, row) : null
+    if (!href) return text
+    return (
+      <Link href={href} className="text-primary hover:underline" data-testid="reports-result-record-link">
+        {text}
+      </Link>
+    )
+  }
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -430,7 +457,7 @@ export function ResultTable({
                           {info.kind === 'subtotal' ? <span>{format(row[key], key, row)}</span> : null}
                         </span>
                       ) : (
-                        format(row[key], key, row)
+                        renderCell(row, key)
                       )}
                     </td>
                   )
