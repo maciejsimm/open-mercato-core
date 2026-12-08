@@ -1,3 +1,4 @@
+import { Readable } from 'stream'
 import type { AwilixContainer } from 'awilix'
 import { createAttachmentAccessContext, type AttachmentAccessContext } from '../access-runner'
 import { registerAttachmentAccessResolvers } from '../access-registry'
@@ -647,6 +648,54 @@ describe('DefaultAttachmentService', () => {
       expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
       expectedAssignment: { type: 'documents:document', id: 'document-1' },
     }), 404)
+  })
+
+  describe('readScopedStream', () => {
+    const streamInput = {
+      attachmentId: 'attachment-1',
+      auth: scopedAuth,
+      expectedOwner: { entityId: 'documents:document', recordId: 'document-1' },
+      expectedAssignment: { type: 'documents:document', id: 'document-1' },
+      forceDownload: true,
+    }
+    const collect = async (stream: NodeJS.ReadableStream) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk as Buffer))
+      return Buffer.concat(chunks)
+    }
+
+    it('streams through the driver readStream without a buffered read', async () => {
+      const { service, driver } = createHarness()
+      const readStream = jest.fn(async () => ({ stream: Readable.from([Buffer.from('streamed')]), size: 8 }))
+      Object.assign(driver, { readStream })
+
+      const result = await service.readScopedStream(streamInput)
+
+      expect(readStream).toHaveBeenCalledWith('privateAttachments', 'tenant-1/org-1/file.txt')
+      expect(driver.read).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ size: 8, contentType: 'application/octet-stream' })
+      expect(result.contentDisposition).toContain('attachment')
+      await expect(collect(result.stream)).resolves.toEqual(Buffer.from('streamed'))
+    })
+
+    it('falls back to a buffered read for a driver without readStream', async () => {
+      const { service, driver } = createHarness()
+
+      const result = await service.readScopedStream(streamInput)
+
+      expect(driver.read).toHaveBeenCalledTimes(1)
+      expect(result.size).toBe(4)
+      await expect(collect(result.stream)).resolves.toEqual(Buffer.from('file'))
+    })
+
+    it('maps a storage failure to 404 and checks access before storage', async () => {
+      const failing = createHarness({ readError: new Error('provider unavailable') })
+      await expectStatus(failing.service.readScopedStream(streamInput), 404)
+
+      const foreign = createHarness({ attachment: attachment({ tenantId: 'tenant-2', organizationId: 'org-2' }) })
+      await expectStatus(foreign.service.readScopedStream(streamInput), 404)
+      expect(foreign.factory.resolveForPartition).not.toHaveBeenCalled()
+    })
   })
 
   it('rejects a chunked multipart body once the bounded stream exceeds the cap', async () => {

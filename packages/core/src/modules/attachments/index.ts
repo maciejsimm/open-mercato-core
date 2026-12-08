@@ -20,6 +20,7 @@ export {
   type DescribeScopedAttachmentInput,
   type ReadScopedAttachmentInput,
   type ReadScopedAttachmentResult,
+  type ReadScopedAttachmentStreamResult,
   type ReleaseScopedAttachmentInput,
 } from './lib/attachment-service'
 

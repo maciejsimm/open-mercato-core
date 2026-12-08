@@ -9,6 +9,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { assertAttachmentScopeInvariant, checkAttachmentAccess } from './access'
 import type { StorageDriverFactory } from './drivers'
+import type { Readable } from 'stream'
+import { readStoredFileStream } from './readSource'
 import { buildAttachmentFileUrl } from './imageUrls'
 import {
   isScopedAttachmentUploadError,
@@ -170,6 +172,16 @@ export type ReadScopedAttachmentResult = {
   mimeType: string
 }
 
+/**
+ * `readScoped` without the bytes in memory. The file is open when the promise
+ * resolves; the caller must consume or destroy `stream`. `size` is the stored
+ * byte count when the storage backend reports it.
+ */
+export type ReadScopedAttachmentStreamResult = Omit<ReadScopedAttachmentResult, 'buffer'> & {
+  stream: Readable
+  size?: number
+}
+
 export type DescribeScopedAttachmentInput = Omit<ReadScopedAttachmentInput, 'forceDownload'>
 
 export type DescribedScopedAttachment = {
@@ -210,6 +222,12 @@ export interface AttachmentService {
   readUploadForm?(request: Request): Promise<FormData>
   createScoped(input: CreateScopedAttachmentInput): Promise<CreatedScopedAttachment>
   readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult>
+  /**
+   * Streaming `readScoped` for large files: the same checks, but the bytes are
+   * not loaded into memory. Falls back to a buffered read for storage drivers
+   * without `readStream`.
+   */
+  readScopedStream?(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentStreamResult>
   /**
    * Runs every check `readScoped` runs and returns the attachment's metadata
    * without reading its bytes, so a caller can validate a file before it is
@@ -270,6 +288,24 @@ async function readRequestBodyWithinLimit(request: Request, maxBytes: number): P
   return body
 }
 
+
+function scopedReadHeaders(
+  attachment: Attachment,
+  input: Pick<ReadScopedAttachmentInput, 'forceDownload'>,
+  storedContentType: string | undefined,
+): Omit<ReadScopedAttachmentResult, 'buffer'> {
+  const mimeType = attachment.mimeType || 'application/octet-stream'
+  const renderInline = !input.forceDownload && canRenderInlineAttachment(mimeType)
+  return {
+    contentType: renderInline ? storedContentType ?? mimeType : 'application/octet-stream',
+    contentDisposition: buildAttachmentContentDisposition(
+      attachment.fileName,
+      renderInline ? 'inline' : 'attachment',
+    ),
+    fileName: attachment.fileName,
+    mimeType,
+  }
+}
 
 function toDescribedScopedAttachment(attachment: Attachment): DescribedScopedAttachment {
   return {
@@ -435,29 +471,33 @@ export class DefaultAttachmentService implements AttachmentService {
 
   async readScoped(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentResult> {
     const attachment = await this.findReadableScoped(input)
-    const driver = await this.storageDriverFactory.resolveForPartition(attachment.partitionCode, {
-      tenantId: attachment.tenantId ?? '',
-      organizationId: attachment.organizationId ?? '',
-    })
+    const driver = await this.resolveDriverFor(attachment)
     let result: Awaited<ReturnType<typeof driver.read>>
     try {
       result = await driver.read(attachment.partitionCode, attachment.storagePath)
     } catch {
       throw new CrudHttpError(404, { error: 'File not available' })
     }
+    return { buffer: result.buffer, ...scopedReadHeaders(attachment, input, result.contentType) }
+  }
 
-    const mimeType = attachment.mimeType || 'application/octet-stream'
-    const renderInline = !input.forceDownload && canRenderInlineAttachment(mimeType)
-    return {
-      buffer: result.buffer,
-      contentType: renderInline ? result.contentType ?? mimeType : 'application/octet-stream',
-      contentDisposition: buildAttachmentContentDisposition(
-        attachment.fileName,
-        renderInline ? 'inline' : 'attachment',
-      ),
-      fileName: attachment.fileName,
-      mimeType,
+  async readScopedStream(input: ReadScopedAttachmentInput): Promise<ReadScopedAttachmentStreamResult> {
+    const attachment = await this.findReadableScoped(input)
+    const driver = await this.resolveDriverFor(attachment)
+    let result: Awaited<ReturnType<typeof readStoredFileStream>>
+    try {
+      result = await readStoredFileStream(driver, attachment.partitionCode, attachment.storagePath)
+    } catch {
+      throw new CrudHttpError(404, { error: 'File not available' })
     }
+    return { stream: result.stream, size: result.size, ...scopedReadHeaders(attachment, input, result.contentType) }
+  }
+
+  private resolveDriverFor(attachment: Attachment) {
+    return this.storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+      tenantId: attachment.tenantId ?? '',
+      organizationId: attachment.organizationId ?? '',
+    })
   }
 
   async describeScoped(input: DescribeScopedAttachmentInput): Promise<DescribedScopedAttachment> {

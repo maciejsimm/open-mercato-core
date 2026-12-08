@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import os from 'os'
 import path from 'path'
 import { createReadStream, promises as fs } from 'fs'
+import { Readable } from 'stream'
 import {
   S3Client,
   PutObjectCommand,
@@ -10,7 +11,7 @@ import {
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult } from '@open-mercato/core/modules/attachments/lib/drivers'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult } from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
   assertSafeS3Endpoint,
   assertStaticallySafeS3Endpoint,
@@ -213,6 +214,24 @@ export class S3StorageDriver implements StorageDriver {
     }
     const buffer = await streamToBuffer(response.Body as NodeJS.ReadableStream)
     return { buffer, contentType: response.ContentType }
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+    const response = await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
+    )
+    // In Node the SDK body is an http.IncomingMessage (a Readable).
+    if (!(response.Body instanceof Readable)) {
+      throw new Error(`[internal] S3 object body is not a readable stream for key: ${storagePath}`)
+    }
+    return {
+      stream: response.Body,
+      size: typeof response.ContentLength === 'number' ? response.ContentLength : undefined,
+      contentType: response.ContentType,
+    }
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {

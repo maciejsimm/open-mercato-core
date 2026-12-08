@@ -1,3 +1,5 @@
+import type { Readable } from 'stream'
+
 export type StoreFilePayload = {
   partitionCode: string
   orgId: string | null | undefined
@@ -29,6 +31,17 @@ export type ReadFileResult = {
   contentType?: string
 }
 
+/**
+ * A stored file opened for streaming. The file is already open when the
+ * promise resolves, so a missing file rejects before any byte is sent.
+ * `size` is the stored byte count when the backend reports it.
+ */
+export type ReadFileStreamResult = {
+  stream: Readable
+  size?: number
+  contentType?: string
+}
+
 export interface StorageDriver {
   readonly key: string
   prepareStoragePath?(payload: PrepareFilePayload): string
@@ -40,6 +53,12 @@ export interface StorageDriver {
    */
   storeFromPath?(payload: StoreFileFromPathPayload): Promise<StoredFile>
   read(partitionCode: string, storagePath: string): Promise<ReadFileResult>
+  /**
+   * Optional streaming counterpart of `read`, for large files. Drivers without
+   * it still work: callers fall back to `read` (`readStoredFileStream` in
+   * `../readSource`).
+   */
+  readStream?(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult>
   delete(partitionCode: string, storagePath: string): Promise<void>
   deleteStrict?(partitionCode: string, storagePath: string): Promise<void>
   toLocalPath(

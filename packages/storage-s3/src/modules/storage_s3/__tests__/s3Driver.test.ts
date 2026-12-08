@@ -298,6 +298,36 @@ describe('S3StorageDriver', () => {
     })
   })
 
+  describe('readStream()', () => {
+    it('returns the object body as a stream with its length, without buffering', async () => {
+      const body = Readable.from([Buffer.from('streamed bytes')])
+      mockSend.mockResolvedValueOnce({ Body: body, ContentType: 'text/csv', ContentLength: 14 })
+      const driver = new S3StorageDriver(BASE_CONFIG)
+
+      const result = await driver.readStream('', 'docs/org_o/tenant_t/export.csv')
+
+      expect(result.stream).toBe(body)
+      expect(result).toMatchObject({ size: 14, contentType: 'text/csv' })
+      const cmd = mockSend.mock.calls[0][0]
+      expect(cmd).toMatchObject({ _type: 'GetObject', Bucket: 'test-bucket', Key: 'docs/org_o/tenant_t/export.csv' })
+    })
+
+    it('rejects cross-tenant keys before calling S3', async () => {
+      const driver = new S3StorageDriver({ ...BASE_CONFIG, organizationId: 'org-owned', tenantId: 'tenant-owned' })
+
+      await expect(driver.readStream('', 'docs/org_org-victim/tenant_tenant-owned/secret.txt'))
+        .rejects.toThrow('[internal] S3 key is not scoped to the active tenant')
+      expect(mockSend).not.toHaveBeenCalled()
+    })
+
+    it('rejects a body that is not a Node stream', async () => {
+      mockSend.mockResolvedValueOnce({ Body: undefined })
+      const driver = new S3StorageDriver(BASE_CONFIG)
+
+      await expect(driver.readStream('', 'docs/org_o/tenant_t/missing.csv')).rejects.toThrow('not a readable stream')
+    })
+  })
+
   describe('putObject()', () => {
     it('rejects cross-tenant keys before directly putting an object when scoped', async () => {
       const driver = new S3StorageDriver({

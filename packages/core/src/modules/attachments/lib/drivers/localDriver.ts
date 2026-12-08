@@ -3,7 +3,7 @@ import path from 'path'
 import { randomUUID } from 'crypto'
 import { resolvePartitionRoot } from '../storage'
 import { resolveContainedPath } from '../pathContainment'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult } from './types'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult } from './types'
 
 function sanitizeFileName(fileName: string): string {
   if (!fileName) return 'file'
@@ -64,6 +64,20 @@ export class LocalStorageDriver implements StorageDriver {
     const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
     const buffer = await fs.readFile(absolutePath)
     return { buffer }
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult> {
+    const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    // Open first so a missing file rejects here, not mid-response. The stream
+    // closes the handle when it ends, fails or is destroyed.
+    const handle = await fs.open(absolutePath, 'r')
+    try {
+      const { size } = await handle.stat()
+      return { stream: handle.createReadStream(), size }
+    } catch (error) {
+      await handle.close()
+      throw error
+    }
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {
