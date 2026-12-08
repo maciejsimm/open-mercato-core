@@ -18,7 +18,7 @@ import { isReportsAdmin } from '../lib/folder-acl'
 import { hasReportFeature } from '../lib/feature-access'
 import { resolveScheduleRecipients } from '../lib/recipients'
 import { canRunReport } from '../lib/report-access'
-import type { ReportsAccess } from '../lib/access'
+import { resolveAccessForUser, type ReportsAccess } from '../lib/access'
 import { loadCommandAccess, requireTenant } from './shared'
 import { validateAlertCondition } from '../lib/alert-condition'
 import type { AlertCondition } from '../data/validators'
@@ -97,6 +97,46 @@ async function assertScheduleAllowed(
     throw new CrudHttpError(403, {
       error: 'External email recipients require a reports administrator and "send as owner"',
       code: 'REPORT_SCHEDULE_EXTERNAL_RECIPIENT_FORBIDDEN',
+    })
+  }
+}
+
+type Resolver = { resolve: <T = unknown>(name: string) => T }
+
+/**
+ * Enabling runs the schedule as its OWNER (worker), so the owner, not the
+ * caller (e.g. an admin re-enabling it), must still be able to run the
+ * report; otherwise the schedule would only fail and be disabled again.
+ * Fails with 422 and a stable code.
+ */
+export async function assertOwnerCanRunOnEnable(
+  container: Resolver,
+  em: EntityManager,
+  schedule: Pick<ReportSchedule, 'ownerUserId'>,
+  report: Report | null,
+  callerAccess: ReportsAccess,
+  runAs: ScheduleRunAsValue,
+): Promise<void> {
+  if (!report) {
+    throw new CrudHttpError(422, { error: 'The report of this schedule was deleted', code: 'REPORT_SCHEDULE_REPORT_MISSING' })
+  }
+  const ownerUserId = schedule.ownerUserId ?? report.ownerUserId ?? null
+  if (!ownerUserId) {
+    throw new CrudHttpError(422, { error: 'The schedule has no owner', code: 'REPORT_SCHEDULE_OWNER_MISSING' })
+  }
+  const ownerAccess = ownerUserId === callerAccess.userId
+    ? callerAccess
+    : await resolveAccessForUser(container, em, ownerUserId, { tenantId: callerAccess.tenantId, organizationId: callerAccess.organizationId })
+  if (!(await canRunReport(em, report, ownerAccess))) {
+    throw new CrudHttpError(422, {
+      error: 'The schedule owner can no longer run this report; give them access to it before enabling the schedule',
+      code: 'REPORT_SCHEDULE_OWNER_CANNOT_RUN',
+    })
+  }
+  if (runAs === 'owner' && !isReportsAdmin(ownerAccess.userFeatures)) {
+    throw new CrudHttpError(422, {
+      error: 'The schedule owner is no longer a reports administrator, required by "Send as owner"',
+      code: 'REPORT_SCHEDULE_OWNER_NOT_ADMIN',
     })
   }
 }
@@ -219,6 +259,9 @@ const updateScheduleCommand: CommandHandler<ScheduleUpdateInput, { scheduleId: s
         input.recipients ?? (schedule.recipientsJson as RecipientLike[]),
         nextRunAs,
       )
+    }
+    if (input.enabled === true) {
+      await assertOwnerCanRunOnEnable(ctx.container, em, schedule, report, access, nextRunAs)
     }
 
     let cadenceChanged = false

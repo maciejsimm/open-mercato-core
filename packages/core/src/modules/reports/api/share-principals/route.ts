@@ -4,11 +4,16 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveReportsRequestAccess } from '../../lib/access'
+import { hasAnyReportFeature } from '../../lib/feature-access'
 import { reportsTag, reportsErrorSchema } from '../openapi'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['reports.share'] },
+  // `reports.share` (folder sharing) or `reports.schedule` (schedule recipients): checked in the handler.
+  GET: { requireAuth: true, requireFeatures: ['reports.view'] },
 }
+
+/** Either feature lets the caller pick people: to share a folder with, or to send a schedule to. */
+const PRINCIPAL_FEATURES = ['reports.share', 'reports.schedule'] as const
 
 const MAX_PRINCIPALS = 500
 
@@ -33,6 +38,9 @@ export async function GET(req: Request) {
   const resolved = await resolveReportsRequestAccess(req)
   if (!resolved.ok) return resolved.response
   const { access, em } = resolved
+  if (!hasAnyReportFeature(access.userFeatures, PRINCIPAL_FEATURES)) {
+    return NextResponse.json({ error: { code: 'FORBIDDEN', message: 'Requires reports.share or reports.schedule' } }, { status: 403 })
+  }
   const scope = { tenantId: access.tenantId, organizationId: access.organizationId }
   const query = principalsQuerySchema.safeParse(Object.fromEntries(new URL(req.url).searchParams))
   if (!query.success) {
@@ -78,16 +86,18 @@ export async function GET(req: Request) {
 
 export const openApi = {
   tag: reportsTag,
-  summary: 'Principals a report folder can be shared with',
+  summary: 'Principals a report folder can be shared with or a schedule sent to',
   methods: {
     GET: {
-      summary: 'List users and roles for folder sharing',
+      summary: 'List users and roles for folder sharing and schedule recipients',
+      description: 'Requires `reports.share` or `reports.schedule` (plus `reports.view`).',
       tags: [reportsTag],
       query: principalsQuerySchema,
       responses: [{ status: 200, description: 'Users and roles of the tenant', schema: principalsResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid query', schema: reportsErrorSchema },
         { status: 401, description: 'Auth required', schema: reportsErrorSchema },
+        { status: 403, description: 'Neither reports.share nor reports.schedule', schema: reportsErrorSchema },
       ],
     },
   },

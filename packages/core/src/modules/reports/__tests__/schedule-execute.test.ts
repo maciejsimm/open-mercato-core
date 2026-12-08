@@ -202,6 +202,14 @@ describe('F-A5 — schedules run per recipient with live ACL', () => {
     )
   })
 
+  test('the failure notification carries the reason code so the reader locale can translate it', async () => {
+    canRunReportMock.mockResolvedValue(false)
+    const { ctx } = makeContext(schedule({ failureCount: MAX_SCHEDULE_FAILURES - 1 }))
+    await handle(job, ctx)
+    const call = notifyMock.mock.calls.find((entry) => entry[1] === 'reports.schedule_failed')
+    expect(call?.[2].bodyVariables).toMatchObject({ reasonCode: 'report_access_denied', reason: expect.any(String) })
+  })
+
   test('run as owner (admin) runs once as the owner and includes external addresses', async () => {
     accessByUser.owner_1 = accessFor('owner_1', ['reports.*'])
     resolveScheduleRecipientsMock.mockResolvedValue({ users: [{ userId: 'u3', email: 'u3@example.com' }], externalEmails: ['x@ext.com'] })
@@ -323,6 +331,30 @@ describe('spec 8 — conditional alerts', () => {
     expect(alertCalls).toHaveLength(1)
     expect(alertCalls[0][2]).toMatchObject({ recipientUserId: 'u2', sourceEntityId: 'rep_1' })
     expect(created[0]).toMatchObject({ status: 'completed' })
+  })
+
+  test('the in-app alert names an unnamed measure by its label, with the codes to rebuild it', async () => {
+    loadScopedReportMock.mockResolvedValue({
+      ...groupedReport,
+      definitionJson: { ...groupedReport.definitionJson, measures: [{ field: 'value', aggregation: 'sum' }] },
+    })
+    loadDatasetMock.mockResolvedValue({ id: 'customers.deals', fields: [{ key: 'value', labelKey: 'customers.deals.fields.value', kind: 'money' }] })
+    executeReportMock.mockResolvedValue({
+      ...result(0),
+      rows: [{ stage: 'open', sum_value: 150 }, { stage: 'won', sum_value: 10 }],
+      meta: { ...result(0).meta, fields: ['stage', 'sum_value'] },
+    })
+    const row = schedule({ conditionJson: { measure: 'sum_value', op: '>', value: 100, channels: ['in_app'] } })
+    const { ctx } = makeContext(row)
+    await handle(job, ctx)
+    const alert = notifyMock.mock.calls.find((call) => call[1] === 'reports.alert_triggered')
+    expect(alert?.[2].bodyVariables).toMatchObject({
+      measure: 'sum · value',
+      measureAggregation: 'sum',
+      measureField: 'value',
+      measureLabelKey: 'customers.deals.fields.value',
+    })
+    expect(alert?.[2].bodyVariables.measure).not.toBe('sum_value')
   })
 
   test('in-app only channel sends no email', async () => {

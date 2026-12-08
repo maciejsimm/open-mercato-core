@@ -239,6 +239,11 @@ export default function SnapshotsListPage() {
             <RowActions
               items={[
                 {
+                  id: 'edit',
+                  label: t('reports.snapshots.list.actions.edit', 'Edit'),
+                  href: `/backend/reports/snapshots/${encodeURIComponent(row.id)}`,
+                },
+                {
                   id: 'trend',
                   label: t('reports.snapshots.list.actions.buildReport', 'Build trend report'),
                   onSelect: () => router.push(`/backend/reports/new?datasetId=${encodeURIComponent(row.datasetId)}`),

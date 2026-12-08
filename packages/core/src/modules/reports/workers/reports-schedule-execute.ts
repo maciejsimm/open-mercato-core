@@ -28,8 +28,9 @@ import { storeScheduleLinkFiles, type ScheduleDownloadLink } from '../lib/schedu
 import { FieldAclDeniedError } from '../lib/field-redact'
 import { isAggregateUserError } from '../lib/sql/errors'
 import { isReportsAdmin } from '../lib/folder-acl'
-import { findColumn, formatReportValue } from '../lib/format'
+import { columnHeaderLabel, findColumn, formatReportValue } from '../lib/format'
 import { notifyReportsUser } from '../lib/notify'
+import { alertMeasureVariables, failureReasonKey } from '../lib/notification-copy'
 import { hasReportFeature } from '../lib/feature-access'
 import { resolveScheduleRecipients } from '../lib/recipients'
 import { planRecipientDelivery, type RecipientEvaluation } from '../lib/schedule-delivery'
@@ -97,7 +98,7 @@ export function readScheduleCondition(raw: unknown): AlertCondition | null {
 async function translateFailureReason(code: string): Promise<string> {
   try {
     const translate = createFallbackTranslator(await loadDictionary(defaultLocale))
-    return translate(`reports.notifications.schedule_failed.reasons.${code}`, code)
+    return translate(failureReasonKey('reports.schedule_failed', code), code)
   } catch {
     return code
   }
@@ -116,10 +117,7 @@ export function buildPreviewTable(
 ): { headers: string[]; rows: string[][] } {
   const keys = result.meta.fields ?? (result.rows[0] ? Object.keys(result.rows[0]) : [])
   return {
-    headers: keys.map((key) => {
-      const labelKey = findColumn(result.meta.columns, key)?.labelKey
-      return labelKey ? translate(labelKey, humanizeHeader(key)) : humanizeHeader(key)
-    }),
+    headers: keys.map((key) => columnHeaderLabel(key, findColumn(result.meta.columns, key), translate)),
     rows: result.rows.slice(0, PREVIEW_ROWS).map((row) =>
       keys.map((key) =>
         formatReportValue(row[key], findColumn(result.meta.columns, key), { locale, timeZone, translate, row, fkLabels: result.meta.fkLabels }),
@@ -369,6 +367,10 @@ export default async function handle(
       triggeredGroups += 1
       if (channels.includes('email')) await deliver(result, emails, group)
       if (channels.includes('in_app')) {
+        // The label the report page shows ("SUM · Value" or the author's alias), plus the codes
+        // the in-app renderer rebuilds it from in the reader's locale.
+        const measureField = alertMeasure.field ? group.dataset.fields?.find((field) => field.key === alertMeasure.field) : undefined
+        const measureVariables = alertMeasureVariables(alertMeasure, measureField?.labelKey, translate)
         for (const userId of group.recipientUserIds) {
           await notifyReportsUser(
             ctx,
@@ -378,7 +380,7 @@ export default async function handle(
               bodyVariables: {
                 scheduleName: schedule.name,
                 reportName: report.name,
-                measure: condition.measure,
+                ...measureVariables,
                 value: formatObserved(evaluation.observed),
               },
               sourceEntityType: 'reports:report',
@@ -520,7 +522,9 @@ export default async function handle(
         'reports.schedule_failed',
         {
           recipientUserId: ownerUserId,
-          bodyVariables: { scheduleName: schedule.name, reason: await translateFailureReason(code) },
+          // `reason` reads in the server default locale (email, other surfaces); the in-app
+          // renderer translates `reasonCode` in the reader's locale.
+          bodyVariables: { scheduleName: schedule.name, reason: await translateFailureReason(code), reasonCode: code },
           sourceEntityType: 'reports:schedule',
           sourceEntityId: schedule.id,
           groupKey: `reports:schedule-failed:${schedule.id}`,

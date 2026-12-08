@@ -147,7 +147,8 @@ export default async function handle(job: { payload: SnapshotCaptureJob }, ctx: 
         'reports.snapshot_failed',
         {
           recipientUserId: snapshot.ownerUserId,
-          bodyVariables: { snapshotName: snapshot.name, reason: await translateFailureReason(code) },
+          // `reasonCode` lets the in-app renderer translate the reason in the reader's locale.
+          bodyVariables: { snapshotName: snapshot.name, reason: await translateFailureReason(code), reasonCode: code },
           sourceEntityType: 'reports:snapshot',
           sourceEntityId: snapshot.id,
           groupKey: `reports:snapshot-failed:${snapshot.id}`,

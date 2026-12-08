@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { buildNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
@@ -17,6 +18,19 @@ export type ReportsNotificationInput = {
 }
 
 /**
+ * A notification given its own `linkHref` (e.g. the result of one background
+ * run) gets it on the actions that would otherwise open the type's generic link
+ * too, so "View report" and the click on the notification land on the same page.
+ */
+export function withSpecificActionLink(typeDef: NotificationTypeDefinition, linkHref: string | undefined): NotificationTypeDefinition {
+  if (!linkHref || !typeDef.linkHref) return typeDef
+  return {
+    ...typeDef,
+    actions: typeDef.actions.map((action) => (action.href === typeDef.linkHref && !action.commandId ? { ...action, href: linkHref } : action)),
+  }
+}
+
+/**
  * Emit an in-app notification of one of this module's declared types.
  * Never throws: a notification failure must not fail the run that caused it.
  */
@@ -26,8 +40,9 @@ export async function notifyReportsUser(
   input: ReportsNotificationInput,
   scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
-  const typeDef = notificationTypes.find((entry) => entry.type === type)
-  if (!typeDef) return
+  const declared = notificationTypes.find((entry) => entry.type === type)
+  if (!declared) return
+  const typeDef = withSpecificActionLink(declared, input.linkHref)
   try {
     const service = resolveNotificationService(container)
     await service.create(
@@ -37,7 +52,8 @@ export async function notifyReportsUser(
         titleVariables: input.bodyVariables,
         sourceEntityType: input.sourceEntityType,
         sourceEntityId: input.sourceEntityId,
-        linkHref: input.linkHref,
+        // The type's default link may name `{sourceEntityId}`; the builder does not fill it in.
+        linkHref: input.linkHref ?? typeDef.linkHref?.replace('{sourceEntityId}', encodeURIComponent(input.sourceEntityId)),
         groupKey: input.groupKey,
       }),
       scope,

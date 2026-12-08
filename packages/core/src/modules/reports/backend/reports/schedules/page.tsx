@@ -14,6 +14,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { Plus } from 'lucide-react'
 import { describeRawCadence, formatLabel, isScheduleFormat } from './components/cadence-text'
+import { ENABLE_ERROR_CODES, describeFailureState, describeLastRunOutcome, formatScheduleTime } from './components/schedule-list-format'
 import { useReportsFeatures } from '../../../widgets/useReportsFeatures'
 
 type ScheduleRow = {
@@ -26,7 +27,11 @@ type ScheduleRow = {
   params: Record<string, unknown>
   formats: string[]
   enabled: boolean
+  /** False when the caller can no longer run the report (their own schedule stays listed). */
+  reportAvailable?: boolean
   lastRunAt: string | null
+  lastRunStatus?: string | null
+  lastErrorCode?: string | null
   nextRunAt: string | null
   failureCount: number
   condition?: { measure: string; op: string; value: number; compareTo?: string } | null
@@ -34,13 +39,6 @@ type ScheduleRow = {
 }
 
 type SchedulesResponse = { items?: ScheduleRow[]; total?: number; page?: number; totalPages?: number }
-
-function formatDate(value: string | null | undefined, fallback: string): string {
-  if (!value) return fallback
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return fallback
-  return date.toLocaleString()
-}
 
 function summarizeRecipients(recipients: ScheduleRow['recipients'], t: ReturnType<typeof useT>): string {
   if (!recipients.length) return t('reports.schedules.list.noRecipients', 'No recipients')
@@ -105,11 +103,19 @@ export default function SchedulesListPage() {
 
   const handleToggleEnabled = React.useCallback(async (schedule: ScheduleRow) => {
     try {
-      await apiCallOrThrow('/api/reports/schedules', {
+      const call = await apiCall<{ error?: string; code?: string }>('/api/reports/schedules', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ id: schedule.id, enabled: !schedule.enabled }),
       })
+      if (!call.ok) {
+        const code = call.result?.code
+        const message = code && ENABLE_ERROR_CODES[code]
+          ? t(`reports.schedules.list.errors.${code}`, ENABLE_ERROR_CODES[code])
+          : call.result?.error ?? t('reports.schedules.list.toggleError', 'Failed to toggle schedule.')
+        flash(message, 'error')
+        return
+      }
       flash(
         schedule.enabled
           ? t('reports.schedules.list.disableSuccess', 'Schedule disabled.')
@@ -153,6 +159,11 @@ export default function SchedulesListPage() {
         cell: ({ row }) => (
           <div className="flex flex-col">
             <span className="font-medium">{row.original.name}</span>
+            {row.original.reportAvailable === false ? (
+              <span className="text-xs text-status-warning-text" data-testid="reports-schedule-report-unavailable">
+                {t('reports.schedules.list.reportUnavailable', 'Report unavailable: you can no longer run it')}
+              </span>
+            ) : null}
             {row.original.condition ? (
               <span className="text-xs text-muted-foreground" data-testid="reports-schedule-alert-summary">
                 {t('reports.schedules.list.alertSummary', 'Alert: {measure} {op} {value}')
@@ -194,11 +205,33 @@ export default function SchedulesListPage() {
         ),
       },
       {
+        accessorKey: 'lastRunAt',
+        header: t('reports.schedules.list.columns.lastRun', 'Last run'),
+        cell: ({ row }) => {
+          const when = formatScheduleTime(row.original.lastRunAt, row.original.timezone, locale)
+          const outcome = describeLastRunOutcome(row.original, t)
+          const failure = describeFailureState(row.original, t)
+          if (!when && !failure) return noValue
+          return (
+            <div className="flex flex-col" data-testid="reports-schedule-last-run">
+              {when ? <span className="text-sm">{when}</span> : null}
+              {outcome ? (
+                <span className={row.original.lastRunStatus === 'failed' ? 'text-xs text-status-error-text' : 'text-xs text-muted-foreground'}>
+                  {outcome}
+                </span>
+              ) : null}
+              {failure ? <span className="text-xs text-status-warning-text">{failure}</span> : null}
+            </div>
+          )
+        },
+      },
+      {
         accessorKey: 'nextRunAt',
         header: t('reports.schedules.list.columns.nextRun', 'Next run'),
-        cell: ({ row }) => row.original.nextRunAt
-          ? <span className="text-sm">{formatDate(row.original.nextRunAt, t('reports.schedules.list.noValue', '—'))}</span>
-          : noValue,
+        cell: ({ row }) => {
+          const when = formatScheduleTime(row.original.nextRunAt, row.original.timezone, locale)
+          return when ? <span className="text-sm">{when}</span> : noValue
+        },
       },
       {
         accessorKey: 'enabled',
@@ -261,6 +294,14 @@ export default function SchedulesListPage() {
           rowActions={(row) => (
             <RowActions
               items={[
+                // A schedule whose report the owner can no longer run cannot be edited, only toggled or deleted.
+                ...(row.reportAvailable === false
+                  ? []
+                  : [{
+                      id: 'edit',
+                      label: t('reports.schedules.list.actions.edit', 'Edit'),
+                      href: `/backend/reports/schedules/${encodeURIComponent(row.id)}`,
+                    }]),
                 {
                   id: 'toggle',
                   label: row.enabled

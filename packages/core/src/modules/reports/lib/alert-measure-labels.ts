@@ -2,18 +2,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import { Report, type ReportSchedule } from '../data/entities'
 import type { ReportsAccess } from './access'
-import { alertMeasuresOf, type AlertMeasureInfo } from './alert-condition'
+import { alertMeasuresOf } from './alert-condition'
 import { loadDataset } from './datasets-registry'
+import { alertMeasureDisplayName } from './notification-copy'
 
 type Translate = (key: string, fallback: string) => string
 
-/** Display name of an alert measure: the author's alias, else "aggregation · field label". */
-export function alertMeasureDisplayName(measure: AlertMeasureInfo, fieldLabel: string | null, translate: Translate): string {
-  if (measure.customAlias || !measure.field || !measure.aggregation) return measure.alias
-  return translate('reports.detail.result.measureLabel', '{aggregation} · {field}')
-    .replace('{aggregation}', translate(`reports.detail.aggregation.${measure.aggregation}`, measure.aggregation))
-    .replace('{field}', fieldLabel ?? measure.field)
-}
+export { alertMeasureDisplayName }
 
 /**
  * Measure names for the alert conditions of `schedules`, keyed by schedule id.
