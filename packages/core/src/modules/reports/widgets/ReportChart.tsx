@@ -38,13 +38,29 @@ import {
   type DataLabelsMode,
 } from '../lib/chart-spec'
 import type { Row } from '../lib/aggregator'
-import { findColumn, formatReportValue } from '../lib/format'
+import { columnHeaderLabel, findColumn, formatReportValue } from '../lib/format'
 
 function asChartData<T>(rows: readonly Row[]): T[] {
   // The chart wrappers expect Record<string, string | number | null | undefined>; the
   // upstream helpers in chart-spec.ts already coerce values to that shape, so the cast
   // is sound at runtime.
   return rows as unknown as T[]
+}
+
+/**
+ * Series of a combo chart drawn against a second (right) Y axis: its line and area
+ * series, when the measures do not share one format (an amount and a count) and
+ * the chart also has bars. Empty for every other chart.
+ */
+export function comboSecondaryAxisKeys(
+  kind: string,
+  series: ReadonlyArray<{ key: string; kind: 'bar' | 'line' | 'area' }>,
+  sharedFormatting: boolean,
+): Set<string> {
+  if (kind !== 'combo' || sharedFormatting) return new Set()
+  const others = series.filter((s) => s.kind !== 'bar')
+  if (others.length === 0 || others.length === series.length) return new Set()
+  return new Set(others.map((s) => s.key))
 }
 
 export type ReportChartProps = {
@@ -238,9 +254,10 @@ export function ReportChart({
     if (!columns || columns.length === 0) return rawPlan
     return formatChartRenderPlan(rawPlan, rows, spec, {
       formatValue,
-      seriesLabel: (key) => seriesLabels?.[key] ?? key,
+      // Without explicit labels (dashboard tiles, embeds) a series is named by its column header, not its alias.
+      seriesLabel: (key) => seriesLabels?.[key] ?? columnHeaderLabel(key, findColumn(columns, key), translateFn ?? ((_labelKey: string, fallback: string) => fallback)),
     })
-  }, [columns, formatValue, rawPlan, rows, seriesLabels, spec])
+  }, [columns, formatValue, rawPlan, rows, seriesLabels, spec, translateFn])
   const palette = React.useMemo(() => chartPaletteFor(spec), [spec])
   const sharedYColumn = React.useMemo(() => {
     const yColumns = spec.yFields.map((key) => findColumn(columns, key)).filter((c): c is ReportColumnDescriptor => !!c)
@@ -378,6 +395,13 @@ export function ReportChart({
     return typeof value === 'number' ? value.toLocaleString(locale) : String(value ?? '')
   }
   const barSeries = model.series.filter((s) => s.kind === 'bar')
+  // A combo whose measures are formatted differently (an amount and a count) puts its
+  // line / area series on a second Y axis, so the smaller measure is not flattened at zero.
+  const secondaryKeys = comboSecondaryAxisKeys(cartesianPlan.kind, model.series, !!sharedYColumn)
+  const primaryAlias = model.series.find((s) => !secondaryKeys.has(s.key))?.alias
+  const secondaryAlias = model.series.find((s) => secondaryKeys.has(s.key))?.alias
+  const primaryAxisFormatter = secondaryKeys.size > 0 && primaryAlias ? (value: number) => compactAxisValue(value, primaryAlias) : axisFormatter
+  const axisIdOf = (key: string) => (secondaryKeys.has(key) ? 'secondary' : 'primary')
   const showLabels = shouldShowDataLabels(dataLabels, {
     kind: cartesianPlan.kind,
     pointCount: model.data.length,
@@ -417,12 +441,24 @@ export function ReportChart({
               tickFormatter={(value: unknown) => truncateAxisLabel(value)}
               {...(xAxisTitle ? { label: { value: xAxisTitle, position: 'insideBottom' as const, offset: 0, className: 'fill-muted-foreground text-xs font-medium' } } : {})}
             />
+            {secondaryKeys.size > 0 && secondaryAlias ? (
+              <YAxis
+                yAxisId="secondary"
+                orientation="right"
+                tickLine={false}
+                axisLine={false}
+                tick={AXIS_TICK}
+                width={48}
+                tickFormatter={(value: number) => compactAxisValue(value, secondaryAlias)}
+              />
+            ) : null}
             <YAxis
+              yAxisId="primary"
               tickLine={false}
               axisLine={false}
               tick={AXIS_TICK}
               width={64 + (yAxisTitle ? 20 : 0)}
-              tickFormatter={axisFormatter}
+              tickFormatter={primaryAxisFormatter}
               {...(yAxisTitle ? { label: { value: yAxisTitle, angle: -90, position: 'insideLeft' as const, style: { textAnchor: 'middle' }, className: 'fill-muted-foreground text-xs font-medium' } } : {})}
             />
             <Tooltip
@@ -453,6 +489,7 @@ export function ReportChart({
                 return (
                   <Bar
                     key={s.key}
+                    yAxisId={axisIdOf(s.key)}
                     dataKey={s.key}
                     name={s.label}
                     fill={s.color}
@@ -478,6 +515,7 @@ export function ReportChart({
                 return (
                   <Area
                     key={s.key}
+                    yAxisId={axisIdOf(s.key)}
                     type="monotone"
                     dataKey={s.key}
                     name={s.label}
@@ -493,6 +531,7 @@ export function ReportChart({
               return (
                 <Line
                   key={s.key}
+                  yAxisId={axisIdOf(s.key)}
                   type="monotone"
                   dataKey={s.key}
                   name={s.label}

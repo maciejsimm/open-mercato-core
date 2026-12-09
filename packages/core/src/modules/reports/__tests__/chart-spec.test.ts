@@ -9,6 +9,7 @@ import {
   type ChartSpec,
 } from '../lib/chart-spec'
 import type { MeasureExpr, Row } from '../lib/aggregator'
+import { comboSecondaryAxisKeys } from '../widgets/ReportChart'
 
 const ROWS: Row[] = [
   { region: 'EU', sum_amount: 330, count_amount: 3, avg_amount: 110 },
@@ -232,5 +233,22 @@ describe('scatter with a measure on X', () => {
   test('a date group key on X has no numeric points (the reason X must be a measure)', () => {
     const plan = buildChartRenderPlan({ type: 'scatter', xField: 'month', yFields: ['value'] }, [{ month: '2026-01-01T00:00:00.000Z', value: 3 }])
     expect(plan.kind === 'scatter' ? plan.series.flatMap((s) => s.data) : null).toEqual([])
+  })
+})
+
+describe('comboSecondaryAxisKeys', () => {
+  const series = [
+    { key: 'value', kind: 'bar' as const },
+    { key: 'deals', kind: 'line' as const },
+  ]
+
+  test('a combo of an amount and a count puts the line on the second axis', () => {
+    expect([...comboSecondaryAxisKeys('combo', series, false)]).toEqual(['deals'])
+  })
+
+  test('one shared format, an all-line combo or another chart keep one axis', () => {
+    expect(comboSecondaryAxisKeys('combo', series, true).size).toBe(0)
+    expect(comboSecondaryAxisKeys('combo', [{ key: 'a', kind: 'line' }, { key: 'b', kind: 'line' }], false).size).toBe(0)
+    expect(comboSecondaryAxisKeys('bar', series, false).size).toBe(0)
   })
 })
