@@ -331,6 +331,10 @@ export class SalesTaxRate {
 @Index({ name: 'sales_orders_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
 @Index({ name: 'sales_orders_fulfillment_status_idx', properties: ['organizationId', 'tenantId', 'fulfillmentStatus'] })
 @Index({ name: 'sales_orders_payment_status_idx', properties: ['organizationId', 'tenantId', 'paymentStatus'] })
+@Index({
+  name: 'sales_orders_org_placed_idx',
+  expression: 'create index "sales_orders_org_placed_idx" on "sales_orders" ("organization_id", "tenant_id", "placed_at" desc, "id") where deleted_at is null',
+})
 @Unique({ name: 'sales_orders_number_unique', properties: ['organizationId', 'tenantId', 'orderNumber'] })
 export class SalesOrder {
   // Optional so existing `em.create(SalesOrder, ...)` callers keep compiling.

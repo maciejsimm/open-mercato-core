@@ -5,9 +5,11 @@ import {
   buildPieChartData,
   buildScatterChartData,
   buildWideChartData,
+  formatChartRenderPlan,
   type ChartSpec,
 } from '../lib/chart-spec'
 import type { MeasureExpr, Row } from '../lib/aggregator'
+import { comboSecondaryAxisKeys } from '../widgets/ReportChart'
 
 const ROWS: Row[] = [
   { region: 'EU', sum_amount: 330, count_amount: 3, avg_amount: 110 },
@@ -203,5 +205,50 @@ describe('aliasesFor', () => {
       { field: 'id', aggregation: 'count_distinct' },
     ]
     expect(aliasesFor(measures)).toEqual(['sum_amount', 'aov', 'count_distinct_id'])
+  })
+})
+
+describe('scatter with a measure on X', () => {
+  const spec: ChartSpec = { type: 'scatter', xField: 'deals', yFields: ['value'] }
+  const rows: Row[] = [
+    { source: 'Website', deals: 4, value: 1200 },
+    { source: 'Referral', deals: 2, value: 900 },
+  ]
+
+  test('plots one series per group value when the group key is passed', () => {
+    const plan = buildChartRenderPlan(spec, rows, { groupBy: ['source'] })
+    expect(plan.kind).toBe('scatter')
+    if (plan.kind !== 'scatter') return
+    expect(plan.series.map((s) => s.name)).toEqual(['Website', 'Referral'])
+    expect(plan.series[0].data).toEqual([{ deals: 4, value: 1200 }])
+  })
+
+  test('group series are named by the group value label', () => {
+    const plan = buildChartRenderPlan(spec, rows, { groupBy: ['source'] })
+    const labels: Record<string, string> = { Website: 'Web site', Referral: 'Customer referral' }
+    const formatted = formatChartRenderPlan(plan, rows, spec, { formatValue: (value, key) => (key === 'source' ? labels[String(value)] ?? String(value) : String(value)) })
+    expect(formatted.kind === 'scatter' ? formatted.series.map((s) => s.name) : null).toEqual(['Web site', 'Customer referral'])
+  })
+
+  test('a date group key on X has no numeric points (the reason X must be a measure)', () => {
+    const plan = buildChartRenderPlan({ type: 'scatter', xField: 'month', yFields: ['value'] }, [{ month: '2026-01-01T00:00:00.000Z', value: 3 }])
+    expect(plan.kind === 'scatter' ? plan.series.flatMap((s) => s.data) : null).toEqual([])
+  })
+})
+
+describe('comboSecondaryAxisKeys', () => {
+  const series = [
+    { key: 'value', kind: 'bar' as const },
+    { key: 'deals', kind: 'line' as const },
+  ]
+
+  test('a combo of an amount and a count puts the line on the second axis', () => {
+    expect([...comboSecondaryAxisKeys('combo', series, false)]).toEqual(['deals'])
+  })
+
+  test('one shared format, an all-line combo or another chart keep one axis', () => {
+    expect(comboSecondaryAxisKeys('combo', series, true).size).toBe(0)
+    expect(comboSecondaryAxisKeys('combo', [{ key: 'a', kind: 'line' }, { key: 'b', kind: 'line' }], false).size).toBe(0)
+    expect(comboSecondaryAxisKeys('bar', series, false).size).toBe(0)
   })
 })

@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto'
 import os from 'os'
 import path from 'path'
-import { promises as fs } from 'fs'
+import { createReadStream, promises as fs } from 'fs'
+import { Readable } from 'stream'
 import {
   S3Client,
   PutObjectCommand,
@@ -10,7 +11,7 @@ import {
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoredFile, ReadFileResult } from '@open-mercato/core/modules/attachments/lib/drivers'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult, DownloadUrlOptions } from '@open-mercato/core/modules/attachments/lib/drivers'
 import {
   assertSafeS3Endpoint,
   assertStaticallySafeS3Endpoint,
@@ -175,6 +176,32 @@ export class S3StorageDriver implements StorageDriver {
     return { storagePath: key }
   }
 
+  /** Streams a local file to S3; memory stays flat whatever the file size. */
+  async storeFromPath(payload: StoreFileFromPathPayload): Promise<StoredFile> {
+    const key = payload.storagePath ?? this.prepareStoragePath(payload)
+    this.assertPartitionScoped(payload.partitionCode, key)
+    this.assertKeyScoped(key)
+    await this.assertEndpointSafe()
+
+    const body = createReadStream(payload.sourcePath)
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: body,
+          // S3 refuses a body that does not match: a file that changed after the quota reservation fails here.
+          ContentLength: payload.size,
+          IfNoneMatch: '*',
+        }),
+      )
+    } finally {
+      body.destroy()
+    }
+
+    return { storagePath: key }
+  }
+
   async read(partitionCode: string, storagePath: string): Promise<ReadFileResult> {
     this.assertPartitionScoped(partitionCode, storagePath)
     this.assertKeyAddressable(storagePath)
@@ -187,6 +214,38 @@ export class S3StorageDriver implements StorageDriver {
     }
     const buffer = await streamToBuffer(response.Body as NodeJS.ReadableStream)
     return { buffer, contentType: response.ContentType }
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+    const response = await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: storagePath }),
+    )
+    // In Node the SDK body is an http.IncomingMessage (a Readable).
+    if (!(response.Body instanceof Readable)) {
+      throw new Error(`[internal] S3 object body is not a readable stream for key: ${storagePath}`)
+    }
+    return {
+      stream: response.Body,
+      size: typeof response.ContentLength === 'number' ? response.ContentLength : undefined,
+      contentType: response.ContentType,
+    }
+  }
+
+  async getDownloadUrl(partitionCode: string, storagePath: string, options: DownloadUrlOptions): Promise<string> {
+    this.assertPartitionScoped(partitionCode, storagePath)
+    this.assertKeyAddressable(storagePath)
+    await this.assertEndpointSafe()
+    const command = new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: storagePath,
+      ResponseContentType: options.contentType,
+      ResponseContentDisposition: options.contentDisposition,
+      ResponseCacheControl: 'no-store',
+    })
+    return getSignedUrl(this.client, command, { expiresIn: options.expiresInSeconds })
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {

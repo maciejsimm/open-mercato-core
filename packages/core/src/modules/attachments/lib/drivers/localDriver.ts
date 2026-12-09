@@ -1,9 +1,9 @@
-import { promises as fs } from 'fs'
+import { constants as fsConstants, promises as fs } from 'fs'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import { resolvePartitionRoot } from '../storage'
 import { resolveContainedPath } from '../pathContainment'
-import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoredFile, ReadFileResult } from './types'
+import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileFromPathPayload, StoredFile, ReadFileResult, ReadFileStreamResult } from './types'
 
 function sanitizeFileName(fileName: string): string {
   if (!fileName) return 'file'
@@ -43,10 +43,41 @@ export class LocalStorageDriver implements StorageDriver {
     }
   }
 
+  async storeFromPath(payload: StoreFileFromPathPayload): Promise<StoredFile> {
+    const root = resolvePartitionRoot(payload.partitionCode)
+    const relativePath = payload.storagePath ?? this.prepareStoragePath(payload)
+    const absolutePath = path.join(root, relativePath)
+    await fs.mkdir(path.dirname(absolutePath), { recursive: true })
+    // Kernel-side copy: constant memory whatever the file size. EXCL matches `store`'s `wx`.
+    await fs.copyFile(payload.sourcePath, absolutePath, fsConstants.COPYFILE_EXCL)
+    const { size } = await fs.stat(absolutePath)
+    if (size !== payload.size) {
+      await fs.rm(absolutePath, { force: true })
+      throw new Error(`Stored ${size} bytes, expected ${payload.size}: the source file changed during upload`)
+    }
+    return {
+      storagePath: relativePath.replace(/\\/g, '/'),
+    }
+  }
+
   async read(partitionCode: string, storagePath: string): Promise<ReadFileResult> {
     const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
     const buffer = await fs.readFile(absolutePath)
     return { buffer }
+  }
+
+  async readStream(partitionCode: string, storagePath: string): Promise<ReadFileStreamResult> {
+    const absolutePath = this.resolveAbsolutePath(partitionCode, storagePath)
+    // Open first so a missing file rejects here, not mid-response. The stream
+    // closes the handle when it ends, fails or is destroyed.
+    const handle = await fs.open(absolutePath, 'r')
+    try {
+      const { size } = await handle.stat()
+      return { stream: handle.createReadStream(), size }
+    } catch (error) {
+      await handle.close()
+      throw error
+    }
   }
 
   async delete(partitionCode: string, storagePath: string): Promise<void> {

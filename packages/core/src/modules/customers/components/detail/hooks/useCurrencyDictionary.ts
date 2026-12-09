@@ -1,6 +1,7 @@
 "use client"
 
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { QueryClient } from '@tanstack/react-query'
 import * as React from 'react'
 
@@ -23,12 +24,22 @@ const STALE_TIME = 5 * 60 * 1000
 const cache = new Map<string, { promise: Promise<CurrencyDictionaryPayload>; client: QueryClient }>()
 const CACHE_KEY = JSON.stringify(QUERY_KEY)
 
-async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
-  const payload = await readApiResultOrThrow<Record<string, unknown>>(
-    '/api/customers/dictionaries/currency',
-    undefined,
-    { errorMessage: 'Failed to load currency dictionary.' },
-  )
+/** What a caller without read access to the currency dictionary gets: no options, and no error. */
+export const FORBIDDEN_CURRENCY_DICTIONARY: CurrencyDictionaryPayload = { id: '', entries: [] }
+
+export async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
+  let payload: Record<string, unknown>
+  try {
+    payload = await readApiResultOrThrow<Record<string, unknown>>(
+      '/api/customers/dictionaries/currency',
+      undefined,
+      { errorMessage: 'Failed to load currency dictionary.' },
+    )
+  } catch (err) {
+    // A role without access to this auxiliary lookup still opens the page: degrade to no options.
+    if (err instanceof ForbiddenError) return FORBIDDEN_CURRENCY_DICTIONARY
+    throw err
+  }
   const id = typeof payload?.id === 'string' ? payload.id : ''
   if (!id) {
     throw new Error('Currency dictionary is not configured yet.')
@@ -51,6 +62,10 @@ async function fetchCurrencyDictionary(): Promise<CurrencyDictionaryPayload> {
   return { id, entries }
 }
 
+export function resetCurrencyDictionaryCacheForTests() {
+  cache.clear()
+}
+
 export function useCurrencyDictionary() {
   const [, forceRender] = React.useReducer((c) => c + 1, 0)
   const entry = cache.get(CACHE_KEY)
@@ -64,7 +79,8 @@ export function useCurrencyDictionary() {
     const client = entry?.client ?? new QueryClient()
     const promise = entry?.promise ?? client.fetchQuery({ queryKey: QUERY_KEY, queryFn: fetchCurrencyDictionary, staleTime: STALE_TIME, gcTime: STALE_TIME })
     if (!entry) cache.set(CACHE_KEY, { promise, client })
-    promise.finally(() => { forceRender() })
+    // Re-render on both outcomes; a rejection is read back from the query state, never left unhandled.
+    promise.then(() => forceRender(), () => forceRender())
   }, [])
 
   const data = entry?.client.getQueryData<CurrencyDictionaryPayload>(QUERY_KEY) ?? null

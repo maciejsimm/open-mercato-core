@@ -1,12 +1,26 @@
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { sql, type Kysely } from 'kysely'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { Report, ReportFolder } from './data/entities'
 import { listVisibleDatasets, loadDataset } from './lib/datasets-registry'
-import { executeReport } from './lib/execute'
+import { buildAggregateShape, executeReport, readAggregateTimeoutMs } from './lib/execute'
+import { bindFiltersToParameters } from './lib/parameters'
+import { prepareAggregatePlan } from './lib/sql/aggregate'
+import { buildAggregateStatement } from './lib/sql/build'
+import {
+  BENCH_REFERENCE_REPORTS,
+  DEFAULT_BENCH_SEED,
+  buildBenchResetStatements,
+  buildLineSeedStatement,
+  buildOrderSeedStatement,
+  planSeedBatches,
+  summarizeExplainAnalyze,
+  summarizeTimings,
+} from './lib/bench'
 
 function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | boolean> } {
   const positional: string[] = []
@@ -168,11 +182,12 @@ const runReportCommand: ModuleCli = {
       organizationId: report.organizationId,
       params,
       parameterDefs,
+      aggregateDeps: { em, container },
     })
     console.log(`Report ${report.name} (${report.id})`)
     console.log(`  type: ${report.type}    dataset: ${report.datasetId}`)
     console.log(`  rows: ${out.rows.length}    total: ${out.total}    duration: ${out.meta.duration_ms}ms`)
-    if (out.meta.truncated) console.log(`  truncated at cap ${out.meta.cap}`)
+    if (out.meta.truncated) console.log(`  truncated at ${out.meta.cap} groups/rows`)
     if (flags.json === true) {
       console.log(JSON.stringify({ rows: out.rows, meta: out.meta }, null, 2))
     } else {
@@ -188,4 +203,137 @@ const runReportCommand: ModuleCli = {
   },
 }
 
-export default [rebuildFoldersCommand, listDatasetsCommand, runReportCommand]
+function intFlag(flags: Record<string, string | boolean>, key: string, fallback: number): number {
+  const raw = flags[key]
+  const n = typeof raw === 'string' ? Number(raw) : NaN
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback
+}
+
+function kyselyOf(em: EntityManager): Kysely<any> {
+  return (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+}
+
+const benchSeedCommand: ModuleCli = {
+  command: 'bench:seed',
+  async run(argv) {
+    const { flags } = parseArgs(argv)
+    const tenantId = typeof flags.tenant === 'string' ? flags.tenant : null
+    const organizationId = typeof flags.org === 'string' ? flags.org : null
+    if (!tenantId || !organizationId) {
+      console.error('Usage: mercato reports bench:seed --tenant <id> --org <id> [--orders N] [--other-orders N] [--other-orgs N] [--lines N] [--batch N] [--reset]')
+      process.exitCode = 1
+      return
+    }
+    const container = await createRequestContainer()
+    const db = kyselyOf((container.resolve('em') as EntityManager).fork())
+    for (const statement of buildBenchResetStatements(tenantId)) await statement.execute(db)
+    if (flags.reset === true) {
+      console.log('reports bench:seed: removed seeded rows')
+      return
+    }
+    const orders = intFlag(flags, 'orders', DEFAULT_BENCH_SEED.orders)
+    const otherOrders = intFlag(flags, 'other-orders', DEFAULT_BENCH_SEED.otherOrders)
+    const otherOrgs = Math.max(1, intFlag(flags, 'other-orgs', DEFAULT_BENCH_SEED.otherOrgs))
+    const lines = intFlag(flags, 'lines', DEFAULT_BENCH_SEED.lines)
+    const batchSize = Math.max(1, intFlag(flags, 'batch', DEFAULT_BENCH_SEED.batchSize))
+    const started = Date.now()
+    // Counted from the inserts: `on conflict do nothing` would otherwise hide rows that were never written.
+    const inserted = { hot: 0, other: 0, lines: 0 }
+    const insertedRows = (result: { numAffectedRows?: bigint }) => Number(result.numAffectedRows ?? 0)
+    for (const batch of planSeedBatches(orders, batchSize)) {
+      inserted.hot += insertedRows(await buildOrderSeedStatement({ tenantId, organizationId, otherOrgs, batch, hot: true }).execute(db))
+      console.log(`  orders (hot org) ${batch.to}/${orders}, inserted ${inserted.hot}`)
+    }
+    for (const batch of planSeedBatches(otherOrders, batchSize)) {
+      inserted.other += insertedRows(await buildOrderSeedStatement({ tenantId, organizationId, otherOrgs, batch, hot: false }).execute(db))
+      console.log(`  orders (other orgs) ${batch.to}/${otherOrders}, inserted ${inserted.other}`)
+    }
+    if (orders > 0) {
+      for (const batch of planSeedBatches(lines, batchSize)) {
+        inserted.lines += insertedRows(await buildLineSeedStatement({ tenantId, organizationId, orders, batch }).execute(db))
+        console.log(`  lines ${batch.to}/${lines}, inserted ${inserted.lines}`)
+      }
+    }
+    await sql`analyze sales_orders`.execute(db)
+    await sql`analyze sales_order_lines`.execute(db)
+    const expectedLines = orders > 0 ? lines : 0
+    const summary = `${inserted.hot}/${orders} hot-org orders, ${inserted.other}/${otherOrders} other-org orders, ${inserted.lines}/${expectedLines} lines`
+    if (inserted.hot < orders || inserted.other < otherOrders || inserted.lines < expectedLines) {
+      console.error(`reports bench:seed: incomplete, inserted ${summary}`)
+      process.exitCode = 1
+      return
+    }
+    console.log(`reports bench:seed: done in ${Math.round((Date.now() - started) / 1000)}s, inserted ${summary}`)
+  },
+}
+
+const benchRunCommand: ModuleCli = {
+  command: 'bench:run',
+  async run(argv) {
+    const { flags } = parseArgs(argv)
+    const tenantId = typeof flags.tenant === 'string' ? flags.tenant : null
+    const organizationId = typeof flags.org === 'string' ? flags.org : null
+    if (!tenantId || !organizationId) {
+      console.error('Usage: mercato reports bench:run --tenant <id> --org <id> [--runs N] [--only <reportId>] [--explain] [--json]')
+      process.exitCode = 1
+      return
+    }
+    const runs = Math.max(1, intFlag(flags, 'runs', 10))
+    const only = typeof flags.only === 'string' ? flags.only : null
+    const container = await createRequestContainer()
+    const queryEngine = container.resolve('queryEngine') as QueryEngine
+    const results: Array<Record<string, unknown>> = []
+    for (const report of BENCH_REFERENCE_REPORTS) {
+      if (only && report.id !== only) continue
+      const dataset = await loadDataset(report.datasetId, new Set(['*']))
+      if (!dataset) {
+        console.error(`  ${report.id}: dataset '${report.datasetId}' not registered, skipped`)
+        continue
+      }
+      const em = (container.resolve('em') as EntityManager).fork()
+      const samples: number[] = []
+      for (let i = 0; i < runs; i++) {
+        const started = performance.now()
+        await executeReport(queryEngine, {
+          dataset,
+          definition: report.definition,
+          userFeatures: new Set(['*']),
+          tenantId,
+          organizationId,
+          params: {},
+          aggregateDeps: { em, container },
+        })
+        samples.push(performance.now() - started)
+      }
+      const timing = summarizeTimings(report, samples)
+      const entry: Record<string, unknown> = { ...timing }
+      if (flags.explain === true && report.definition.type !== 'flat_list') {
+        const plan = await prepareAggregatePlan({ em, container }, {
+          dataset,
+          tenantId,
+          organizationId,
+          userFeatures: ['*'],
+          filters: bindFiltersToParameters(report.definition.filters, new Map(), new Date()),
+          ...buildAggregateShape(report.definition),
+          timezone: 'UTC',
+          timeoutMs: readAggregateTimeoutMs(),
+        })
+        const explained = await sql<Record<string, unknown>>`explain (analyze, buffers, format json) ${buildAggregateStatement(plan)}`
+          .execute(kyselyOf(em))
+        entry.explain = summarizeExplainAnalyze(explained.rows)
+        if (flags.json === true) entry.plan = explained.rows
+      }
+      results.push(entry)
+      const verdict = timing.withinBudget ? 'ok' : 'OVER BUDGET'
+      console.log(`  ${report.id}: p50 ${timing.p50?.toFixed(1)}ms  p95 ${timing.p95?.toFixed(1)}ms  budget ${timing.budgetMs}ms  ${verdict}`)
+      const explain = entry.explain as ReturnType<typeof summarizeExplainAnalyze> | undefined
+      if (explain?.seqScans.length) {
+        console.log(`    seq scans: ${explain.seqScans.map((s) => `${s.table} (${s.rows} rows)`).join(', ')}`)
+      }
+    }
+    if (flags.json === true) console.log(JSON.stringify(results, null, 2))
+    if (results.some((r) => r.withinBudget === false)) process.exitCode = 2
+  },
+}
+
+export default [rebuildFoldersCommand, listDatasetsCommand, runReportCommand, benchSeedCommand, benchRunCommand]

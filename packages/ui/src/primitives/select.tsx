@@ -5,6 +5,7 @@ import * as SelectPrimitive from '@radix-ui/react-select'
 import { Check, ChevronDown, ChevronUp } from 'lucide-react'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { useContentSecurityPolicyNonce } from '../theme/ContentSecurityPolicyProvider'
 
 const selectTriggerVariants = cva(
   'inline-flex w-full items-center justify-between gap-2 rounded-md border border-input bg-background shadow-xs transition-colors outline-none placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none focus-visible:shadow-focus focus-visible:border-foreground disabled:cursor-not-allowed disabled:bg-bg-disabled disabled:border-border-disabled disabled:shadow-none disabled:hover:bg-bg-disabled disabled:text-text-disabled disabled:data-[placeholder]:text-text-disabled disabled:[&_svg]:text-text-disabled aria-[invalid=true]:border-destructive aria-[invalid=true]:focus-visible:border-destructive data-[placeholder]:text-muted-foreground [&>span:not([data-slot=select-trigger-leading])]:line-clamp-1 [&>[data-slot=select-trigger-leading]+span]:min-w-0 [&>[data-slot=select-trigger-leading]+span]:flex-1 [&>[data-slot=select-trigger-leading]+span]:text-left [&_svg]:pointer-events-none [&_svg:not([class*=size-])]:size-4 [&_svg]:shrink-0',
@@ -118,7 +119,10 @@ SelectScrollDownButton.displayName = SelectPrimitive.ScrollDownButton.displayNam
 const SelectContent = React.forwardRef<
   React.ElementRef<typeof SelectPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>
->(({ className, children, position = 'popper', sideOffset = 4, ...props }, ref) => (
+>(({ className, children, position = 'popper', sideOffset = 4, ...props }, ref) => {
+  // The viewport renders a <style> element (hidden scrollbars); a strict CSP needs the document nonce on it.
+  const nonce = useContentSecurityPolicyNonce()
+  return (
   <SelectPrimitive.Portal>
     <SelectPrimitive.Content
       ref={ref}
@@ -134,6 +138,7 @@ const SelectContent = React.forwardRef<
     >
       <SelectScrollUpButton />
       <SelectPrimitive.Viewport
+        nonce={nonce}
         className={cn(
           'p-2 max-h-[var(--radix-select-content-available-height)] overflow-y-auto',
           position === 'popper' && 'w-full min-w-[var(--radix-select-trigger-width)]'
@@ -144,7 +149,8 @@ const SelectContent = React.forwardRef<
       <SelectScrollDownButton />
     </SelectPrimitive.Content>
   </SelectPrimitive.Portal>
-))
+  )
+})
 SelectContent.displayName = SelectPrimitive.Content.displayName
 
 const SelectLabel = React.forwardRef<

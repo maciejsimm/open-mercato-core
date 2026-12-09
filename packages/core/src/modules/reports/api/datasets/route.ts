@@ -1,12 +1,10 @@
 import { NextResponse } from 'next/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveReportsRequestAccess } from '../../lib/access'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
 import { listVisibleDatasets } from '../../lib/datasets-registry'
 
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['reports.author'] },
+  GET: { requireAuth: true, requireFeatures: ['reports.view'] },
 }
 
 type DatasetSummary = {
@@ -32,17 +30,14 @@ function summarize(dataset: Dataset): DatasetSummary {
 }
 
 export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
-    return NextResponse.json({ error: { code: 'UNAUTHORIZED', message: 'Unauthorized' } }, { status: 401 })
-  }
+  const resolved = await resolveReportsRequestAccess(req)
+  if (!resolved.ok) return resolved.response
+  const { auth, access, container, em } = resolved
+  const organizationId = access.organizationId
 
-  const container = await createRequestContainer()
-  const rbac = container.resolve('rbacService') as RbacService
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId, organizationId: auth.orgId ?? null })
-  const userFeatures = new Set<string>(acl.isSuperAdmin ? ['*'] : acl.features)
+  const userFeatures = access.userFeatures
 
-  const datasets = await listVisibleDatasets(userFeatures)
+  const datasets = await listVisibleDatasets(userFeatures, { em, access })
   return NextResponse.json({ items: datasets.map(summarize), total: datasets.length })
 }
 
@@ -50,7 +45,7 @@ export const openApi = {
   GET: {
     summary: 'List visible reports datasets',
     description:
-      'Returns the datasets the caller can author reports against. Each dataset is a curated, RBAC-aware projection over an indexed entity declared in <module>/reports.ts.',
+      'Returns the datasets the caller can see (needs `reports.view`: the builder lists them, and readers of a shared report need the labels). Visibility follows each dataset\'s required features. Each dataset is a curated, RBAC-aware projection over an indexed entity declared in <module>/reports.ts.',
     tags: ['Reports'],
     responses: {
       200: { description: 'Datasets visible to the caller' },

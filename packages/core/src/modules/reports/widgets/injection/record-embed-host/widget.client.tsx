@@ -1,28 +1,66 @@
 "use client"
 
 import * as React from 'react'
+import Link from 'next/link'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { ReportChart } from '../../../widgets/ReportChart'
+import { Skeleton } from '@open-mercato/ui/primitives/skeleton'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { ChevronDown, ChevronRight, Pencil, RotateCw, Settings2 } from 'lucide-react'
+import type { ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
 import type { ChartSpec } from '../../../lib/chart-spec'
+import {
+  findMissingEmbedBindings,
+  readHostRecordField,
+  resolveEmbedParams,
+  withHostRecordId,
+  type EmbedBinding,
+  type EmbedBindings,
+  type EmbedHostSpot,
+  type EmbedSize,
+  type ReportEmbedPlacement,
+} from '../../../lib/embed-spots'
+import { evaluateEmbedCondition } from '../../../lib/embed-visibility'
+import { buildDrillHref } from '../../../lib/drill'
+import type { EmbedRenderDashboard, EmbedRenderItem } from '../../../lib/embed-render'
+import { GaugeTileView, MetricTileView, type GaugeView, type MetricView } from '../../../backend/reports/dashboards/[id]/TileKinds'
+import { ReportResultView, readRunMeta } from './ReportResultView'
+import { EmbeddedDashboard } from './EmbeddedDashboard'
+import { CompactReportChart } from './CompactReportChart'
+import { EmbedConfiguratorDialog } from './EmbedConfiguratorDialog'
+import {
+  executionResultUrl,
+  executionStatusUrl,
+  formatEstimate,
+  completedExecutionResult,
+  pollExecution,
+  readExecutionResultPage,
+  readRunError,
+  readRunTierMeta,
+  runErrorMessage,
+  type ExecutionResultPage,
+  type ExecutionStatusBody,
+} from '../../run-result'
+import { browserTimeZone } from '../../../lib/report-timezone'
 
 /**
- * `record-embed-host` widget — Step 3.11.
+ * Record-page embed hosts (spec F17 + record-page embeds spec).
  *
- * Renders the configured `reports_embeds` rows that match the host spot
- * + entity id. For each embed, resolves params from the host record
- * (per `paramBindings.record-field`) plus any literal overrides, runs
- * the underlying report or dashboard, and renders the result inline.
+ * One host widget per placement (`after-header`, `tab`, `sidebar`). Each host
+ * makes ONE batched call to `GET /api/reports/embeds/render` for its spot and
+ * placement, evaluates every embed's visibility condition on the record the
+ * page already loaded, and renders lazy cards: a card runs (interactive tier)
+ * only once it scrolls into view, and a collapsed card only once expanded.
+ * `InjectionSpot` does not pass its spot id to widgets, so the host is found
+ * from the page's `context.resourceKind` (e.g. `customers.company`).
  *
- * Field-ACL is enforced server-side (via /api/reports/reports/[id]/run
- * + /api/reports/dashboards/[id]/run); when access is denied the
- * affected card shows a localized "Insufficient access" notice.
+ * Field-ACL is enforced server-side by the run routes; folder ACL and the
+ * embed's `requiredFeatures` are applied by the render endpoint (hidden
+ * embeds never reach the page).
  */
-
-type EmbedBinding =
-  | { source: 'literal'; value: unknown }
-  | { source: 'record-field'; recordField: string }
 
 type EmbedRow = {
   id: string
@@ -38,350 +76,649 @@ type EmbedRow = {
 
 type ReportRunResponse = {
   mode?: string
+  executionId?: string
   rows?: Array<Record<string, unknown>>
   total?: number
-  meta?: { fields?: string[] }
+  meta?: unknown
   error?: { code?: string; message?: string }
+}
+
+type DashboardTileResult = {
+  tileId: string
+  kind?: string
+  status?: 'ok' | 'too_heavy' | 'forbidden' | 'error'
+  rows?: Record<string, unknown>[]
+  meta?: unknown
+  metric?: unknown
+  gauge?: unknown
+  text?: { markdown: string } | null
+  error?: { code?: string; message?: string } | null
 }
 
 type DashboardRunResponse = {
   mode?: string
-  tiles?: Array<
-    | { tileId: string; reportId: string; mode: string; rows: Record<string, unknown>[]; total: number; meta: Record<string, unknown> }
-    | { tileId: string; reportId: string; mode: string; error: { code: string; message: string } }
-  >
+  tiles?: DashboardTileResult[]
   error?: { code?: string; message?: string }
 }
 
 type HostContext = {
   spotId?: string
-  /** Some hosts also pass `data` separately — we read recordId from either. */
+  resourceKind?: string
+  resourceId?: string
+  recordId?: string
   pageContext?: { recordId?: string; entityId?: string }
 }
 
 type HostData = Record<string, unknown> | null | undefined
 
-const SPOT_TO_ENTITY: Record<string, string> = {
-  'detail:customers.person:after-header': 'customers.person',
-  'detail:customers.company:after-header': 'customers.company',
+export type EmbedRenderResponse = {
+  host: EmbedHostSpot | null
+  canManage: boolean
+  embeds: EmbedRenderItem[]
 }
 
-function inferSpotId(context: HostContext | undefined, fallback: string): string {
-  if (context?.spotId && typeof context.spotId === 'string') return context.spotId
-  return fallback
-}
-
-function readRecordField(data: HostData, field: string): unknown {
-  if (!data || typeof data !== 'object') return undefined
-  // Support dotted paths like `person.id` / `company.id`.
-  if (!field.includes('.')) {
-    return (data as Record<string, unknown>)[field]
-  }
-  let cur: unknown = data
-  for (const part of field.split('.')) {
-    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined
-    cur = (cur as Record<string, unknown>)[part]
-  }
-  return cur
+/** Resource kind of the host page (the render endpoint maps it to a declared host). */
+export function resolveHostEntity(context: HostContext | undefined): string | null {
+  return context?.resourceKind ?? context?.pageContext?.entityId ?? null
 }
 
 function inferRecordId(data: HostData, context: HostContext | undefined): string | null {
-  const fromContext = context?.pageContext?.recordId
-  if (typeof fromContext === 'string' && fromContext.length > 0) return fromContext
+  for (const fromContext of [context?.pageContext?.recordId, context?.resourceId, context?.recordId]) {
+    if (typeof fromContext === 'string' && fromContext.length > 0) return fromContext
+  }
   if (!data || typeof data !== 'object') return null
   const obj = data as Record<string, unknown>
   const direct = obj.id ?? obj.recordId
   if (typeof direct === 'string' && direct.length > 0) return direct
-  // Common detail-page wrappers expose nested entities.
-  for (const key of ['person', 'company', 'record']) {
-    const inner = obj[key]
-    if (inner && typeof inner === 'object') {
-      const innerId = (inner as Record<string, unknown>).id
-      if (typeof innerId === 'string' && innerId.length > 0) return innerId
-    }
+  for (const key of ['person', 'company', 'deal', 'record']) {
+    const innerId = readHostRecordField(obj, `${key}.id`)
+    if (typeof innerId === 'string' && innerId.length > 0) return innerId
   }
   return null
 }
 
-function resolveParams(
-  bindings: Record<string, EmbedBinding> | undefined,
-  data: HostData,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  if (!bindings) return out
-  for (const [paramKey, binding] of Object.entries(bindings)) {
-    if (binding.source === 'literal') {
-      out[paramKey] = binding.value
-    } else if (binding.source === 'record-field') {
-      const value = readRecordField(data, binding.recordField)
-      if (value !== undefined) out[paramKey] = value
+/** Embeds whose visibility condition matches the loaded record. */
+export function filterEmbedsForRecord(embeds: readonly EmbedRenderItem[], hostData: unknown): EmbedRenderItem[] {
+  return embeds.filter((embed) => evaluateEmbedCondition(embed.condition, hostData))
+}
+
+const EMBEDS_CHANGED_EVENT = 'om:reports:embeds-changed'
+type EmbedsChangedDetail = { entity: string; recordId: string }
+
+/**
+ * Every embed spot of the record re-renders: a card saved from one placement
+ * may land in another (header, tab, sidebar), which has its own render request.
+ */
+export function notifyEmbedsChanged(entity: string, recordId: string): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent<EmbedsChangedDetail>(EMBEDS_CHANGED_EVENT, { detail: { entity, recordId } }))
+}
+
+/** One batched render request per host spot + placement. */
+export function useEmbedRender(entity: string | null, placement: ReportEmbedPlacement, recordId: string | null) {
+  const [state, setState] = React.useState<{ loading: boolean; error: boolean; data: EmbedRenderResponse | null }>({
+    loading: Boolean(entity && recordId),
+    error: false,
+    data: null,
+  })
+  const [reloadToken, setReloadToken] = React.useState(0)
+  React.useEffect(() => {
+    if (!entity || !recordId) {
+      setState({ loading: false, error: false, data: null })
+      return
     }
-  }
-  return out
+    let cancelled = false
+    setState((prev) => ({ ...prev, loading: true, error: false }))
+    const params = new URLSearchParams({ entity, placement, recordId })
+    apiCall<EmbedRenderResponse>(`/api/reports/embeds/render?${params.toString()}`, undefined, {
+      fallback: { host: null, canManage: false, embeds: [] },
+    })
+      .then((call) => {
+        if (cancelled) return
+        if (!call.ok || !call.result) {
+          setState({ loading: false, error: true, data: null })
+          return
+        }
+        setState({ loading: false, error: false, data: call.result })
+      })
+      .catch(() => {
+        if (!cancelled) setState({ loading: false, error: true, data: null })
+      })
+    return () => { cancelled = true }
+  }, [entity, placement, recordId, reloadToken])
+  const reload = React.useCallback(() => setReloadToken((value) => value + 1), [])
+  React.useEffect(() => {
+    if (!entity || !recordId) return
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<EmbedsChangedDetail>).detail
+      if (detail?.entity === entity && detail.recordId === recordId) reload()
+    }
+    window.addEventListener(EMBEDS_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(EMBEDS_CHANGED_EVENT, onChanged)
+  }, [entity, recordId, reload])
+  return { ...state, reload }
 }
 
 export type RecordEmbedHostProps = {
-  /** The host spot id (e.g. `detail:customers.person:after-header`). */
   spotId?: string
   context?: HostContext
   data?: HostData
 }
 
-export default function RecordEmbedHostWidget({ spotId, context, data }: RecordEmbedHostProps) {
+type ConfiguratorState = { open: false } | { open: true; embed: EmbedRenderItem | null }
+
+/**
+ * Renders the embeds of one placement. `after-header` also shows the
+ * "Customise analytics" entry point to `reports.embed.manage` holders; the
+ * Analytics tab shows an empty state with the same entry point.
+ */
+export function RecordEmbedPlacementHost({ placement, context, data }: RecordEmbedHostProps & { placement: ReportEmbedPlacement }) {
   const t = useT()
-  const tRef = React.useRef(t)
-  React.useEffect(() => { tRef.current = t }, [t])
-
-  const resolvedSpotId = inferSpotId(context, spotId ?? '')
-  const hostEntityId = SPOT_TO_ENTITY[resolvedSpotId] ?? context?.pageContext?.entityId ?? ''
-
+  const entity = resolveHostEntity(context)
   const recordId = inferRecordId(data, context)
-  const [embeds, setEmbeds] = React.useState<EmbedRow[]>([])
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const hostData = React.useMemo(() => withHostRecordId(data, recordId), [data, recordId])
+  const render = useEmbedRender(entity, placement, recordId)
+  const [configurator, setConfigurator] = React.useState<ConfiguratorState>({ open: false })
 
-  React.useEffect(() => {
-    if (!hostEntityId || !resolvedSpotId) {
-      setEmbeds([])
-      setIsLoading(false)
-      return
-    }
-    let cancelled = false
-    async function load() {
-      setIsLoading(true)
-      setLoadError(null)
-      try {
-        const params = new URLSearchParams({
-          spot: resolvedSpotId,
-          hostEntityId,
-          enabledOnly: '1',
-          pageSize: '20',
-        })
-        const call = await apiCall<{ items?: EmbedRow[] }>(
-          `/api/reports/embeds?${params.toString()}`,
-          undefined,
-          { fallback: { items: [] } },
-        )
-        if (cancelled) return
-        if (!call.ok) {
-          setLoadError(tRef.current('reports.embed.error.load', 'Failed to load embeds.'))
-          setEmbeds([])
-          return
-        }
-        const items = Array.isArray(call.result?.items) ? call.result!.items! : []
-        setEmbeds(items)
-      } catch (err) {
-        if (cancelled) return
-        const message = err instanceof Error ? err.message : tRef.current('reports.embed.error.load', 'Failed to load embeds.')
-        setLoadError(message)
-      } finally {
-        if (!cancelled) setIsLoading(false)
-      }
-    }
-    load()
-    return () => { cancelled = true }
-  }, [hostEntityId, resolvedSpotId])
+  const host = render.data?.host ?? null
+  const canManage = render.data?.canManage === true && host !== null
+  const visible = React.useMemo(
+    () => filterEmbedsForRecord(render.data?.embeds ?? [], hostData),
+    [render.data?.embeds, hostData],
+  )
 
-  if (isLoading) {
+  if (render.loading && placement !== 'sidebar') {
     return (
       <div className="flex items-center justify-center py-6">
         <Spinner className="size-5" />
       </div>
     )
   }
-
-  if (loadError) {
+  if (render.error) {
+    if (placement === 'sidebar') return null
     return (
       <div className="rounded-md border border-status-error-border bg-status-error-bg px-4 py-3 text-sm text-status-error-text">
-        {loadError}
+        {t('reports.embed.error.load', 'Failed to load embeds.')}
       </div>
     )
   }
+  if (!host) return null
 
-  if (embeds.length === 0) return null
+  const customiseButton = canManage ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() => setConfigurator({ open: true, embed: null })}
+      data-testid="reports-embed-customise"
+    >
+      <Settings2 className="size-4" aria-hidden />
+      <span>{t('reports.embed.customise', 'Customise analytics')}</span>
+    </Button>
+  ) : null
+
+  const dialog = configurator.open ? (
+    <EmbedConfiguratorDialog
+      open
+      host={host}
+      hostData={hostData}
+      defaultPlacement={placement}
+      embed={configurator.embed}
+      onClose={() => setConfigurator({ open: false })}
+      onSaved={() => {
+        setConfigurator({ open: false })
+        if (entity && recordId) notifyEmbedsChanged(entity, recordId)
+        else render.reload()
+      }}
+    />
+  ) : null
+
+  const gridClass = placement === 'sidebar' ? 'space-y-4' : 'grid grid-cols-1 gap-4 lg:grid-cols-2'
+
+  if (visible.length === 0) {
+    if (placement === 'tab') {
+      return (
+        <section className="space-y-3" data-testid="reports-embed-tab-empty">
+          <p className="text-sm text-muted-foreground">{t('reports.embed.tabEmpty', 'No analytics on this page yet.')}</p>
+          {customiseButton}
+          {dialog}
+        </section>
+      )
+    }
+    if (placement === 'after-header' && customiseButton) {
+      return (
+        <div className="flex justify-end">
+          {customiseButton}
+          {dialog}
+        </div>
+      )
+    }
+    return null
+  }
 
   return (
-    <section className="space-y-4">
-      {embeds.map((embed) => (
-        <EmbedCard key={embed.id} embed={embed} hostData={data} recordId={recordId} t={t} />
-      ))}
+    <section className="space-y-2" data-testid={`reports-embed-host-${placement}`}>
+      {customiseButton && placement !== 'sidebar' ? <div className="flex justify-end">{customiseButton}</div> : null}
+      <div className={gridClass}>
+        {visible.map((embed) => (
+          <div key={embed.id} className={embed.size === 'tall' && placement !== 'sidebar' ? 'lg:col-span-2' : undefined}>
+            <EmbedCard
+              embedId={embed.id}
+              artifactType={embed.artifactType}
+              artifactId={embed.artifactId}
+              paramBindings={embed.paramBindings}
+              displayTitle={embed.displayTitle}
+              hostData={hostData}
+              preloaded={{ name: embed.artifactName, definition: embed.report?.definition ?? null }}
+              dashboard={embed.dashboard}
+              size={embed.size}
+              defaultCollapsed={embed.collapsed}
+              lazy
+              onEdit={canManage ? () => setConfigurator({ open: true, embed }) : undefined}
+            />
+          </div>
+        ))}
+      </div>
+      {dialog}
     </section>
   )
 }
 
-type EmbedCardProps = {
-  embed: EmbedRow
-  hostData: HostData
-  recordId: string | null
-  t: ReturnType<typeof useT>
+export default function RecordEmbedHostWidget(props: RecordEmbedHostProps) {
+  return <RecordEmbedPlacementHost {...props} placement="after-header" />
 }
 
-function EmbedCard({ embed, hostData, t }: EmbedCardProps) {
-  const params = React.useMemo(() => resolveParams(embed.paramBindings, hostData), [embed.paramBindings, hostData])
-  const [result, setResult] = React.useState<ReportRunResponse | DashboardRunResponse | null>(null)
-  const [isRunning, setIsRunning] = React.useState(true)
-  const [runError, setRunError] = React.useState<string | null>(null)
+export type EmbedCardProps = {
+  /** Saved embed row id; sent with the run so the server validates the record-field bindings. */
+  embedId?: string
+  artifactType: 'report' | 'dashboard'
+  artifactId: string
+  paramBindings: EmbedBindings
+  displayTitle: string | null
+  hostData: unknown
+  /** Render without the card frame, for hosts that already frame it (dashboard tiles). */
+  bare?: boolean
+  /** Re-runs the artifact whenever it changes. */
+  refreshToken?: number
+  onRunningChange?: (running: boolean) => void
+  /** Artifact name + definition the render endpoint already returned (skips the artifact lookup). */
+  preloaded?: { name: string; definition: ReportDefinition | null }
+  /** Dashboard tile layout from the render endpoint: renders the read-only grid with per-tile runs. */
+  dashboard?: EmbedRenderDashboard | null
+  size?: EmbedSize
+  /** Collapsed cards do not run until expanded. */
+  defaultCollapsed?: boolean
+  /** Run only once the card scrolls into view. */
+  lazy?: boolean
+  onEdit?: () => void
+}
 
+/** True once the element has intersected the viewport (always true without `IntersectionObserver`). */
+function useSeenOnce<T extends Element>(enabled: boolean): [React.RefCallback<T>, boolean] {
+  const [seen, setSeen] = React.useState(!enabled)
+  const observerRef = React.useRef<IntersectionObserver | null>(null)
+  const ref = React.useCallback((node: T | null) => {
+    observerRef.current?.disconnect()
+    observerRef.current = null
+    if (!node || seen) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setSeen(true)
+      return
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setSeen(true)
+        observer.disconnect()
+      }
+    }, { rootMargin: '200px' })
+    observer.observe(node)
+    observerRef.current = observer
+  }, [seen])
+  React.useEffect(() => () => observerRef.current?.disconnect(), [])
+  return [ref, seen]
+}
+
+const SIZE_MAX_ROWS: Record<EmbedSize, number> = { compact: 5, normal: 25, tall: 50 }
+
+/**
+ * One embed rendered against a host record. Also used by the configurator
+ * preview and the home-dashboard "Report" widget.
+ */
+export function EmbedCard({
+  embedId,
+  artifactType,
+  artifactId,
+  paramBindings,
+  displayTitle,
+  hostData,
+  bare = false,
+  refreshToken = 0,
+  onRunningChange,
+  preloaded,
+  dashboard,
+  size = 'normal',
+  defaultCollapsed = false,
+  lazy = false,
+  onEdit,
+}: EmbedCardProps) {
+  const t = useT()
   const tRef = React.useRef(t)
   React.useEffect(() => { tRef.current = t }, [t])
+  const onRunningChangeRef = React.useRef(onRunningChange)
+  React.useEffect(() => { onRunningChangeRef.current = onRunningChange }, [onRunningChange])
+
+  const params = React.useMemo(() => resolveEmbedParams(paramBindings, hostData), [paramBindings, hostData])
+  const paramsKey = JSON.stringify(params)
+  const missingBindings = React.useMemo(() => findMissingEmbedBindings(paramBindings, hostData), [paramBindings, hostData])
+  const missingKey = missingBindings.join(',')
+  const [collapsed, setCollapsed] = React.useState(defaultCollapsed)
+  const [observeRef, seen] = useSeenOnce<HTMLElement>(lazy)
+  const [localRefresh, setLocalRefresh] = React.useState(0)
+  const [result, setResult] = React.useState<ReportRunResponse | DashboardRunResponse | null>(null)
+  const [definition, setDefinition] = React.useState<ReportDefinition | null>(preloaded?.definition ?? null)
+  const [artifactName, setArtifactName] = React.useState<string | null>(preloaded?.name ?? null)
+  const [isRunning, setIsRunning] = React.useState(true)
+  const [runError, setRunError] = React.useState<string | null>(null)
+  const [tooHeavy, setTooHeavy] = React.useState<{ estimateRows: number | null } | null>(null)
+  const [backgroundToken, setBackgroundToken] = React.useState(0)
+  const [asOf, setAsOf] = React.useState<string | null>(null)
+
+  const active = seen && !collapsed
+  const usesTileGrid = artifactType === 'dashboard' && Boolean(dashboard)
+  const hasPreloaded = Boolean(preloaded)
+
+  React.useEffect(() => {
+    if (hasPreloaded) return
+    let cancelled = false
+    async function loadArtifact() {
+      const listUrl = artifactType === 'dashboard' ? '/api/reports/dashboards' : '/api/reports/reports'
+      const call = await apiCall<{ items?: Array<{ name?: string; definition?: ReportDefinition | null }> }>(
+        `${listUrl}?id=${encodeURIComponent(artifactId)}&pageSize=1`,
+        undefined,
+        { fallback: { items: [] } },
+      )
+      if (cancelled || !call.ok) return
+      const item = Array.isArray(call.result?.items) ? call.result!.items![0] : undefined
+      setArtifactName(item?.name ?? null)
+      setDefinition(item?.definition ?? null)
+    }
+    loadArtifact().catch(() => undefined)
+    return () => { cancelled = true }
+  }, [artifactId, artifactType, hasPreloaded])
+
+  React.useEffect(() => {
+    if (!preloaded) return
+    setArtifactName(preloaded.name)
+    setDefinition(preloaded.definition)
+  }, [preloaded?.name, preloaded?.definition])
 
   React.useEffect(() => {
     let cancelled = false
+    const controller = new AbortController()
+    const runInBackground = backgroundToken > 0
+    if (missingKey || !active || usesTileGrid) {
+      setIsRunning(false)
+      onRunningChangeRef.current?.(false)
+      if (missingKey) {
+        setResult(null)
+        setRunError(null)
+      }
+      return
+    }
     async function run() {
       setIsRunning(true)
+      onRunningChangeRef.current?.(true)
       setRunError(null)
-      const url = embed.artifactType === 'dashboard'
-        ? `/api/reports/dashboards/${encodeURIComponent(embed.artifactId)}/run`
-        : `/api/reports/reports/${encodeURIComponent(embed.artifactId)}/run`
+      setTooHeavy(null)
+      const url = artifactType === 'dashboard'
+        ? `/api/reports/dashboards/${encodeURIComponent(artifactId)}/run`
+        : `/api/reports/reports/${encodeURIComponent(artifactId)}/run`
       try {
-        const call = await apiCall<ReportRunResponse | DashboardRunResponse>(
-          url,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ params, mode: 'sync' }),
-          },
-        )
+        const call = await apiCall<ReportRunResponse | DashboardRunResponse>(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            params: JSON.parse(paramsKey) as Record<string, unknown>,
+            mode: runInBackground && artifactType === 'report' ? 'async' : 'sync',
+            tier: 'interactive',
+            timeZone: browserTimeZone(),
+            ...(embedId ? { embedId } : {}),
+          }),
+          signal: controller.signal,
+        })
         if (cancelled) return
         if (!call.ok) {
           const code = (call.result as { error?: { code?: string } } | null)?.error?.code
-          if (code === 'REPORT_FIELD_ACL_DENIED') {
-            setRunError(tRef.current('reports.embed.error.fieldAcl', 'Insufficient access to render this embed.'))
-          } else {
+          const known = runErrorMessage(readRunError(call.result), tRef.current)
+          setRunError(code === 'REPORT_FIELD_ACL_DENIED'
+            ? tRef.current('reports.embed.error.fieldAcl', 'Insufficient access to render this embed.')
+            : known ?? tRef.current('reports.embed.error.run', 'Failed to render embed.'))
+          return
+        }
+        const body = call.result as ReportRunResponse | null
+        const tierMeta = readRunTierMeta(body)
+        if (tierMeta.status === 'too_heavy') {
+          setTooHeavy({ estimateRows: tierMeta.estimateRows })
+          return
+        }
+        setAsOf(tierMeta.asOf)
+        if (body?.mode === 'async' && typeof body.executionId === 'string') {
+          const settled = await pollExecution(body.executionId, {
+            fetchStatus: async (id) => {
+              const status = await apiCall<ExecutionStatusBody>(executionStatusUrl(id), { signal: controller.signal })
+              return { ok: status.ok, body: status.result ?? null }
+            },
+            fetchResult: async (id) => {
+              const page = await apiCall<ExecutionResultPage>(executionResultUrl(id), { signal: controller.signal })
+              return page.ok ? readExecutionResultPage(page.result) : null
+            },
+            sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+            isCancelled: () => cancelled,
+          })
+          if (cancelled || settled.status === 'aborted') return
+          if (settled.status !== 'completed') {
             setRunError(tRef.current('reports.embed.error.run', 'Failed to render embed.'))
+            return
           }
+          setResult(completedExecutionResult(settled) as ReportRunResponse)
           return
         }
         setResult(call.result ?? null)
       } catch (err) {
-        if (cancelled) return
-        const message = err instanceof Error ? err.message : tRef.current('reports.embed.error.run', 'Failed to render embed.')
-        setRunError(message)
+        if (cancelled || controller.signal.aborted) return
+        setRunError(err instanceof Error ? err.message : tRef.current('reports.embed.error.run', 'Failed to render embed.'))
       } finally {
-        if (!cancelled) setIsRunning(false)
+        if (!cancelled) {
+          setIsRunning(false)
+          onRunningChangeRef.current?.(false)
+        }
       }
     }
     run()
-    return () => { cancelled = true }
-    // params is the only meaningful changing key — the embed id stays stable
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [embed.id, JSON.stringify(params)])
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [active, artifactId, artifactType, embedId, missingKey, paramsKey, refreshToken, localRefresh, backgroundToken, usesTileGrid])
 
-  const title = embed.displayTitle ?? t('reports.embed.fallbackTitle', 'Embedded report')
+  const title = displayTitle || artifactName || t('reports.embed.fallbackTitle', 'Embedded report')
+  const openHref = artifactType === 'dashboard'
+    ? `/backend/reports/dashboards/${encodeURIComponent(artifactId)}`
+    : buildDrillHref(artifactId, [], params)
+  const formattedAsOf = asOf ? new Date(asOf).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : null
+  const reportRows = result && 'rows' in result && Array.isArray(result.rows) ? result.rows : null
 
-  return (
-    <article className="rounded-md border border-border bg-card p-4">
-      <header className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-medium text-foreground">{title}</h3>
-        <span className="text-xs text-muted-foreground">
-          {embed.artifactType === 'dashboard'
-            ? t('reports.embed.artifactTypeDashboard', 'Dashboard')
-            : t('reports.embed.artifactTypeReport', 'Report')}
-        </span>
-      </header>
-      {isRunning ? (
+  const body = () => {
+    if (missingBindings.length > 0) {
+      return (
+        <div className="space-y-1" data-testid="reports-embed-binding-missing">
+          <p className="text-sm text-muted-foreground">{t('reports.embed.noDataForRecord', 'No data for this record.')}</p>
+          <p className="text-xs text-muted-foreground">
+            {t('reports.embed.bindingMissing', 'This record has no value for: {parameters}.', { parameters: missingBindings.join(', ') })}
+          </p>
+        </div>
+      )
+    }
+    if (collapsed) return null
+    if (usesTileGrid && dashboard) {
+      return seen ? (
+        <EmbeddedDashboard dashboard={dashboard} embedId={embedId} params={params} refreshToken={refreshToken + localRefresh} />
+      ) : (
+        <Skeleton className="h-24 w-full" />
+      )
+    }
+    if (!seen || (isRunning && !result)) {
+      return (
+        <div className="flex flex-col gap-2 py-2" aria-busy="true">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className={size === 'compact' ? 'h-16 w-full' : 'h-32 w-full'} />
+        </div>
+      )
+    }
+    if (isRunning) {
+      return (
         <div className="flex items-center justify-center py-6">
           <Spinner className="size-5" />
         </div>
-      ) : runError ? (
+      )
+    }
+    if (tooHeavy) {
+      return (
+        <Alert status="warning" size="sm" data-testid="reports-embed-too-heavy">
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {tooHeavy.estimateRows
+                ? t('reports.tiers.tooHeavyEstimate', 'This report is too heavy to show here (~{rows} records).', { rows: formatEstimate(tooHeavy.estimateRows) ?? '' })
+                : t('reports.tiers.tooHeavy', 'This report is too heavy to show here.')}
+            </span>
+            {artifactType === 'report' ? (
+              <Button type="button" size="sm" variant="outline" onClick={() => setBackgroundToken((value) => value + 1)}>
+                {t('reports.tiers.runInBackground', 'Run in background')}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      )
+    }
+    if (runError) {
+      return (
         <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
           {runError}
         </div>
-      ) : (
-        renderEmbedBody(embed, result, t)
-      )}
+      )
+    }
+    if (size === 'compact' && artifactType === 'report' && reportRows) {
+      return (
+        <CompactReportChart
+          rows={reportRows}
+          total={result && 'total' in result && typeof result.total === 'number' ? result.total : reportRows.length}
+          meta={readRunMeta((result as ReportRunResponse).meta)}
+          definition={definition}
+          viewHref={openHref}
+        />
+      )
+    }
+    return <EmbedBody result={result} definition={definition} maxRows={SIZE_MAX_ROWS[size]} />
+  }
+
+  const toggleLabel = collapsed ? t('reports.embed.expand', 'Expand') : t('reports.embed.collapse', 'Collapse')
+
+  return (
+    <article
+      ref={observeRef}
+      className={bare ? undefined : 'rounded-md border border-border bg-card p-4'}
+      data-testid="reports-embed-card"
+      data-embed-id={embedId}
+      data-collapsed={collapsed ? 'true' : 'false'}
+    >
+      <header className={collapsed && missingBindings.length === 0 ? 'flex items-center justify-between gap-3' : 'mb-3 flex items-center justify-between gap-3'}>
+        <div className="flex min-w-0 items-center gap-1">
+          {lazy ? (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label={toggleLabel}
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed((value) => !value)}
+              data-testid="reports-embed-toggle"
+            >
+              {collapsed ? <ChevronRight className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
+            </IconButton>
+          ) : null}
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-semibold text-foreground">{title}</h3>
+            {formattedAsOf && !collapsed ? (
+              <p className="text-xs text-muted-foreground">{t('reports.embed.asOf', 'As of {time}', { time: formattedAsOf })}</p>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {lazy && !collapsed && missingBindings.length === 0 ? (
+            <IconButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label={t('reports.embed.refresh', 'Refresh')}
+              onClick={() => setLocalRefresh((value) => value + 1)}
+              disabled={isRunning}
+            >
+              <RotateCw className="size-4" aria-hidden />
+            </IconButton>
+          ) : null}
+          {onEdit ? (
+            <IconButton type="button" variant="ghost" size="sm" aria-label={t('reports.embed.edit', 'Edit embed')} onClick={onEdit}>
+              <Pencil className="size-4" aria-hidden />
+            </IconButton>
+          ) : null}
+          <Link href={openHref} className="text-xs text-muted-foreground hover:text-foreground hover:underline">
+            {artifactType === 'dashboard'
+              ? t('reports.embed.openDashboard', 'Open dashboard')
+              : t('reports.embed.openReport', 'Open report')}
+          </Link>
+        </div>
+      </header>
+      {body()}
     </article>
   )
 }
 
-function renderEmbedBody(
-  embed: EmbedRow,
-  result: ReportRunResponse | DashboardRunResponse | null,
-  t: ReturnType<typeof useT>,
-): React.ReactNode {
+function EmbedBody({ result, definition, maxRows }: { result: ReportRunResponse | DashboardRunResponse | null; definition: ReportDefinition | null; maxRows?: number }) {
+  const t = useT()
   if (!result) {
     return <p className="text-sm text-muted-foreground">{t('reports.embed.empty', 'No data.')}</p>
   }
-  if ((result as ReportRunResponse).rows) {
-    const r = result as ReportRunResponse
-    if (!r.rows || r.rows.length === 0) {
-      return <p className="text-sm text-muted-foreground">{t('reports.embed.empty', 'No data.')}</p>
-    }
-    return <ResultTable rows={r.rows} fields={r.meta?.fields} />
+  if ('rows' in result && Array.isArray(result.rows)) {
+    return <ReportResultView rows={result.rows} meta={readRunMeta(result.meta)} definition={definition} maxRows={maxRows} />
   }
-  const d = result as DashboardRunResponse
-  if (!d.tiles || d.tiles.length === 0) {
+  const tiles = 'tiles' in result && Array.isArray(result.tiles) ? result.tiles : []
+  if (tiles.length === 0) {
     return <p className="text-sm text-muted-foreground">{t('reports.embed.empty', 'No data.')}</p>
   }
   return (
     <div className="space-y-3">
-      {d.tiles.map((tile, idx) => (
-        <DashboardTileCard key={`${embed.id}-${idx}`} tile={tile} t={t} />
-      ))}
+      {tiles.map((tile) => {
+        const status = tile.status ?? (tile.error ? (tile.error.code === 'forbidden' ? 'forbidden' : 'error') : 'ok')
+        if (status !== 'ok') {
+          return (
+            <div key={tile.tileId} className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
+              {status === 'forbidden'
+                ? t('reports.run.errors.forbidden', 'You do not have access to this report.')
+                : status === 'too_heavy'
+                  ? t('reports.tiers.tooHeavy', 'This report is too heavy to show here.')
+                  : tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
+            </div>
+          )
+        }
+        if (tile.kind === 'text') return null
+        if (tile.kind === 'metric' && tile.metric) return <MetricTileView key={tile.tileId} metric={tile.metric as MetricView} />
+        if (tile.kind === 'gauge' && tile.gauge) return <GaugeTileView key={tile.tileId} gauge={tile.gauge as GaugeView} />
+        return <ReportResultView key={tile.tileId} rows={tile.rows ?? []} meta={readRunMeta(tile.meta)} />
+      })}
     </div>
   )
 }
 
-type DashboardTileCardProps = {
-  tile: NonNullable<DashboardRunResponse['tiles']>[number]
-  t: ReturnType<typeof useT>
-}
-
-function DashboardTileCard({ tile, t }: DashboardTileCardProps) {
-  if ('error' in tile) {
-    return (
-      <div className="rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
-        {tile.error?.message ?? t('reports.embed.error.run', 'Failed to render embed.')}
-      </div>
-    )
-  }
-  if (tile.rows.length === 0) {
-    return <p className="text-sm text-muted-foreground">{t('reports.embed.empty', 'No data.')}</p>
-  }
-  return <ResultTable rows={tile.rows} fields={Array.isArray((tile.meta as { fields?: unknown }).fields) ? (tile.meta as { fields: string[] }).fields : undefined} />
-}
-
-type ResultTableProps = {
-  rows: Record<string, unknown>[]
-  fields?: string[]
-}
-
-function ResultTable({ rows, fields }: ResultTableProps) {
-  const columns = fields && fields.length > 0
-    ? fields
-    : (rows[0] ? Object.keys(rows[0]) : [])
-  if (columns.length === 0) return null
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border">
-            {columns.map((col) => (
-              <th key={col} className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">{col}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.slice(0, 25).map((row, idx) => (
-            <tr key={idx} className="border-b border-border/60 last:border-b-0">
-              {columns.map((col) => {
-                const value = row[col]
-                let display: string
-                if (value == null) display = '—'
-                else if (typeof value === 'object') display = JSON.stringify(value)
-                else display = String(value)
-                return <td key={col} className="px-3 py-2 align-top">{display}</td>
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-// Re-export for tests / external consumers.
 export type { EmbedRow }
-export { resolveParams, inferRecordId, SPOT_TO_ENTITY }
-// `ChartSpec` is re-exported so a future polish step can integrate chart rendering directly.
+export { inferRecordId }
 export type { ChartSpec }

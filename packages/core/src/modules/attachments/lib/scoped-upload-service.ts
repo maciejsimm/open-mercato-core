@@ -29,6 +29,7 @@ import {
 } from './security'
 import { resolveAttachmentMaxBytes } from './upload-limits'
 import type { AttachmentQuotaService } from './quota-service'
+import { resolveUploadSource, storeUploadSource, type ResolvedUploadSource } from './uploadSource'
 
 const logger = createLogger('attachments')
 
@@ -81,11 +82,24 @@ export type ScopedAttachmentUploadInput = {
   recordId: string
   fileName: string
   declaredMimeType?: string | null
-  buffer: Buffer
+  /** File bytes in memory. Pass this or `sourcePath`, not both. */
+  buffer?: Buffer
+  /**
+   * A file on local disk, streamed to the storage driver instead of loaded into
+   * memory (large system-generated files). The caller keeps ownership: the file
+   * is not moved or removed.
+   */
+  sourcePath?: string
   tags?: string[]
   assignments?: AttachmentAssignment[]
   partitionCode?: string | null
   maxBytes?: number
+  /**
+   * Skip text extraction and OCR even when the partition asks for them: a
+   * system-generated file (a report export) is data, not a document to
+   * search, and extracting a large one copies it into the attachment row.
+   */
+  skipContentExtraction?: boolean
   /**
    * Reject a partition flagged public, so a module-owned upload (documents,
    * warranty claims) never lands where an anonymous reader can reach it. The
@@ -122,11 +136,18 @@ export class ScopedAttachmentUploadService {
     if (hasDangerousExecutableExtension(safeName)) {
       throw new ScopedAttachmentUploadError('dangerous_executable', 400)
     }
-    if (input.buffer.length > (input.maxBytes ?? resolveAttachmentMaxBytes())) {
+    let source: ResolvedUploadSource
+    try {
+      source = await resolveUploadSource({ buffer: input.buffer, sourcePath: input.sourcePath })
+    } catch (error) {
+      logger.error('Scoped attachment source could not be read', { err: error })
+      throw new ScopedAttachmentUploadError('storage_failed', 500)
+    }
+    if (source.size > (input.maxBytes ?? resolveAttachmentMaxBytes())) {
       throw new ScopedAttachmentUploadError('max_upload_size', 413)
     }
-    const mimeType = detectAttachmentMimeType(input.buffer, safeName, input.declaredMimeType ?? '')
-    if (isActiveContentAttachment(input.buffer, safeName, mimeType)) {
+    const mimeType = detectAttachmentMimeType(source.head, safeName, input.declaredMimeType ?? '')
+    if (isActiveContentAttachment(source.head, safeName, mimeType)) {
       throw new ScopedAttachmentUploadError('active_content', 400)
     }
 
@@ -166,7 +187,7 @@ export class ScopedAttachmentUploadService {
       reservation = await attachmentQuotaService.reserve({
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-        bytes: input.buffer.length,
+        bytes: source.size,
         source: 'attachment',
         storageDriver: driver.key,
         storagePath: preparedStoragePath,
@@ -192,14 +213,13 @@ export class ScopedAttachmentUploadService {
 
     let storedPath = preparedStoragePath
     try {
-      const stored = await driver.store({
+      const stored = await storeUploadSource(driver, {
         partitionCode: partition.code,
         orgId: input.organizationId,
         tenantId: input.tenantId,
         fileName: safeName,
-        buffer: input.buffer,
         storagePath: preparedStoragePath,
-      })
+      }, source)
       storedPath = stored.storagePath
       await attachmentQuotaService.markStored(reservation.id, reservation.leaseToken)
     } catch (error) {
@@ -209,10 +229,11 @@ export class ScopedAttachmentUploadService {
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
+    const extractContent = partition.requiresOcr && !input.skipContentExtraction
+    const wantsLlmOcr = extractContent && shouldUseLlmOcr(mimeType, safeName)
     const ocrService = wantsLlmOcr ? new OcrService() : null
     const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
-    if (partition.requiresOcr && !useLlmOcr) {
+    if (extractContent && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {
@@ -244,7 +265,7 @@ export class ScopedAttachmentUploadService {
           tenantId: input.tenantId,
           fileName: sanitizeAttachmentDisplayName(input.fileName),
           mimeType,
-          fileSize: input.buffer.length,
+          fileSize: source.size,
           partitionCode: partition.code,
           storageDriver: partition.storageDriver || 'local',
           storagePath: storedPath,

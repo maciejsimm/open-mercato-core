@@ -28,6 +28,7 @@ import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localizati
 import { localizeCustomerDictionaryEntries } from '../../../lib/dictionaryLabels'
 import { calendarEventTypeBehaviorSchema } from '../../../calendar-event-types'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
+import { requireAnyFeatureSet, resolveDictionaryReadFeatureAlternatives } from '../../../lib/featureAccess'
 
 const logger = createLogger('customers')
 
@@ -49,13 +50,17 @@ const querySchema = z.object({
   ),
 })
 
+// GET is guarded per kind in the handler (any-of, see resolveDictionaryReadFeatureAlternatives):
+// `requireFeatures` is AND-only and cannot express it.
 export const metadata = {
-  GET: { requireAuth: true, requireFeatures: ['customers.people.view'] },
+  GET: { requireAuth: true },
   POST: { requireAuth: true, requireFeatures: ['customers.settings.manage'] },
 }
 
 export async function GET(req: Request, ctx: { params?: { kind?: string } }) {
   try {
+    const denied = await requireAnyFeatureSet(req, resolveDictionaryReadFeatureAlternatives(ctx.params?.kind))
+    if (denied) return denied
     const url = new URL(req.url)
     const query = querySchema.parse({
       organizationId: url.searchParams.get('organizationId') ?? undefined,
@@ -348,11 +353,12 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List dictionary entries',
-      description: 'Returns dictionary entries for the requested kind within the currently selected organization. Labels are localized for the request locale unless `labels=base` is passed.',
+      description: 'Returns dictionary entries for the requested kind within the currently selected organization. Labels are localized for the request locale unless `labels=base` is passed. Requires `customers.people.view`; the deal kinds `deal-statuses` and `pipeline-stages` also accept `customers.deals.view`.',
       query: querySchema,
       responses: [
         { status: 200, description: 'Dictionary entries', schema: dictionaryListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: dictionaryErrorSchema },
+        { status: 403, description: 'Missing `customers.people.view` (or `customers.deals.view` for a deal kind)', schema: dictionaryErrorSchema },
         { status: 400, description: 'Failed to resolve dictionary context', schema: dictionaryErrorSchema },
       ],
     },

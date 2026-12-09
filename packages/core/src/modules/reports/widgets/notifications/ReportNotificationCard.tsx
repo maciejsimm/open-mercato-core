@@ -43,6 +43,21 @@ function resolveSeverity(value: string | undefined): SeverityKey {
   return 'info'
 }
 
+/**
+ * Where the primary click lands after the action ran: the notification's own
+ * `linkHref` when it differs from a navigating primary action's href (a
+ * background run's result `/backend/reports/<id>?execution=<run>` vs the
+ * report builder). Download actions keep their href; an unresolved template
+ * link is never followed. Null when the action href already is the target.
+ */
+export function resolvePrimaryTarget(
+  linkHref: string | null | undefined,
+  primaryAction: { id: string; href?: string } | null,
+): string | null {
+  if (!linkHref || linkHref.includes('{') || !primaryAction || primaryAction.id === 'download') return null
+  return primaryAction.href === linkHref ? null : linkHref
+}
+
 type Props = NotificationRendererProps & {
   icon: LucideIcon
   primaryActionLabel: string
@@ -71,6 +86,8 @@ export function ReportNotificationCard({
     actions[0] ??
     null
 
+  const target = resolvePrimaryTarget(notification.linkHref, primaryAction)
+
   const triggerPrimary = async () => {
     if (!primaryAction) {
       if (notification.linkHref) router.push(notification.linkHref)
@@ -78,7 +95,10 @@ export function ReportNotificationCard({
     }
     setExecuting(true)
     try {
+      // `onAction` marks the notification actioned (read) and opens the action href ...
       await onAction(primaryAction.id)
+      // ... then the notification's own, more specific link wins.
+      if (target) router.push(target)
     } finally {
       setExecuting(false)
     }

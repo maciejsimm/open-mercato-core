@@ -9,6 +9,8 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { datasetOptionLabel } from '../../../lib/snapshots'
+import { folderDisplayName } from '../../../lib/folder-tree'
 
 const reportNewSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -24,6 +26,8 @@ type FolderOption = {
   name: string
   kind: 'private' | 'public'
   ownedByViewer: boolean
+  parentFolderId: string | null
+  ownerLabel?: string | null
 }
 
 type DatasetOption = {
@@ -43,6 +47,7 @@ export default function ReportsNewPage() {
   const searchParams = useSearchParams()
   const t = useT()
   const initialFolderId = searchParams?.get('folderId') ?? ''
+  const initialDatasetId = searchParams?.get('datasetId') ?? ''
 
   const loadDatasetOptions = React.useCallback(async () => {
     const call = await apiCall<{ items?: DatasetOption[] }>(
@@ -54,7 +59,7 @@ export default function ReportsNewPage() {
     const items = Array.isArray(call.result?.items) ? call.result!.items! : []
     return items.map((dataset) => ({
       value: dataset.id,
-      label: `${dataset.id} — ${t(dataset.labelKey, dataset.id)}`,
+      label: datasetOptionLabel(dataset, t),
     }))
   }, [t])
 
@@ -68,7 +73,7 @@ export default function ReportsNewPage() {
     const items = Array.isArray(call.result?.items) ? call.result!.items! : []
     return items.map((folder) => ({
       value: folder.id,
-      label: `${folderGroupLabel(folder, t)} / ${folder.name}`,
+      label: `${folderGroupLabel(folder, t)} / ${folderDisplayName(folder)}`,
     }))
   }, [t])
 
@@ -129,7 +134,7 @@ export default function ReportsNewPage() {
         throw createCrudFormError(t('reports.new.error.create', 'Failed to create report.'))
       }
       flash(t('reports.new.success', 'Report created.'), 'success')
-      router.push(`/backend/reports/${response.id}`)
+      router.push(`/backend/reports/${response.id}?view=configure`)
     } catch (err) {
       if (err && typeof err === 'object' && 'message' in err) throw err
       throw createCrudFormError(t('reports.new.error.create', 'Failed to create report.'))
@@ -143,7 +148,12 @@ export default function ReportsNewPage() {
           title={t('reports.new.pageTitle', 'New Report')}
           schema={reportNewSchema}
           fields={fields}
-          initialValues={initialFolderId ? { folderId: initialFolderId } as Partial<ReportNewValues> : undefined}
+          initialValues={initialFolderId || initialDatasetId
+            ? {
+                ...(initialFolderId ? { folderId: initialFolderId } : {}),
+                ...(initialDatasetId ? { datasetId: initialDatasetId } : {}),
+              } as Partial<ReportNewValues>
+            : undefined}
           submitLabel={t('reports.new.actions.create', 'Create report')}
           cancelHref="/backend/reports"
           backHref="/backend/reports"

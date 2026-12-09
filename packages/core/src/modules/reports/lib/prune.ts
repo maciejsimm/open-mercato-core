@@ -2,7 +2,7 @@
  * Pure helpers for the `reports-executions-prune` retention worker.
  *
  * Worker reads two knobs from env:
- *   - OM_REPORTS_EXECUTION_RETENTION_DAYS (default 30)
+ *   - OM_REPORTS_EXECUTION_RETENTION_DAYS (default 7)
  *   - OM_REPORTS_ASYNC_TIMEOUT_MS (default 15 min)
  *
  * The worker performs three deletions per tick:
@@ -17,7 +17,7 @@
 
 export const REPORTS_EXECUTIONS_PRUNE_QUEUE = 'reports-executions-prune'
 
-const DEFAULT_RETENTION_DAYS = 30
+const DEFAULT_RETENTION_DAYS = 7
 const DEFAULT_ASYNC_TIMEOUT_MS = 15 * 60_000
 const ORPHAN_GRACE_MS = 60_000
 const MIN_RETENTION_DAYS = 1
