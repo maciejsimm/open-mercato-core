@@ -80,6 +80,8 @@ const DATASET = {
 
 describe('builder page: authoring definition', () => {
   beforeEach(() => {
+    // These tests author the definition: open the Configure tab (a saved report opens on the Report tab).
+    window.history.replaceState(null, '', '/?view=configure')
     apiCallMock.mockReset()
     apiCallOrThrowMock.mockReset()
     apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: {} })

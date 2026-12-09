@@ -95,7 +95,7 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
     return ((await response.json()) as { items: Array<{ type: string; name: string; definition: Record<string, unknown> }> }).items[0]
   }
   const resaveFromBuilder = async (page: Page, id: string) => {
-    await page.goto(`/backend/reports/${id}`)
+    await page.goto(`/backend/reports/${id}?view=configure`)
     await page.getByRole('combobox', { name: 'Report type' }).waitFor()
     await page.getByRole('button', { name: 'Settings' }).click()
     const nameBox = page.getByRole('dialog').getByRole('textbox', { name: 'Name' })
@@ -112,8 +112,8 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
     await pickOption(page, 'Dataset *', /\(customers\.deals\)/)
     await pickOption(page, 'Folder *', 'My Reports / My Reports')
     await page.getByRole('button', { name: 'Create report' }).first().click()
-    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}$/)
-    const id = page.url().split('/').pop()!
+    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}\?view=configure$/)
+    const id = new URL(page.url()).pathname.split('/').pop()!
     reportIds.push(id)
 
     await page.getByRole('combobox', { name: 'Report type' }).selectOption('grouped')
@@ -194,7 +194,7 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
   test('an empty group-by zone still offers "Add field"', async ({ page, request }) => {
     await login(page, 'admin')
     const id = await createViaApi(request, 'empty zones', { type: 'flat_list', fields: ['id'], filters: [], sort: [] })
-    await page.goto(`/backend/reports/${id}`)
+    await page.goto(`/backend/reports/${id}?view=configure`)
     await page.getByRole('combobox', { name: 'Report type' }).selectOption('grouped')
     const groupBy = page.locator('[data-zone-id="groupBy"]')
     await expect(groupBy.getByRole('button', { name: 'Add field' })).toBeVisible()

@@ -59,6 +59,8 @@ async function firstPreviewDefinition(): Promise<Record<string, unknown>> {
 }
 
 beforeEach(() => {
+  // These tests author the definition: open the Configure tab (a saved report opens on the Report tab).
+  window.history.replaceState(null, '', '/?view=configure')
   apiCallMock.mockReset()
   window.localStorage.clear()
 })

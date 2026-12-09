@@ -538,7 +538,7 @@ export default function ReportsListPage() {
       return
     }
     flash(t('reports.list.duplicate.success', 'Report duplicated.'), 'success')
-    router.push(`/backend/reports/${call.result.id}`)
+    router.push(`/backend/reports/${call.result.id}?view=configure`)
   }, [folders, router, t])
 
   const folderMoveOptions = React.useMemo(() => {

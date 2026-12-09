@@ -13,7 +13,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, Pencil, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { ReportChart } from '../../../widgets/ReportChart'
 import { decodeDrill, decodeDrillParams, type DrillFilter } from '../../../lib/drill'
@@ -110,6 +110,7 @@ import {
   buildTypeSwitchMessage,
   filterFieldsByQuery,
   initialRunParamValues,
+  hasRunDeepLink,
   initialViewMode,
   missingRequiredParams,
 } from './components/builder-helpers'
@@ -857,10 +858,16 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     return [...base, ...joined, ...computed]
   }, [dataset, definitionBuckets, definitionFormulas, t])
   const canEdit = report?.permission === 'edit' && reportsFeatures.canAuthor
+  const [autoRunPending, setAutoRunPending] = React.useState(false)
   React.useEffect(() => {
     if (!report || reportsFeatures.isLoading || initialModeApplied.current) return
     initialModeApplied.current = true
-    setViewMode(initialViewMode(canEdit))
+    const search = typeof window === 'undefined' ? '' : window.location.search
+    const runnable = isPreviewable(parseDefinition(report.definition, report.type))
+    const mode = initialViewMode(canEdit, runnable, new URLSearchParams(search).get('view'))
+    setViewMode(mode)
+    // Opening a report shows it: run the saved version once, unless a deep link runs it itself.
+    if (mode === 'run' && runnable && !hasRunDeepLink(search)) setAutoRunPending(true)
   }, [canEdit, report, reportsFeatures.isLoading])
 
   const markDirty = React.useCallback(() => setIsDirty(true), [])
@@ -1265,6 +1272,13 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     setDrillRunPending(false)
     void executeRun('sync')
   }, [drillRunPending, executeRun])
+  React.useEffect(() => {
+    if (!autoRunPending) return
+    setAutoRunPending(false)
+    // A required parameter without a value waits for the parameter bar instead of failing.
+    if (missingRequiredParams(parameters, runParamValues).length > 0) return
+    void executeRun('sync')
+  }, [autoRunPending, executeRun, parameters, runParamValues])
 
   const clearDrill = React.useCallback(() => {
     setDrill(null)
@@ -1294,10 +1308,11 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     [showRecordsGranularity, showRecordsGroupKeys],
   )
 
-  const handleEditAgain = React.useCallback(() => {
-    pollCancelled.current = true
-    setViewMode('edit')
-  }, [])
+  const handleViewChange = React.useCallback((next: 'edit' | 'run') => {
+    setViewMode(next)
+    // The Report tab shows the saved report: run it when it has no result yet and nothing is unsaved.
+    if (next === 'run' && !runResult && !isRunning && !asyncPending && !isDirty && isPreviewable(definition)) setAutoRunPending(true)
+  }, [asyncPending, definition, isDirty, isRunning, runResult])
 
   const handleDelete = React.useCallback(async () => {
     if (!report || !canEdit) return
@@ -1471,10 +1486,18 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
             onRun={handleRun}
             onSave={handleSave}
             onDelete={handleDelete}
-            onEditAgain={handleEditAgain}
             onOpenSettings={() => setSettingsOpen(true)}
             t={t}
           />
+
+          {canEdit ? (
+            <Tabs value={viewMode === 'run' ? 'report' : 'configure'} onValueChange={(value) => handleViewChange(value === 'report' ? 'run' : 'edit')}>
+              <TabsList aria-label={t('reports.detail.view.label', 'Report view')}>
+                <TabsTrigger value="report">{t('reports.detail.view.report', 'Report')}</TabsTrigger>
+                <TabsTrigger value="configure">{t('reports.detail.view.configure', 'Configure')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          ) : null}
 
           {viewMode === 'edit' ? (
             <DndContext
@@ -1711,7 +1734,6 @@ type BuilderHeaderProps = {
   onRun: () => void
   onSave: () => void
   onDelete: () => void
-  onEditAgain: () => void
   onOpenSettings: () => void
   t: ReturnType<typeof useT>
 }
@@ -1741,7 +1763,6 @@ function BuilderHeader({
   onRun,
   onSave,
   onDelete,
-  onEditAgain,
   onOpenSettings,
   t,
 }: BuilderHeaderProps) {
@@ -1777,12 +1798,6 @@ function BuilderHeader({
         </div>
       </div>
       <div className="flex items-center gap-2">
-        {viewMode === 'run' && canEdit ? (
-          <Button type="button" variant="outline" onClick={onEditAgain}>
-            <Pencil className="size-4" aria-hidden />
-            <span>{t('reports.detail.actions.edit', 'Edit')}</span>
-          </Button>
-        ) : null}
         {viewMode === 'edit' ? (
           <Button type="button" variant="outline" onClick={onRun} disabled={isRunning}>
             <Play className="size-4" aria-hidden />
@@ -1824,13 +1839,13 @@ function BuilderHeader({
           ) : null}
         </div>
         ) : null}
-        {canEdit && viewMode === 'edit' ? (
+        {canEdit ? (
           <Button type="button" onClick={onSave} disabled={isSaving || !isDirty}>
             <Save className="size-4" aria-hidden />
             <span>{isSaving ? t('reports.detail.actions.saving', 'Saving…') : t('reports.detail.actions.save', 'Save')}</span>
           </Button>
         ) : null}
-        {canEdit && viewMode === 'edit' ? (
+        {canEdit ? (
           <Button type="button" variant="outline" onClick={onOpenSettings} aria-label={t('reports.detail.actions.settings', 'Settings')}>
             <Settings className="size-4" aria-hidden />
             <span>{t('reports.detail.actions.settings', 'Settings')}</span>

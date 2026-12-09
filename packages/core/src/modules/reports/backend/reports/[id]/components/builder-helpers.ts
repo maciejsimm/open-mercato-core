@@ -264,7 +264,21 @@ export function missingRequiredParams(
     .map((param) => param.key)
 }
 
-/** Builder opens in run mode for anyone who cannot edit (no folder edit permission or no `reports.author`). */
-export function initialViewMode(canEdit: boolean): 'edit' | 'run' {
-  return canEdit ? 'edit' : 'run'
+/**
+ * First view of a report page: the report itself ("run") for anyone who
+ * cannot edit, and for authors when the saved definition can run. An author
+ * lands on the configuration ("edit") for a report that cannot run yet (a new,
+ * empty one) or when the URL asks for it (`?view=configure`).
+ */
+export function initialViewMode(canEdit: boolean, runnable = true, requested?: string | null): 'edit' | 'run' {
+  if (!canEdit) return 'run'
+  if (requested === 'configure') return 'edit'
+  if (requested === 'report') return 'run'
+  return runnable ? 'run' : 'edit'
+}
+
+/** Deep links that start their own run (a background execution or a drill-down); the page must not auto-run over them. */
+export function hasRunDeepLink(search: string): boolean {
+  const params = new URLSearchParams(search)
+  return ['execution', 'drill', 'drillFrom', 'params'].some((key) => params.has(key))
 }

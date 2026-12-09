@@ -109,8 +109,8 @@ test.describe('TC-REPORTS-021: reports list and report page UI', () => {
     await pickOption(page, 'Dataset *', /\(customers\.deals\)/)
     await pickOption(page, 'Folder *', 'My Reports / My Reports')
     await page.getByRole('button', { name: 'Create report' }).first().click()
-    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}$/)
-    reportIds.push(page.url().split('/').pop()!)
+    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}\?view=configure$/)
+    reportIds.push(new URL(page.url()).pathname.split('/').pop()!)
     await expect(page.getByRole('heading', { level: 1, name: `TC021 new ${source}` })).toBeVisible()
     const metaLine = page.locator('main h1 + p').first()
     await expect(metaLine).toContainText('Flat list')
@@ -133,7 +133,7 @@ test.describe('TC-REPORTS-021: reports list and report page UI', () => {
 
   test('descending sort saved from the builder reverses the run order', async ({ page, request }) => {
     await login(page, 'admin')
-    await page.goto(`/backend/reports/${flatId}`)
+    await page.goto(`/backend/reports/${flatId}?view=configure`)
     await page.getByRole('tab', { name: 'Filters & Sorting' }).click()
     await page.getByRole('tabpanel').getByRole('combobox', { name: 'Direction' }).first().selectOption({ label: 'Descending' })
     await page.locator('main').getByRole('button', { name: 'Save', exact: true }).first().click()

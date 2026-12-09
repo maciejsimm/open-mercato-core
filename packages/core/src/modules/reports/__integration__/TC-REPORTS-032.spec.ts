@@ -104,7 +104,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     return { status: response.status(), body: (await response.json().catch(() => ({}))) as { rows?: Row[]; error?: { code?: string } } }
   }
   const openBuilder = async (page: Page, id: string) => {
-    await page.goto(`/backend/reports/${id}`)
+    await page.goto(`/backend/reports/${id}?view=configure`)
     await page.getByRole('combobox', { name: 'Report type' }).waitFor()
   }
   const save = async (page: Page) => {
@@ -115,7 +115,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
   }
   const runInUi = async (page: Page) => {
     await page.getByRole('button', { name: 'Run', exact: true }).first().click()
-    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+    await expect(page.getByRole('tab', { name: 'Report', exact: true })).toHaveAttribute('aria-selected', 'true')
   }
   const pickField = async (page: Page, buttonLabel: string, fieldKey: string, scope = page.locator('main')) => {
     await scope.getByRole('button', { name: buttonLabel, exact: true }).first().click()
@@ -351,7 +351,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await expect(resultRows(page, 'subtotal')).toHaveCount(3)
     await expect(resultRows(page, 'detail')).toHaveCount(4)
 
-    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    await page.getByRole('tab', { name: 'Configure', exact: true }).click()
     await page.getByRole('switch', { name: 'Hide details' }).click()
     await save(page)
     await runInUi(page)

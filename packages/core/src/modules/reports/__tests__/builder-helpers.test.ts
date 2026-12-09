@@ -3,6 +3,7 @@ import {
   buildRunParams,
   buildTypeSwitchMessage,
   initialRunParamValues,
+  hasRunDeepLink,
   initialViewMode,
   missingRequiredParams,
   filterFieldsByQuery,
@@ -193,8 +194,19 @@ describe('run parameter helpers', () => {
     expect(missingRequiredParams(params, { region: 'EU' })).toEqual([])
   })
 
-  it('opens in run mode for users who cannot edit', () => {
+  it('opens on the report, or on the configuration for an author when the report cannot run or the URL asks', () => {
     expect(initialViewMode(false)).toBe('run')
-    expect(initialViewMode(true)).toBe('edit')
+    expect(initialViewMode(false, false, 'configure')).toBe('run')
+    expect(initialViewMode(true)).toBe('run')
+    expect(initialViewMode(true, false)).toBe('edit')
+    expect(initialViewMode(true, true, 'configure')).toBe('edit')
+    expect(initialViewMode(true, false, 'report')).toBe('run')
+  })
+
+  it('spots deep links that start their own run', () => {
+    expect(hasRunDeepLink('?execution=abc')).toBe(true)
+    expect(hasRunDeepLink('?drill=xyz&params=1')).toBe(true)
+    expect(hasRunDeepLink('?view=report')).toBe(false)
+    expect(hasRunDeepLink('')).toBe(false)
   })
 })

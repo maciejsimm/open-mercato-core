@@ -198,8 +198,8 @@ test.describe.serial('TC-REPORTS-039: reorganise reports from the folder navigat
     // Duplicate: the copy opens in the builder, in the same folder, with the same definition.
     await page.getByRole('button', { name: SUB_RENAMED, exact: true }).click()
     await reportAction(page, REPORT, 'Duplicate')
-    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}$/)
-    const copyId = page.url().split('/').pop()!
+    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}\?view=configure$/)
+    const copyId = new URL(page.url()).pathname.split('/').pop()!
     expect(copyId).not.toBe(reportId)
     await expect(page.getByRole('heading', { name: `Copy of ${REPORT}` })).toBeVisible({ timeout: 30_000 })
     const reports = await findReports(request, token, REPORT)

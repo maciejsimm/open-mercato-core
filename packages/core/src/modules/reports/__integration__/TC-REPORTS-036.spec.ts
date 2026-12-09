@@ -332,8 +332,8 @@ test.describe.serial('TC-REPORTS-036: an analyst builds a report and hands it to
     // The folder is preselected from the list (folderId in the URL).
     await expect(author.getByRole('combobox', { name: 'Folder *' })).toContainText(folderName)
     await author.getByRole('button', { name: 'Create report' }).first().click()
-    await author.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}$/)
-    reportId = author.url().split('/').pop()!
+    await author.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}\?view=configure$/)
+    reportId = new URL(author.url()).pathname.split('/').pop()!
     await expect(author.getByRole('heading', { level: 1, name: reportName })).toBeVisible()
     const meta = author.locator('main h1 + p').first()
     await expect(meta).toContainText('Deals')
@@ -584,7 +584,7 @@ test.describe.serial('TC-REPORTS-036: an analyst builds a report and hands it to
 
   test('colleague gets a read-only page and a save attempt is refused with a readable 403', async ({ request }) => {
     // Read-only: run mode only, no Edit / Save / Settings, no builder.
-    await expect(colleague.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
+    await expect(colleague.getByRole('tab', { name: 'Configure', exact: true })).toHaveCount(0)
     await expect(colleague.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(colleague.getByRole('button', { name: 'Settings', exact: true })).toHaveCount(0)
     await expect(colleague.getByRole('combobox', { name: 'Report type' })).toHaveCount(0)

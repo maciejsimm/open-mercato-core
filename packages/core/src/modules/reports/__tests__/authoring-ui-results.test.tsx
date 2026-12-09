@@ -236,6 +236,7 @@ describe('builder page: show records', () => {
   }
 
   beforeEach(() => {
+    window.history.replaceState(null, '', '/')
     apiCallMock.mockReset()
     routerReplace.mockReset()
     window.localStorage.clear()
@@ -268,9 +269,9 @@ describe('builder page: show records', () => {
 
   it('re-runs the group with drill + records and goes back to the groups', async () => {
     renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
-    await screen.findByTestId('reports-run-parameter-bar')
-    fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
+    // Opening the report runs it once.
     const showRecords = await screen.findAllByTestId('reports-show-records')
+    expect(runBodies()).toHaveLength(1)
     expect(showRecords).toHaveLength(1)
     fireEvent.click(showRecords[0])
     await screen.findByText('Big deal')

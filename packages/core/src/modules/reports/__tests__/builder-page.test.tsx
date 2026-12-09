@@ -92,6 +92,8 @@ async function renderPage() {
 
 describe('report builder page', () => {
   beforeEach(() => {
+    // These tests author the definition: open the Configure tab (a saved report opens on the Report tab).
+    window.history.replaceState(null, '', '/?view=configure')
     apiCallMock.mockReset()
     flashMock.mockReset()
     window.localStorage.clear()
@@ -128,7 +130,9 @@ describe('report builder page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
     await screen.findByTestId('reports-run-error')
     expect(screen.getByTestId('reports-run-error').textContent).toContain('region')
-    const body = JSON.parse(String((runCalls()[0][1] as { body: string }).body))
+    // The first call is the run on open; the click sends the typed value.
+    const calls = runCalls()
+    const body = JSON.parse(String((calls[calls.length - 1][1] as { body: string }).body))
     expect(body.params).toEqual({ region: 'EU' })
   })
 
@@ -136,8 +140,7 @@ describe('report builder page', () => {
     grantedFeatures = ['reports.view']
     runResponse = { ok: true, status: 202, result: { mode: 'async', executionId: 'exec-1' } }
     renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
-    await screen.findByTestId('reports-run-parameter-bar')
-    fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
+    // Opening the report runs it; a heavy report goes to the background.
     await screen.findByTestId('reports-run-async-pending')
   })
 
@@ -153,6 +156,20 @@ describe('report builder page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Run$/ }))
     const notice = await screen.findByTestId('reports-truncation-notice')
     expect(notice.textContent).toMatch(/25.000/)
+  })
+
+  it('opens a saved report on the Report tab, runs it once, and switches to Configure', async () => {
+    window.history.replaceState(null, '', '/')
+    renderWithProviders(<ReportBuilderPage params={{ id: REPORT_ID }} />)
+    await waitFor(() => expect(runCalls()).toHaveLength(1))
+    expect(screen.getByRole('tab', { name: 'Report' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.queryByTestId('reports-fields-sidebar')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Configure' }))
+    await screen.findByTestId('reports-fields-sidebar')
+    fireEvent.click(screen.getByRole('tab', { name: 'Report' }))
+    await screen.findByTestId('reports-run-parameter-bar')
+    // The result is still there: switching back does not run again.
+    expect(runCalls()).toHaveLength(1)
   })
 
   it('does not re-run the preview while a parameter name is typed', async () => {
