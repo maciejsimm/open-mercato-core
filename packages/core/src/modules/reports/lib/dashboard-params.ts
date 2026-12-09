@@ -38,10 +38,21 @@ export function buildTileReportHref(input: {
   dashboardParams: Record<string, unknown>
   paramBindings: DashboardTileInput['paramBindings']
   fromRunAs: boolean
+  /** Dashboard page the report links back to (`returnTo`), e.g. `/backend/reports/dashboards/<id>`. */
+  returnTo?: string
 }): string {
-  const href = buildDrillHref(input.reportId, input.filters, mergeTileParams(input.dashboardParams, input.paramBindings))
-  if (!input.fromRunAs) return href
-  return `${href}${href.includes('?') ? '&' : '?'}drillFrom=run_as`
+  let href = buildDrillHref(input.reportId, input.filters, mergeTileParams(input.dashboardParams, input.paramBindings))
+  const append = (key: string, value: string) => {
+    href = `${href}${href.includes('?') ? '&' : '?'}${key}=${encodeURIComponent(value)}`
+  }
+  if (input.fromRunAs) append('drillFrom', 'run_as')
+  if (input.returnTo) append('returnTo', input.returnTo)
+  return href
+}
+
+/** Back link of a dashboard, as `buildTileReportHref` carries it in `returnTo`. */
+export function dashboardReturnPath(dashboardId: string): string {
+  return `/backend/reports/dashboards/${encodeURIComponent(dashboardId)}`
 }
 
 /** Run `fn` over `items` with at most `limit` in flight; results keep input order. */

@@ -1222,6 +1222,7 @@
   "wms.reports.fields.inventory_balance.serial_number": "일련번호",
   "wms.reports.fields.inventory_balance.updated_at": "수정일",
   "wms.reports.fields.inventory_balance.warehouse_id": "창고",
+  "wms.reports.joins.catalog_variant": "제품 옵션",
   "wms.scan.errors.notFound": "스캔한 코드를 찾을 수 없습니다.",
   "wms.scan.putaway.title": "스캔 적치",
   "wms.scan.receive.title": "스캔 입고",

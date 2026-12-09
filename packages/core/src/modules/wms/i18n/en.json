@@ -1222,6 +1222,7 @@
   "wms.reports.fields.inventory_balance.serial_number": "Serial number",
   "wms.reports.fields.inventory_balance.updated_at": "Updated at",
   "wms.reports.fields.inventory_balance.warehouse_id": "Warehouse",
+  "wms.reports.joins.catalog_variant": "Product variant",
   "wms.scan.errors.notFound": "Scanned code was not found.",
   "wms.scan.putaway.title": "Scan putaway",
   "wms.scan.receive.title": "Scan receive",

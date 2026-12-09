@@ -2,62 +2,34 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Button } from '@open-mercato/ui/primitives/button'
 import { Label } from '@open-mercato/ui/primitives/label'
-import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
-import { Popover, PopoverContent, PopoverTrigger } from '@open-mercato/ui/primitives/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
-import { ChevronDown } from 'lucide-react'
+import { ValuesMultiSelect, type ValueOption, useDatasetFieldValues, valueOptionKey } from '../../../../components/ValuesMultiSelect'
 import type { DashboardFilterInput } from '../../../../data/validators'
 
-export type FilterOption = { value: string | number | boolean | null; label: string }
+export type FilterOption = ValueOption
 
 /** Date range tokens offered by the dashboard date filter picker. */
 export const DASHBOARD_DATE_TOKENS = ['today', 'last_7_days', 'last_30_days', 'mtd', 'last_month', 'qtd', 'last_quarter', 'ytd', 'last_year'] as const
 
 const ALL = '__all__'
 
-function optionKey(value: FilterOption['value']): string {
-  return value === null ? '__null__' : String(value)
-}
+const optionKey = valueOptionKey
 
 /** Distinct values for a filter: static options, or `GET /api/reports/datasets/:id/values`. */
 export function useFilterOptions(filter: DashboardFilterInput): { options: FilterOption[]; loading: boolean } {
-  const t = useT()
-  const [options, setOptions] = React.useState<FilterOption[]>([])
-  const [loading, setLoading] = React.useState(false)
   const source = filter.source
-  const sourceKey = source.type === 'field' ? `${source.datasetId}:${source.field}` : null
-  React.useEffect(() => {
-    if (source.type === 'static') {
-      setOptions(source.options.map((option) => ({ value: option.value, label: option.label ?? String(option.value) })))
-      return
-    }
-    if (filter.mode === 'date_range') return
-    let active = true
-    setLoading(true)
-    const search = new URLSearchParams({ field: source.field, limit: '200' })
-    apiCall<{ items?: Array<{ value: FilterOption['value']; label: string | null; labelKey?: string }> }>(
-      `/api/reports/datasets/${encodeURIComponent(source.datasetId)}/values?${search.toString()}`,
-      undefined,
-      { fallback: { items: [] } },
-    )
-      .then((call) => {
-        if (!active) return
-        const items = call.ok && Array.isArray(call.result?.items) ? call.result!.items! : []
-        setOptions(items.map((item) => ({
-          value: item.value,
-          label: item.labelKey ? t(item.labelKey, item.label ?? String(item.value)) : item.label ?? t('reports.dashboard.filters.empty', '(empty)'),
-        })))
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => { active = false }
+  const loaded = useDatasetFieldValues(
+    source.type === 'field' ? source.datasetId : null,
+    source.type === 'field' ? source.field : null,
+    source.type === 'field' && filter.mode !== 'date_range',
+  )
+  const staticOptions = React.useMemo(
+    () => (source.type === 'static' ? source.options.map((option) => ({ value: option.value, label: option.label ?? String(option.value) })) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKey, filter.mode, source.type === 'static' ? JSON.stringify(source.options) : ''])
-  return { options, loading }
+    [source.type === 'static' ? JSON.stringify(source.options) : ''],
+  )
+  return staticOptions ? { options: staticOptions, loading: false } : loaded
 }
 
 function FilterPicker({ filter, value, onChange }: { filter: DashboardFilterInput; value: unknown; onChange: (value: unknown) => void }) {
@@ -98,42 +70,16 @@ function FilterPicker({ filter, value, onChange }: { filter: DashboardFilterInpu
     )
   }
 
-  const selected = new Set((Array.isArray(value) ? value : []).map((entry) => optionKey(entry as FilterOption['value'])))
-  const toggle = (option: FilterOption, checked: boolean) => {
-    const next = options.filter((candidate) => (candidate === option ? checked : selected.has(optionKey(candidate.value)))).map((candidate) => candidate.value)
-    onChange(next.length ? next : undefined)
-  }
-  const summary = selected.size === 0
-    ? t('reports.dashboard.filters.all', 'All')
-    : t('reports.dashboard.filters.selectedCount', '{count} selected', { count: selected.size })
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button id={id} type="button" variant="outline" className="h-9 min-w-44 justify-between" disabled={loading}>
-          <span className="truncate">{summary}</span>
-          <ChevronDown className="size-4 text-muted-foreground" aria-hidden />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="max-h-72 w-64 overflow-y-auto p-2">
-        {options.length === 0 ? (
-          <p className="px-2 py-1 text-sm text-muted-foreground">{t('reports.dashboard.filters.noValues', 'No values')}</p>
-        ) : (
-          <ul className="space-y-1">
-            {options.map((option) => {
-              const key = optionKey(option.value)
-              return (
-                <li key={key}>
-                  <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
-                    <Checkbox checked={selected.has(key)} onCheckedChange={(checked) => toggle(option, checked === true)} />
-                    <span className="truncate">{option.label}</span>
-                  </label>
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </PopoverContent>
-    </Popover>
+    <ValuesMultiSelect
+      id={id}
+      options={options}
+      value={Array.isArray(value) ? value : []}
+      onChange={(next) => onChange(next.length ? next : undefined)}
+      loading={loading}
+      placeholder={t('reports.dashboard.filters.all', 'All')}
+      className="h-9 min-w-44 justify-between font-normal"
+    />
   )
 }
 

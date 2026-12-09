@@ -152,8 +152,8 @@ export const datasets = [
     descriptionKey: 'customers.reports.datasets.activities.description',
     entityType: 'customers:customer_activity',
     joins: [
-      { id: 'entity', dataset: 'customers.entities', on: { local: 'entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
-      { id: 'deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+      { id: 'entity', labelKey: 'customers.reports.joins.entity', dataset: 'customers.entities', on: { local: 'entity_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'deal', labelKey: 'customers.reports.joins.deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
     ],
     requiredFeatures: ['customers.activities.view'],
     fields: [

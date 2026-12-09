@@ -1222,6 +1222,7 @@
   "wms.reports.fields.inventory_balance.serial_number": "Número de serie",
   "wms.reports.fields.inventory_balance.updated_at": "Actualizado el",
   "wms.reports.fields.inventory_balance.warehouse_id": "Almacén",
+  "wms.reports.joins.catalog_variant": "Variante de producto",
   "wms.scan.errors.notFound": "No se encontró el código escaneado.",
   "wms.scan.putaway.title": "Escaneo de putaway",
   "wms.scan.receive.title": "Escaneo de recepción",

@@ -14,9 +14,9 @@ export const datasets = [
     descriptionKey: 'staff.reports.datasets.time_entries.description',
     entityType: 'staff:staff_time_entry',
     joins: [
-      { id: 'customer', dataset: 'customers.entities', on: { local: 'customer_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
-      { id: 'deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
-      { id: 'order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
+      { id: 'customer', labelKey: 'staff.reports.joins.customer', dataset: 'customers.entities', on: { local: 'customer_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'display_name' },
+      { id: 'deal', labelKey: 'staff.reports.joins.deal', dataset: 'customers.deals', on: { local: 'deal_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+      { id: 'order', labelKey: 'staff.reports.joins.order', dataset: 'sales.orders', on: { local: 'order_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'order_number' },
     ],
     requiredFeatures: ['staff.timesheets.view'],
     fields: [

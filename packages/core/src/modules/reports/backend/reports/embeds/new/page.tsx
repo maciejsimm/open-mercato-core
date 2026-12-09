@@ -503,7 +503,7 @@ function ParameterRow({ param, spot, draft, issues, issueMessage, onChange }: Pa
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-foreground">{parameterLabel(param, t)}</span>
-          <span className="font-mono text-xs text-muted-foreground">{param.key}</span>
+          <span className="font-mono text-[10px] leading-tight text-muted-foreground">{param.key}</span>
           <span className="text-xs text-muted-foreground">· {t(`reports.parameters.kind.${param.kind}`, param.kind)}</span>
           {param.required ? (
             <span className="text-xs text-status-warning-text">{t('reports.embeds.configurator.parameters.required', 'Required')}</span>

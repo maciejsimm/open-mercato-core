@@ -812,6 +812,7 @@
   "catalog.reports.fields.variant.updated_at": "Actualizado el",
   "catalog.reports.fields.variant.weight_unit": "Unidad de peso",
   "catalog.reports.fields.variant.weight_value": "Peso",
+  "catalog.reports.joins.product": "Producto",
   "catalog.search.badge.category": "Categoría",
   "catalog.search.badge.offer": "Oferta de canal",
   "catalog.search.badge.optionSchema": "Esquema de opciones",

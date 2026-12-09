@@ -93,7 +93,7 @@ export const datasets = [
     descriptionKey: 'catalog.reports.datasets.variants.description',
     entityType: 'catalog:catalog_product_variant',
     joins: [
-      { id: 'product', dataset: 'catalog.products', on: { local: 'product_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
+      { id: 'product', labelKey: 'catalog.reports.joins.product', dataset: 'catalog.products', on: { local: 'product_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'title' },
     ],
     requiredFeatures: ['catalog.products.view'],
     // No per-user row rule on this entity: users with the same features see the same rows.

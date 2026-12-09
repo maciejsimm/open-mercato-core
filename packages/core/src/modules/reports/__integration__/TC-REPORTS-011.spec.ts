@@ -120,11 +120,18 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
     await dragFieldToZone(page, 'Status', 'groupBy', page.getByRole('button', { name: 'Remove Status' }))
     await dragFieldToZone(page, 'Value', 'measures', page.getByRole('button', { name: 'Remove measure' }))
     // Under load a click right after a drag can be swallowed: retry until the state changed.
+    // Totals live in their own tab for grouped reports.
+    await clickUntil(page.getByRole('tab', { name: 'Totals' }), 'aria-selected', 'true')
     await clickUntil(page.getByRole('switch', { name: 'Grand total' }), 'aria-checked', 'true')
     await clickUntil(page.getByRole('tab', { name: /Filters/ }), 'aria-selected', 'true')
     await page.getByRole('tabpanel').getByRole('button', { name: 'Add filter', exact: true }).click()
     await page.getByRole('button', { name: /^Source source/ }).click()
-    await page.getByRole('textbox', { name: 'enum value' }).fill(source)
+    // An enum filter opens as "is any of" with a pick list of the field's values.
+    await expect(page.getByTestId('reports-filter-not-applied')).toBeVisible()
+    await page.getByTestId('reports-filter-enum-multiselect').click()
+    await page.getByRole('checkbox', { name: source, exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('reports-filter-not-applied')).toHaveCount(0)
     await page.locator('main').getByRole('button', { name: 'Save', exact: true }).first().click()
     await expect(page.getByText('Report saved.')).toBeVisible()
 
@@ -133,15 +140,16 @@ test.describe('TC-REPORTS-011: report builder UI', () => {
       type: 'grouped',
       groupBy: ['status'],
       measures: [{ field: 'value_amount', aggregation: 'sum' }],
-      filters: [{ kind: 'literal', field: 'source', op: 'eq', value: source }],
+      filters: [{ kind: 'literal', field: 'source', op: 'in', value: [source] }],
       showGrandTotal: true,
     })
     expect(saved.type, 'report type column follows the definition').toBe('grouped')
 
     await page.reload()
     await expect(page.getByRole('combobox', { name: 'Report type' })).toHaveValue('grouped')
-    await expect(page.getByRole('switch', { name: 'Grand total' })).toHaveAttribute('aria-checked', 'true')
     await expect(page.getByRole('button', { name: 'Remove Status' })).toBeVisible()
+    await page.getByRole('tab', { name: 'Totals' }).click()
+    await expect(page.getByRole('switch', { name: 'Grand total' })).toHaveAttribute('aria-checked', 'true')
 
     await page.getByRole('button', { name: 'Run', exact: true }).click()
     const table = page.locator('table').last()

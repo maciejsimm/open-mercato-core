@@ -812,6 +812,7 @@
   "catalog.reports.fields.variant.updated_at": "수정일",
   "catalog.reports.fields.variant.weight_unit": "중량 단위",
   "catalog.reports.fields.variant.weight_value": "중량",
+  "catalog.reports.joins.product": "제품",
   "catalog.search.badge.category": "카테고리",
   "catalog.search.badge.offer": "채널 오퍼",
   "catalog.search.badge.optionSchema": "옵션 스키마",

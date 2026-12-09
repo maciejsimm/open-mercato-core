@@ -210,14 +210,15 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await cross.getByTestId('reports-cross-filter-add-condition').selectOption('literal:status')
     const condition = cross.getByTestId('reports-cross-filter-condition')
     await expect(condition).toHaveCount(1)
-    const enumSelect = condition.locator('select').nth(1)
-    if (await enumSelect.count()) await enumSelect.selectOption('won')
-    else await condition.getByRole('textbox').fill('won')
+    // An enum condition opens as "is any of" with the related dataset's values.
+    await condition.getByTestId('reports-filter-enum-multiselect').click()
+    await page.getByRole('checkbox', { name: /won/i }).click()
+    await page.keyboard.press('Escape')
     await save(page)
 
     const saved = await read(request, id)
     expect(saved.definition.crossFilters).toEqual([
-      { relation: 'company_deals', with: true, filters: [{ kind: 'literal', field: 'status', op: 'eq', value: 'won' }] },
+      { relation: 'company_deals', with: true, filters: [{ kind: 'literal', field: 'status', op: 'in', value: ['won'] }] },
     ])
     expect((await run(request, id)).body.rows?.map((row) => row.display_name)).toEqual([title('withDeal')])
 
@@ -240,6 +241,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     })
     await login(page, 'admin')
     await openBuilder(page, id)
+    await page.getByRole('tab', { name: /Computed fields/ }).click()
     const panel = page.getByTestId('reports-computed-panel')
 
     // Escape cancels without adding anything.
@@ -328,6 +330,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     })
     await login(page, 'admin')
     await openBuilder(page, id)
+    await page.getByRole('tab', { name: 'Totals' }).click()
     await page.getByRole('switch', { name: 'Subtotals' }).click()
     await save(page)
     expect((await read(request, id)).definition.showSubtotals).toBe(true)
@@ -352,6 +355,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await expect(resultRows(page, 'detail')).toHaveCount(4)
 
     await page.getByRole('tab', { name: 'Configure', exact: true }).click()
+    await page.getByRole('tab', { name: 'Totals' }).click()
     await page.getByRole('switch', { name: 'Hide details' }).click()
     await save(page)
     await runInUi(page)

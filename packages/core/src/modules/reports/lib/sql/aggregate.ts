@@ -1160,11 +1160,29 @@ export type DetailRequest = SourceRequest &
     explainOnly?: boolean
   }
 
+/**
+ * A joined column stored encrypted. SQL cannot read its plaintext, so the
+ * detail statement returns the joined row key in its place and the caller
+ * reads the value through the QueryEngine of the joined entity (decryption,
+ * tenant and organization scope).
+ */
+export type DeferredJoinColumn = {
+  alias: string
+  joinId: string
+  entityType: string
+  /** Joined dataset field to read. */
+  column: string
+  /** Joined entity column the key matches (the join's remote column). */
+  keyColumn: string
+}
+
 export type DetailResponse = {
   rows: { id: string; values: Record<string, unknown> }[]
   hasMore: boolean
   total?: number
   estimate?: AggregateEstimate
+  /** Columns whose `values` hold the joined row key, not the value. */
+  deferredJoinColumns?: DeferredJoinColumn[]
 }
 
 function normalizeDetailValue(value: unknown, field: ResolvedField): unknown {
@@ -1174,6 +1192,46 @@ function normalizeDetailValue(value: unknown, field: ResolvedField): unknown {
     return Number(value)
   }
   return value
+}
+
+/**
+ * Detail columns read in SQL. A column is shown, never grouped or compared,
+ * so an encrypted joined column is not refused: it is replaced by the joined
+ * row key and returned as deferred, to be read decrypted by the caller. Any
+ * other column is guarded like a dimension (encrypted base / custom fields
+ * are read by the QueryEngine and never reach this list).
+ */
+async function resolveDetailColumns(
+  deps: AggregateDeps,
+  ctx: FieldContext,
+  req: Pick<DetailRequest, 'columns' | 'tenantId'>,
+): Promise<{ columns: { alias: string; field: ResolvedField }[]; deferred: DeferredJoinColumn[] }> {
+  const columns: { alias: string; field: ResolvedField }[] = []
+  const deferred: DeferredJoinColumn[] = []
+  const encryptedByEntity = new Map<string, ReadonlySet<string> | null>()
+  for (const alias of req.columns) {
+    const field = resolveDatasetField(ctx, alias)
+    const entry = field.source === 'join' ? ctx.joins.get(field.joinId) : undefined
+    if (field.source === 'join' && entry) {
+      const entityType = entry.dataset.entityType
+      if (!encryptedByEntity.has(entityType)) {
+        encryptedByEntity.set(entityType, await readEncryptedFieldSet(deps.container, entityType, req.tenantId))
+      }
+      const encrypted = encryptedByEntity.get(entityType)
+      // An unreadable encryption map counts as encrypted: the QueryEngine read is always safe.
+      const isEncrypted = datasetField(entry.dataset, field.column)?.encrypted === true
+        || encrypted === null
+        || isEncryptedLikeField(encrypted!, field.column)
+      if (isEncrypted) {
+        deferred.push({ alias, joinId: field.joinId, entityType, column: field.column, keyColumn: entry.join.remoteColumn })
+        columns.push({ alias, field: { ref: `${field.joinId}.${entry.join.remoteColumn}`, kind: 'id', source: 'join', joinId: field.joinId, column: entry.join.remoteColumn } })
+        continue
+      }
+    }
+    ctx.guarded.push({ field, use: 'dimension' })
+    columns.push({ alias, field })
+  }
+  return { columns, deferred }
 }
 
 /**
@@ -1187,11 +1245,7 @@ export async function runDetail(deps: AggregateDeps, req: DetailRequest): Promis
   const db = kyselyOf(deps.em)
   assertRowSafe(req.dataset.entityType)
   const ctx = createFieldContext(deps.em, req)
-  const columns = req.columns.map((alias) => {
-    const field = resolveDatasetField(ctx, alias)
-    ctx.guarded.push({ field, use: 'dimension' })
-    return { alias, field }
-  })
+  const { columns, deferred } = await resolveDetailColumns(deps, ctx, req)
   const sort = req.sort.map((entry) => {
     const field = resolveDatasetField(ctx, entry.field)
     ctx.guarded.push({ field, use: 'range_filter' })
@@ -1213,6 +1267,7 @@ export async function runDetail(deps: AggregateDeps, req: DetailRequest): Promis
     values: Object.fromEntries(columns.map((column, index) => [column.alias, normalizeDetailValue(row[detailColumnName(index)], column.field)])),
   }))
   const out: DetailResponse = { rows, hasMore: raw.length > pageSize }
+  if (deferred.length) out.deferredJoinColumns = deferred
   if (req.withTotal) {
     const counted = await executeGuarded(db, buildDetailCountStatement(finalized), req.timeoutMs, req.signal)
     out.total = Number(counted[0]?.n ?? 0)
@@ -1224,8 +1279,12 @@ export async function runDetail(deps: AggregateDeps, req: DetailRequest): Promis
 export async function prepareDetailPlan(deps: AggregateDeps, req: DetailRequest): Promise<DetailPlan> {
   assertRowSafe(req.dataset.entityType)
   const ctx = createFieldContext(deps.em, req)
-  const columns = req.columns.map((alias) => ({ alias, field: resolveDatasetField(ctx, alias) }))
-  const sort = req.sort.map((entry) => ({ field: resolveDatasetField(ctx, entry.field), dir: entry.dir }))
+  const { columns } = await resolveDetailColumns(deps, ctx, req)
+  const sort = req.sort.map((entry) => {
+    const field = resolveDatasetField(ctx, entry.field)
+    ctx.guarded.push({ field, use: 'range_filter' })
+    return { field, dir: entry.dir }
+  })
   const source = await prepareSource(deps, req, ctx, req.columns)
   await assertNoEncryptedUse(deps, kyselyOf(deps.em), ctx, req.tenantId, ctx.guarded)
   return { ...finalizeSource(source, ctx), columns, sort, limit: Math.max(1, req.pageSize) + 1, offset: req.offset }

@@ -25,6 +25,8 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
+  usePathname: () => '/backend/reports/report',
+  useSearchParams: () => new URLSearchParams(),
 }))
 
 import ReportBuilderPage from '../backend/reports/[id]/page'

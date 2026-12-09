@@ -1222,6 +1222,7 @@
   "wms.reports.fields.inventory_balance.serial_number": "Numer seryjny",
   "wms.reports.fields.inventory_balance.updated_at": "Zaktualizowano",
   "wms.reports.fields.inventory_balance.warehouse_id": "Magazyn",
+  "wms.reports.joins.catalog_variant": "Wariant produktu",
   "wms.scan.errors.notFound": "Nie znaleziono zeskanowanego kodu.",
   "wms.scan.putaway.title": "Skan putaway",
   "wms.scan.receive.title": "Skan przyjęcia",

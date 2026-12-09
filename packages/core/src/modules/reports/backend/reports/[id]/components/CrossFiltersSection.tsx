@@ -8,6 +8,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { AUTHORING_LIMITS } from '../../../../data/validators'
 import { crossFilterConditions, defaultRelativeDateFilter, emptyCrossFilter } from './authoring-helpers'
 import { RelativeDateEditor } from './FilterAuthoring'
+import { convertValueForOp } from './builder-helpers'
 
 export type RelationField = {
   key: string
@@ -31,6 +32,8 @@ export type CrossFilterValueInputArgs = {
   op: FilterOp
   value: unknown
   onChange: (next: unknown) => void
+  /** Dataset of the related records: enum conditions list its values. */
+  datasetId?: string
 }
 
 type CrossFiltersSectionProps = {
@@ -146,6 +149,7 @@ export function CrossFiltersSection({
                       field={field}
                       canEdit={canEdit}
                       ops={field ? (field.encrypted ? ENCRYPTED_OPS : opsForField(field)) : ['eq']}
+                      relationDataset={relation?.dataset}
                       onChange={replace}
                       renderValueInput={renderValueInput}
                       t={t}
@@ -201,6 +205,7 @@ function LiteralConditionEditor({
   field,
   canEdit,
   ops,
+  relationDataset,
   onChange,
   renderValueInput,
   t,
@@ -209,6 +214,7 @@ function LiteralConditionEditor({
   field: RelationField | undefined
   canEdit: boolean
   ops: FilterOp[]
+  relationDataset?: string
   onChange: (next: FilterExpr) => void
   renderValueInput: (args: CrossFilterValueInputArgs) => React.ReactNode
   t: TranslateFn
@@ -218,7 +224,10 @@ function LiteralConditionEditor({
     <>
       <select
         value={condition.op}
-        onChange={(event) => onChange({ ...condition, op: event.target.value as FilterOp })}
+        onChange={(event) => {
+          const op = event.target.value as FilterOp
+          onChange({ ...condition, op, value: convertValueForOp(condition.value, condition.op, op) })
+        }}
         disabled={!canEdit}
         className="h-8 rounded-md border border-input bg-background px-2 text-xs"
         aria-label={t('reports.authoring.relativeDate.opLabel', 'Condition')}
@@ -228,7 +237,7 @@ function LiteralConditionEditor({
         ))}
       </select>
       {needsValue
-        ? renderValueInput({ field, op: condition.op, value: condition.value, onChange: (value) => onChange({ ...condition, value }) })
+        ? renderValueInput({ field, op: condition.op, value: condition.value, datasetId: relationDataset, onChange: (value) => onChange({ ...condition, value }) })
         : null}
     </>
   )

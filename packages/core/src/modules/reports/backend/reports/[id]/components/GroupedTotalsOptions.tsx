@@ -40,22 +40,26 @@ export function GroupedTotalsOptions({ definition, canEdit, onChange, t }: Group
   ]
   const set = (key: ToggleKey, value: boolean) => onChange(withExtra(definition, key, value ? true : undefined))
   return (
-    <section className="space-y-1.5 rounded-md border border-dashed border-border bg-card/60 px-3 py-2" data-testid="reports-grouped-totals">
-      <h3 className="text-sm font-medium text-foreground">{t('reports.authoring.totals.title', 'Totals')}</h3>
-      <div className="flex flex-wrap gap-x-6 gap-y-2">
+    <section className="space-y-3" data-testid="reports-grouped-totals">
+      <ul className="space-y-3">
         {toggles.map((toggle) => (
-          <label key={toggle.key} className="flex items-center gap-2 text-sm" title={toggle.hint}>
-            <Switch
-              checked={definition[toggle.key] === true}
-              onCheckedChange={(checked) => set(toggle.key, checked)}
-              disabled={!canEdit || toggle.disabled}
-              aria-label={toggle.label}
-              data-testid={`reports-toggle-${toggle.key}`}
-            />
-            <span>{toggle.label}</span>
-          </label>
+          <li key={toggle.key}>
+            <label className="flex items-start gap-3 text-sm">
+              <Switch
+                checked={definition[toggle.key] === true}
+                onCheckedChange={(checked) => set(toggle.key, checked)}
+                disabled={!canEdit || toggle.disabled}
+                aria-label={toggle.label}
+                data-testid={`reports-toggle-${toggle.key}`}
+              />
+              <span className="flex flex-col">
+                <span className="font-medium text-foreground">{toggle.label}</span>
+                <span className="text-xs text-muted-foreground">{toggle.hint}</span>
+              </span>
+            </label>
+          </li>
         ))}
-      </div>
+      </ul>
       {!multiLevel ? (
         <p className="text-xs text-muted-foreground">
           {t('reports.authoring.totals.multiLevelHint', 'Subtotals and Hide details need at least two group keys.')}

@@ -14,7 +14,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Plus, X } from 'lucide-react'
 import type { DashboardFilterInput, DashboardTileInput } from '../../../../data/validators'
-import { definitionMeasures, type DashboardTone, type Threshold } from '../../../../lib/dashboard-tiles'
+import { definitionMeasures, thresholdRanges, type DashboardTone, type Threshold, type ThresholdRange } from '../../../../lib/dashboard-tiles'
+import { useNumberFormat } from './TileKinds'
 
 export type TileDraft = DashboardTileInput
 
@@ -61,10 +62,25 @@ function parseNumber(raw: string): number | undefined {
   return Number.isFinite(value) ? value : undefined
 }
 
-function ThresholdEditor({ value, onChange }: { value: Threshold[]; onChange: (next: Threshold[]) => void }) {
+function ThresholdEditor({ value, onChange, bounds }: { value: Threshold[]; onChange: (next: Threshold[]) => void; bounds?: { min: number; max: number } }) {
   const t = useT()
+  const format = useNumberFormat()
+  const ranges = thresholdRanges(value, bounds && bounds.max > bounds.min ? bounds : undefined)
+  const uncovered = ranges.find((range) => !range.covered)
+  const describe = (range: ThresholdRange) => {
+    if (range.from === null && range.to === null) return t('reports.dashboard.tile.thresholds.range.any', 'Any value')
+    if (range.from === null) return t('reports.dashboard.tile.thresholds.range.upTo', 'Up to {to}', { to: format(range.to) })
+    if (range.to === null) return t('reports.dashboard.tile.thresholds.range.above', 'Above {from}', { from: format(range.from) })
+    return t('reports.dashboard.tile.thresholds.range.between', 'Above {from} up to {to}', { from: format(range.from), to: format(range.to) })
+  }
   return (
     <div className="space-y-2">
+      {value.length > 0 ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground" aria-hidden>
+          <span className="w-28">{t('reports.dashboard.tile.thresholds.upTo', 'Up to')}</span>
+          <span className="w-32">{t('reports.dashboard.tile.thresholds.color', 'Colour')}</span>
+        </div>
+      ) : null}
       {value.map((threshold, index) => (
         <div key={index} className="flex items-center gap-2">
           <Input
@@ -76,7 +92,7 @@ function ThresholdEditor({ value, onChange }: { value: Threshold[]; onChange: (n
             onChange={(event) => onChange(value.map((entry, i) => (i === index ? { ...entry, upTo: parseNumber(event.target.value) ?? null } : entry)))}
           />
           <Select value={threshold.tone} onValueChange={(tone) => onChange(value.map((entry, i) => (i === index ? { ...entry, tone: tone as DashboardTone } : entry)))}>
-            <SelectTrigger className="h-8 w-32"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="h-8 w-32" aria-label={t('reports.dashboard.tile.thresholds.color', 'Colour')}><SelectValue /></SelectTrigger>
             <SelectContent>
               {TONES.map((tone) => <SelectItem key={tone} value={tone}>{t(`reports.dashboard.tile.tone.${tone}`, tone)}</SelectItem>)}
             </SelectContent>
@@ -92,8 +108,35 @@ function ThresholdEditor({ value, onChange }: { value: Threshold[]; onChange: (n
           <span>{t('reports.dashboard.tile.thresholds.add', 'Add threshold')}</span>
         </Button>
       ) : null}
+      {ranges.length > 0 ? (
+        <ul className="space-y-1 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs" data-testid="reports-threshold-ranges">
+          {ranges.map((range, index) => (
+            <li key={index} className="flex items-center gap-2">
+              <span className={`size-2.5 shrink-0 rounded-full ${TONE_SWATCH[range.covered ? range.tone : 'neutral']}`} aria-hidden />
+              <span className="text-muted-foreground">{describe(range)}</span>
+              <span className="font-medium">
+                {range.covered
+                  ? t(`reports.dashboard.tile.tone.${range.tone}`, range.tone)
+                  : t('reports.dashboard.tile.thresholds.uncovered', 'No colour')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {uncovered && uncovered.from !== null ? (
+        <p className="text-xs text-muted-foreground">
+          {t('reports.dashboard.tile.thresholds.uncoveredHint', 'Values above {value} get no colour. Leave "Up to" empty on the last band to colour them.', { value: format(uncovered.from) })}
+        </p>
+      ) : null}
     </div>
   )
+}
+
+const TONE_SWATCH: Record<DashboardTone, string> = {
+  success: 'bg-status-success-icon',
+  warning: 'bg-status-warning-icon',
+  error: 'bg-status-error-icon',
+  neutral: 'bg-muted-foreground/40',
 }
 
 /**
@@ -241,7 +284,7 @@ export function TileSettingsDialog({
               </div>
               <div className="space-y-1">
                 <Label>{t('reports.dashboard.tile.bands', 'Bands')}</Label>
-                <ThresholdEditor value={gauge.bands ?? []} onChange={(bands) => setDraft((prev) => ({ ...prev, gauge: { ...gauge, bands } }))} />
+                <ThresholdEditor value={gauge.bands ?? []} bounds={{ min: gauge.min, max: gauge.max }} onChange={(bands) => setDraft((prev) => ({ ...prev, gauge: { ...gauge, bands } }))} />
               </div>
             </>
           ) : null}

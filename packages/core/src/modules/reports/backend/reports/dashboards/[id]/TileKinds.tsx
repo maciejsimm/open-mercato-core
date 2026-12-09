@@ -34,7 +34,7 @@ const TONE_ICON: Record<DashboardTone, string> = {
   neutral: 'text-muted-foreground',
 }
 
-function useNumberFormat() {
+export function useNumberFormat() {
   const locale = useOptionalLocale() ?? 'en'
   return React.useCallback(
     (value: number | null, options?: Intl.NumberFormatOptions) => (value === null ? '—' : value.toLocaleString(locale, { maximumFractionDigits: 2, ...options })),

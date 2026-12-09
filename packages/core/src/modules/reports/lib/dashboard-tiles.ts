@@ -28,6 +28,44 @@ export function resolveTone(value: number | null | undefined, thresholds: readon
   return 'neutral'
 }
 
+/**
+ * A threshold or band as a value range, for showing the author what each one
+ * covers. Ranges follow `resolveTone`: a band covers values above the previous
+ * band's `upTo` up to and including its own. A range no band covers (above the
+ * highest `upTo` when no band is open-ended) comes last with `covered: false`.
+ * `from` / `to` are null where the range is open; `bounds` closes the ends of
+ * a gauge dial.
+ */
+export type ThresholdRange = { from: number | null; to: number | null; tone: DashboardTone; covered: boolean }
+
+export function thresholdRanges(
+  thresholds: readonly Threshold[] | undefined,
+  bounds?: { min: number; max: number },
+): ThresholdRange[] {
+  const ordered = sortThresholds(thresholds ?? [])
+  const ranges: ThresholdRange[] = []
+  let from: number | null = bounds ? bounds.min : null
+  for (const threshold of ordered) {
+    const to = threshold.upTo === null ? (bounds ? bounds.max : null) : bounds ? Math.min(bounds.max, threshold.upTo) : threshold.upTo
+    if (to !== null && from !== null && to <= from) continue
+    ranges.push({ from, to, tone: threshold.tone, covered: true })
+    if (threshold.upTo === null || to === null) return ranges
+    from = to
+    if (bounds && from >= bounds.max) return ranges
+  }
+  if (ranges.length === 0) return []
+  ranges.push({ from, to: bounds ? bounds.max : null, tone: 'neutral', covered: false })
+  return ranges
+}
+
+function sortThresholds(thresholds: readonly Threshold[]): Threshold[] {
+  return [...thresholds].sort((a, b) => {
+    if (a.upTo === null) return 1
+    if (b.upTo === null) return -1
+    return a.upTo - b.upTo
+  })
+}
+
 /** Measures a report definition exposes, keyed by alias. */
 export function definitionMeasures(definition: ReportDefinition): MeasureExpr[] {
   switch (definition.type) {

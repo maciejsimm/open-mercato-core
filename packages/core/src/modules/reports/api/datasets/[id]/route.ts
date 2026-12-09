@@ -46,7 +46,8 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     const visible = target ? redactDatasetFields(target, userFeatures).visibleFields : []
     const targetInfo = target ? await describeDatasetAggregation({ container }, target, access.tenantId) : null
     const usable = visible.filter((field) => field.kind !== 'json' && targetInfo?.fields[field.key]?.encrypted !== true)
-    joins.push({ ...join, labelKey: target?.labelKey ?? null, available: Boolean(target), fields: usable })
+    // The join's own name ("Customer", "Contact person") wins over the joined dataset's label.
+    joins.push({ ...join, labelKey: join.labelKey ?? target?.labelKey ?? null, available: Boolean(target), fields: usable })
   }
   const relations = []
   for (const relation of redacted.relations ?? []) {

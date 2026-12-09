@@ -177,6 +177,12 @@ export type DatasetJoin = {
   on: { local: string; remote: string }
   cardinality: 'one-to-one' | 'many-to-one' | 'one-to-many' | 'many-to-many'
   description?: string
+  /**
+   * Name of the joined record as the builder shows it ("Customer", "Contact person").
+   * Defaults to the joined dataset's label, which is ambiguous when two joins
+   * reach the same dataset.
+   */
+  labelKey?: string
   /** Field of the joined dataset shown instead of the raw id for fk fields that `joinTo` this join. */
   labelField?: string
 }

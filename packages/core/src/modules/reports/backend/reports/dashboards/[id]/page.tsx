@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
@@ -40,7 +41,7 @@ import {
 import { EMPTY_DASHBOARD_FILTERS, effectiveFilterValues, parseDashboardFilters, tileFilterConditions } from '../../../../lib/dashboard-filters'
 import { BREAKPOINT_COLS, breakpointForWidth, resolveBreakpointLayout, type DashboardBreakpoint } from '../../../../lib/dashboard-layout'
 import { drillFiltersForRow, filterExprsToDrill, type DrillFilter } from '../../../../lib/drill'
-import { buildTileReportHref } from '../../../../lib/dashboard-params'
+import { buildTileReportHref, dashboardReturnPath } from '../../../../lib/dashboard-params'
 import { DashboardGrid, useElementWidth } from './DashboardGrid'
 import { TileBindingsDialog, type TileBindings } from './TileBindingsDialog'
 import { TileSettingsDialog } from './TileSettingsDialog'
@@ -552,8 +553,9 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
       dashboardParams: runParams,
       paramBindings: tile.paramBindings,
       fromRunAs: runAs.mode === 'specified_user',
+      returnTo: dashboard ? dashboardReturnPath(dashboard.id) : undefined,
     }))
-  }, [dashboard?.filters, filterValues, router, runAs.mode, runParams])
+  }, [dashboard, filterValues, router, runAs.mode, runParams])
 
   if (isLoading) {
     return (
@@ -759,7 +761,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
               </>
             ) : report ? (
               <Link
-                href={buildTileReportHref({ reportId: report.id, filters: [], dashboardParams: runParams, paramBindings: tile.paramBindings, fromRunAs: false })}
+                href={buildTileReportHref({ reportId: report.id, filters: [], dashboardParams: runParams, paramBindings: tile.paramBindings, fromRunAs: false, returnTo: dashboardReturnPath(dashboard.id) })}
                 className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline"
               >
                 {t('reports.dashboards.detail.tiles.openReport', 'Open report')}
@@ -778,66 +780,57 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     <Page>
       <PageBody>
         <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <Button asChild variant="ghost" size="sm">
-                <Link href="/backend/reports/dashboards">
-                  <ArrowLeft className="size-4" aria-hidden />
-                  <span>{t('reports.dashboards.detail.actions.backToList', 'Back to dashboards')}</span>
-                </Link>
-              </Button>
-              <div>
-                <h1 className="text-xl font-semibold text-foreground">{editing ? name || dashboard.name : dashboard.name}</h1>
-                {!editing && dashboard.description ? (
-                  <p className="text-sm text-muted-foreground">{dashboard.description}</p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    {t('reports.dashboards.detail.metaLine', '{count} tiles', { count: layout.tiles.length })}
-                  </p>
-                )}
-                {!editing && tiles.asOf ? (
-                  <p className="text-xs text-muted-foreground" data-testid="dashboard-as-of">
-                    {t('reports.dashboard.asOf', 'As of {time}', { time: formatDateTime(tiles.asOf) })}
-                    {refreshInterval ? ` · ${t('reports.dashboard.refresh.auto', 'Refreshes every {minutes} min', { minutes: refreshInterval })}` : ''}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" onClick={tiles.refresh} disabled={tiles.anyLoading || layout.tiles.length === 0}>
-                {tiles.anyLoading ? <Spinner className="size-4" /> : <RefreshCw className="size-4" aria-hidden />}
-                <span>{t('reports.dashboards.detail.actions.refresh', 'Refresh')}</span>
-              </Button>
-              {features.canExport && !editing ? (
-                <Button type="button" variant="outline" onClick={() => void handleExportPdf()} disabled={isExporting || layout.tiles.length === 0}>
-                  {isExporting ? <Spinner className="size-4" /> : <FileDown className="size-4" aria-hidden />}
-                  <span>{t('reports.dashboards.detail.actions.exportPdf', 'Export PDF')}</span>
-                </Button>
-              ) : null}
-              {canEdit && !editing ? (
-                <Button type="button" variant="outline" onClick={() => setViewMode('edit')}>
-                  <Pencil className="size-4" aria-hidden />
-                  <span>{t('reports.dashboards.detail.actions.edit', 'Edit')}</span>
-                </Button>
-              ) : null}
-              {editing ? (
-                <>
-                  <Button type="button" variant="outline" onClick={() => void handleLeaveEdit()}>
-                    <Eye className="size-4" aria-hidden />
-                    <span>{t('reports.dashboards.detail.actions.view', 'View')}</span>
+          <FormHeader
+            mode="detail"
+            backHref="/backend/reports/dashboards"
+            backLabel={t('reports.dashboards.detail.actions.backToList', 'Back to dashboards')}
+            title={editing ? name || dashboard.name : dashboard.name}
+            subtitle={!editing && dashboard.description
+              ? dashboard.description
+              : t('reports.dashboards.detail.metaLine', '{count} tiles', { count: layout.tiles.length })}
+            statusBadge={!editing && tiles.asOf ? (
+              <p className="text-xs text-muted-foreground" data-testid="dashboard-as-of">
+                {t('reports.dashboard.asOf', 'As of {time}', { time: formatDateTime(tiles.asOf) })}
+                {refreshInterval ? ` · ${t('reports.dashboard.refresh.auto', 'Refreshes every {minutes} min', { minutes: refreshInterval })}` : ''}
+              </p>
+            ) : null}
+            actionsContent={(
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="outline" onClick={tiles.refresh} disabled={tiles.anyLoading || layout.tiles.length === 0}>
+                    {tiles.anyLoading ? <Spinner className="size-4" /> : <RefreshCw className="size-4" aria-hidden />}
+                    <span>{t('reports.dashboards.detail.actions.refresh', 'Refresh')}</span>
                   </Button>
-                  <Button type="button" onClick={() => void handleSave()} disabled={isSaving || !isDirty}>
-                    <Save className="size-4" aria-hidden />
-                    <span>{isSaving ? t('reports.dashboards.detail.actions.saving', 'Saving…') : t('reports.dashboards.detail.actions.save', 'Save')}</span>
-                  </Button>
-                  <Button type="button" variant="destructive" onClick={() => void handleDelete()}>
-                    <Trash2 className="size-4" aria-hidden />
-                    <span>{t('reports.dashboards.detail.actions.delete', 'Delete')}</span>
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          </div>
+                  {features.canExport && !editing ? (
+                    <Button type="button" variant="outline" onClick={() => void handleExportPdf()} disabled={isExporting || layout.tiles.length === 0}>
+                      {isExporting ? <Spinner className="size-4" /> : <FileDown className="size-4" aria-hidden />}
+                      <span>{t('reports.dashboards.detail.actions.exportPdf', 'Export PDF')}</span>
+                    </Button>
+                  ) : null}
+                  {canEdit && !editing ? (
+                    <Button type="button" variant="outline" onClick={() => setViewMode('edit')}>
+                      <Pencil className="size-4" aria-hidden />
+                      <span>{t('reports.dashboards.detail.actions.edit', 'Edit')}</span>
+                    </Button>
+                  ) : null}
+                  {editing ? (
+                    <>
+                      <Button type="button" variant="outline" onClick={() => void handleLeaveEdit()}>
+                        <Eye className="size-4" aria-hidden />
+                        <span>{t('reports.dashboards.detail.actions.view', 'View')}</span>
+                      </Button>
+                      <Button type="button" onClick={() => void handleSave()} disabled={isSaving || !isDirty}>
+                        <Save className="size-4" aria-hidden />
+                        <span>{isSaving ? t('reports.dashboards.detail.actions.saving', 'Saving…') : t('reports.dashboards.detail.actions.save', 'Save')}</span>
+                      </Button>
+                      <Button type="button" variant="destructive" onClick={() => void handleDelete()}>
+                        <Trash2 className="size-4" aria-hidden />
+                        <span>{t('reports.dashboards.detail.actions.delete', 'Delete')}</span>
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+            )}
+          />
 
           {runAs.mode === 'specified_user' ? (
             <div className="flex flex-wrap items-center gap-3 rounded-md border border-status-info-border bg-status-info-bg px-4 py-2 text-sm text-status-info-text" data-testid="dashboard-run-as-banner">

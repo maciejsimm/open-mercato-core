@@ -103,7 +103,7 @@ export function TileBindingsDialog({
                 <li key={param.key} className="space-y-2 rounded-md border border-border/60 p-3">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-foreground">{parameterLabel(param, t)}</span>
-                    <span className="font-mono text-xs text-muted-foreground">{param.key}</span>
+                    <span className="font-mono text-[10px] leading-tight text-muted-foreground">{param.key}</span>
                   </div>
                   <Select
                     value={sourceValue(binding)}

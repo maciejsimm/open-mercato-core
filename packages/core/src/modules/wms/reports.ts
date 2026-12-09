@@ -14,7 +14,7 @@ export const datasets = [
     descriptionKey: 'wms.reports.datasets.inventory_balances.description',
     entityType: 'wms:inventory_balance',
     joins: [
-      { id: 'catalog_variant', dataset: 'catalog.variants', on: { local: 'catalog_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
+      { id: 'catalog_variant', labelKey: 'wms.reports.joins.catalog_variant', dataset: 'catalog.variants', on: { local: 'catalog_variant_id', remote: 'id' }, cardinality: 'many-to-one', labelField: 'name' },
     ],
     requiredFeatures: ['wms.view'],
     // No per-user row rule on this entity: users with the same features see the same rows.

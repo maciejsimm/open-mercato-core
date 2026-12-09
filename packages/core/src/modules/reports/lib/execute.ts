@@ -15,6 +15,7 @@ import { buildColumnDescriptors, definitionMeasures, describeField } from './col
 import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-mercato/shared/lib/profiler'
 import { bindFiltersToParameters, resolveParameters } from './parameters'
 import { translateFlatList } from './query-translator'
+import { readDeferredJoinColumns } from './deferred-join-columns'
 import { resolveEnumLabels, resolveFkLabels } from './fk-labels'
 import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
@@ -1332,6 +1333,14 @@ async function executeFlatListSql(
         }),
       )
       if (page.total !== undefined) total = page.total
+      if (page.deferredJoinColumns?.length) {
+        const deferred = page.deferredJoinColumns
+        await profiler.measure('query.hydrate_joins', () => readDeferredJoinColumns(queryEngine, page.rows, deferred, {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          extensions: queryRbac(input),
+        }))
+      }
       const base = await profiler.measure('query.hydrate', () => hydrate(page.rows.map((row) => row.id)))
       for (const entry of page.rows) {
         const source = baseFields.length ? base.get(entry.id) : {}

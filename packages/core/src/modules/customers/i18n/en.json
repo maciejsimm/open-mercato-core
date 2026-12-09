@@ -2784,6 +2784,8 @@
   "customers.reports.fields.deal.updated_at": "Updated at",
   "customers.reports.fields.deal.value_amount": "Value",
   "customers.reports.fields.deal.value_currency": "Currency",
+  "customers.reports.joins.deal": "Deal",
+  "customers.reports.joins.entity": "Customer",
   "customers.reports.relations.activities": "Activities",
   "customers.reports.relations.company_deals": "Deals (as company)",
   "customers.reports.relations.person_deals": "Deals (as person)",

@@ -282,3 +282,28 @@ export function hasRunDeepLink(search: string): boolean {
   const params = new URLSearchParams(search)
   return ['execution', 'drill', 'drillFrom', 'params'].some((key) => params.has(key))
 }
+
+const DASHBOARD_RETURN_PATTERN = /^\/backend\/reports\/dashboards\/[A-Za-z0-9-]+$/
+
+/**
+ * Where the report page's back arrow goes. A dashboard that opens or drills
+ * into a report passes `returnTo=/backend/reports/dashboards/<id>`; only that
+ * exact in-app path is accepted (never an outside URL), anything else falls
+ * back to the reports list.
+ */
+export function reportBackTarget(search: string): { href: string; kind: 'dashboard' | 'reports' } {
+  const returnTo = new URLSearchParams(search).get('returnTo')
+  if (returnTo && DASHBOARD_RETURN_PATTERN.test(returnTo)) return { href: returnTo, kind: 'dashboard' }
+  return { href: '/backend/reports', kind: 'reports' }
+}
+
+const LIST_OPS = new Set<string>(['in', 'nin'])
+
+/** Keeps the picked filter value when the operator switches between a single value and a list. */
+export function convertValueForOp(value: unknown, from: string, to: string): unknown {
+  const fromList = LIST_OPS.has(from)
+  const toList = LIST_OPS.has(to)
+  if (fromList === toList) return value
+  if (toList) return value === '' || value == null ? [] : [value]
+  return Array.isArray(value) && value.length > 0 ? value[0] : ''
+}

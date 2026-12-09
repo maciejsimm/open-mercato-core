@@ -2784,6 +2784,8 @@
   "customers.reports.fields.deal.updated_at": "Updated at",
   "customers.reports.fields.deal.value_amount": "Value",
   "customers.reports.fields.deal.value_currency": "Currency",
+  "customers.reports.joins.deal": "Oportunidad",
+  "customers.reports.joins.entity": "Cliente",
   "customers.reports.relations.activities": "Actividades",
   "customers.reports.relations.company_deals": "Oportunidades (como empresa)",
   "customers.reports.relations.person_deals": "Oportunidades (como persona)",

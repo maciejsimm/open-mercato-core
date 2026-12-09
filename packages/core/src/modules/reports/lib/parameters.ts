@@ -6,6 +6,7 @@ import type {
 } from '@open-mercato/shared/modules/reports/dsl'
 import { isDateRangeToken, resolveDateRange, type DateRange } from './date-ranges'
 import { bindRelativeDate } from './relative-dates'
+import { isBlankLiteralFilter } from './filter-blank'
 
 export type BindOptions = {
   /** IANA timezone for relative dates (default `UTC`). */
@@ -141,9 +142,9 @@ export function resolveParameters(
 /**
  * Replace `kind: 'parameter'`, `kind: 'date_range'` and `kind: 'relative_date'`
  * filter nodes in a report definition with `kind: 'literal'` filters bound to
- * resolved parameter values. Filters that reference a missing parameter are
- * dropped (no constraint): inside an OR group that makes the whole group
- * unconstrained, so the group is dropped too.
+ * resolved parameter values. Filters that reference a missing parameter, and
+ * literal filters with no value yet, are dropped (no constraint): inside an OR
+ * group that makes the whole group unconstrained, so the group is dropped too.
  */
 export function bindFiltersToParameters(
   filters: FilterExpr[],
@@ -168,7 +169,7 @@ function bindFilter(filter: FilterExpr, resolved: ResolvedParameters, now: Date,
   if (filter.kind === 'relative_date') {
     return bindRelativeDate(filter, { now, timezone: options.timezone, fieldKind: options.fieldKind?.(filter.field) })
   }
-  if (filter.kind === 'literal') return filter
+  if (filter.kind === 'literal') return isBlankLiteralFilter(filter) ? null : filter
   if (filter.kind === 'parameter') {
     const v = resolved.get(filter.parameter)
     if (!v) return null

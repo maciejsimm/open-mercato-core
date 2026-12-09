@@ -2784,6 +2784,8 @@
   "customers.reports.fields.deal.updated_at": "Updated at",
   "customers.reports.fields.deal.value_amount": "Value",
   "customers.reports.fields.deal.value_currency": "Currency",
+  "customers.reports.joins.deal": "거래",
+  "customers.reports.joins.entity": "고객",
   "customers.reports.relations.activities": "활동",
   "customers.reports.relations.company_deals": "거래 (회사로서)",
   "customers.reports.relations.person_deals": "거래 (개인으로서)",

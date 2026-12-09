@@ -19,6 +19,7 @@ import { FilterLogicInput, RelativeDateEditor } from '../backend/reports/[id]/co
 import { BucketEditorDialog } from '../backend/reports/[id]/components/BucketEditorDialog'
 import { FormulaEditorDialog, FORMULA_VALIDATE_DEBOUNCE_MS } from '../backend/reports/[id]/components/FormulaEditorDialog'
 import { ComputedFieldsPanel } from '../backend/reports/[id]/components/ComputedFieldsPanel'
+import { ComputedFieldEditorsProvider } from '../backend/reports/[id]/components/ComputedFieldEditors'
 import {
   bucketFromDraft,
   buildRelativeDateFilter,
@@ -276,7 +277,9 @@ describe('computed fields panel', () => {
       conditionalFormats: [{ column: 'size', rules: [{ op: 'eq', value: 'S', tone: 'info' }] }],
     } as AuthoringDefinition
     renderWithProviders(
-      <ComputedFieldsPanel definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={onChange} measureLabel={(m) => m.field} t={t} />,
+      <ComputedFieldEditorsProvider definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={onChange} measureLabel={(m) => m.field} t={t}>
+        <ComputedFieldsPanel />
+      </ComputedFieldEditorsProvider>,
     )
     expect(screen.queryByTestId('reports-summary-formulas')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Remove size' }))
@@ -286,7 +289,9 @@ describe('computed fields panel', () => {
   it('offers summary formulas for aggregated reports only once measures exist', () => {
     const definition = { type: 'summary', measures: [], filters: [] } as AuthoringDefinition
     renderWithProviders(
-      <ComputedFieldsPanel definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={jest.fn()} measureLabel={(m) => m.field} t={t} />,
+      <ComputedFieldEditorsProvider definition={definition} datasetId="d" fields={SOURCE_FIELDS} canEdit onChange={jest.fn()} measureLabel={(m) => m.field} t={t}>
+        <ComputedFieldsPanel />
+      </ComputedFieldEditorsProvider>,
     )
     expect((screen.getByTestId('reports-add-summary-formula') as HTMLButtonElement).disabled).toBe(true)
   })

@@ -99,9 +99,12 @@ import {
 } from './components/authoring-helpers'
 import { FilterLogicInput, FilterNumberBadge, RelativeDateEditor } from './components/FilterAuthoring'
 import { ComputedFieldsPanel } from './components/ComputedFieldsPanel'
+import { ComputedFieldEditorsProvider, useComputedFieldEditors, type ComputedKind } from './components/ComputedFieldEditors'
 import { CrossFiltersSection, type DatasetRelationOption, type RelationField } from './components/CrossFiltersSection'
 import { GroupedTotalsOptions } from './components/GroupedTotalsOptions'
 import { DateGranularitySelect, isDateGroupField } from './components/DateGranularitySelect'
+import { ValuesMultiSelect, useDatasetFieldValues, valueOptionKey } from '../../../components/ValuesMultiSelect'
+import { isBlankLiteralFilter } from '../../../lib/filter-blank'
 import { PerformanceSettings } from './components/PerformanceSettings'
 import {
   buildPreviewRequestBody,
@@ -111,6 +114,8 @@ import {
   filterFieldsByQuery,
   initialRunParamValues,
   hasRunDeepLink,
+  reportBackTarget,
+  convertValueForOp,
   initialViewMode,
   missingRequiredParams,
 } from './components/builder-helpers'
@@ -152,6 +157,7 @@ import { datasetDisplayLabel } from '../../../lib/snapshots'
 import { readJsonFromLocalStorage, writeJsonToLocalStorage } from '@open-mercato/shared/lib/browser/safeLocalStorage'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { FormHeader } from '@open-mercato/ui/backend/forms'
 
 type Aggregation = MeasureExpr['aggregation']
 type ChartType = ChartKind
@@ -191,6 +197,8 @@ type DatasetFieldRow = {
   label?: string
   /** Field-list group heading (joined dataset label or computed fields); base fields have none. */
   group?: string
+  /** Label inside its field-list group (the joined field's own name, without the join prefix). */
+  shortLabel?: string
   encrypted?: boolean
   kind: string
   sortable?: boolean
@@ -849,6 +857,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
           ...field,
           key: `${join.id}.${field.key}`,
           label: `${joinLabel} › ${resultFieldLabel(field, t)}`,
+          shortLabel: resultFieldLabel(field, t),
           group: joinLabel,
         })
       }
@@ -859,6 +868,10 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
   }, [dataset, definitionBuckets, definitionFormulas, t])
   const canEdit = report?.permission === 'edit' && reportsFeatures.canAuthor
   const [autoRunPending, setAutoRunPending] = React.useState(false)
+  const [backTarget, setBackTarget] = React.useState<{ href: string; kind: 'dashboard' | 'reports' }>({ href: '/backend/reports', kind: 'reports' })
+  React.useEffect(() => {
+    if (typeof window !== 'undefined') setBackTarget(reportBackTarget(window.location.search))
+  }, [])
   React.useEffect(() => {
     if (!report || reportsFeatures.isLoading || initialModeApplied.current) return
     initialModeApplied.current = true
@@ -1284,9 +1297,11 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     setDrill(null)
     drillRef.current = []
     recordsRef.current = false
-    if (typeof window !== 'undefined') router.replace(`/backend/reports/${encodeURIComponent(reportId)}`)
+    // Clearing the drill keeps the way back to the dashboard the report was opened from.
+    const keep = backTarget.kind === 'dashboard' ? `?returnTo=${encodeURIComponent(backTarget.href)}` : ''
+    if (typeof window !== 'undefined') router.replace(`/backend/reports/${encodeURIComponent(reportId)}${keep}`)
     setDrillRunPending(true)
-  }, [reportId, router])
+  }, [backTarget, reportId, router])
 
   const savedDefinition = React.useMemo(() => (report ? parseDefinition(report.definition, report.type) : null), [report])
   const showRecordsGroupKeys = savedDefinition?.type === 'grouped' ? savedDefinition.groupBy : null
@@ -1482,6 +1497,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
             isDirty={isDirty}
             viewMode={viewMode}
             canExport={reportsFeatures.canExport}
+            backTarget={backTarget}
             onExportFile={handleExportFile}
             onRun={handleRun}
             onSave={handleSave}
@@ -1606,7 +1622,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
                     <GripVertical className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <div className="flex min-w-0 flex-col">
                       <span className="truncate font-medium">{resultFieldLabel(activeDragField, t)}</span>
-                      <span className="truncate font-mono text-xs text-muted-foreground">{activeDragField.key}</span>
+                      <span className="truncate font-mono text-[10px] leading-tight text-muted-foreground">{activeDragField.key}</span>
                     </div>
                   </div>
                 ) : null}
@@ -1731,6 +1747,8 @@ type BuilderHeaderProps = {
   viewMode: 'edit' | 'run'
   onExportFile: (format: ExportFileFormat) => void | Promise<void>
   canExport: boolean
+  /** Back arrow target: the dashboard the report was opened from, else the reports list. */
+  backTarget: { href: string; kind: 'dashboard' | 'reports' }
   onRun: () => void
   onSave: () => void
   onDelete: () => void
@@ -1759,6 +1777,7 @@ function BuilderHeader({
   isDirty,
   viewMode,
   canExport,
+  backTarget,
   onExportFile,
   onRun,
   onSave,
@@ -1779,24 +1798,19 @@ function BuilderHeader({
     return () => document.removeEventListener('mousedown', onDocClick)
   }, [exportOpen])
 
+  const subtitle = t('reports.detail.metaLine', '{type} · {dataset}')
+    .replace('{type}', t(`reports.list.types.${report.type}`, report.type))
+    .replace('{dataset}', datasetLabel)
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex items-center gap-3">
-        <Button asChild variant="ghost" size="sm">
-          <Link href="/backend/reports">
-            <ArrowLeft className="size-4" aria-hidden />
-            <span>{t('reports.detail.actions.backToList', 'Back to reports')}</span>
-          </Link>
-        </Button>
-        <div>
-          <h1 className="text-xl font-semibold text-foreground">{report.name}</h1>
-          <p className="text-xs text-muted-foreground">
-            {t('reports.detail.metaLine', '{type} · {dataset}')
-              .replace('{type}', t(`reports.list.types.${report.type}`, report.type))
-              .replace('{dataset}', datasetLabel)}
-          </p>
-        </div>
-      </div>
+    <FormHeader
+      mode="detail"
+      backHref={backTarget.href}
+      backLabel={backTarget.kind === 'dashboard'
+        ? t('reports.detail.actions.backToDashboard', 'Back to dashboard')
+        : t('reports.detail.actions.backToList', 'Back to reports')}
+      title={report.name}
+      subtitle={subtitle}
+      actionsContent={(
       <div className="flex items-center gap-2">
         {viewMode === 'edit' ? (
           <Button type="button" variant="outline" onClick={onRun} disabled={isRunning}>
@@ -1804,7 +1818,8 @@ function BuilderHeader({
             <span>{isRunning ? t('reports.detail.actions.running', 'Running…') : t('reports.detail.actions.run', 'Run')}</span>
           </Button>
         ) : null}
-        {canExport ? (
+        {/* Export belongs to reading the report, not to configuring it. */}
+        {canExport && viewMode === 'run' ? (
         <div className="relative" ref={exportRef}>
           <Button
             type="button"
@@ -1852,7 +1867,8 @@ function BuilderHeader({
           </Button>
         ) : null}
       </div>
-    </div>
+      )}
+    />
   )
 }
 
@@ -2064,6 +2080,8 @@ function DraggableFieldRow({ field, canEdit, t }: DraggableFieldRowProps) {
     disabled: !canEdit,
   })
   const label = resultFieldLabel(field, t)
+  // Under its group heading a joined field shows its own name; the full label stays in the tooltip.
+  const listLabel = field.shortLabel ?? label
   return (
     <li
       ref={setNodeRef}
@@ -2079,10 +2097,10 @@ function DraggableFieldRow({ field, canEdit, t }: DraggableFieldRowProps) {
     >
       <div className="flex items-center gap-1.5">
         {canEdit ? <GripVertical className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{listLabel}</span>
         <span className="shrink-0 text-xs text-muted-foreground">{field.kind}</span>
       </div>
-      <div className={cn('truncate font-mono text-xs text-muted-foreground', canEdit ? 'pl-4' : '')}>{field.key}</div>
+      <div className={cn('truncate font-mono text-[10px] leading-tight text-muted-foreground', canEdit ? 'pl-4' : '')}>{field.key}</div>
     </li>
   )
 }
@@ -2255,13 +2273,38 @@ function EditorTabsCard({
   const filterCount = (definition.filters as FilterShape[] | undefined)?.length ?? 0
   const crossFilterCount = definition.crossFilters?.length ?? 0
   const parameterCount = parameters.length
+  const computedCount = (definition.buckets?.length ?? 0) + (definition.formulas?.length ?? 0) + (definition.summaryFormulas?.length ?? 0)
+  // Each kind of setting gets its own tab; the tabs a report shows depend on its type.
+  const hasTotalsTab = definition.type === 'grouped'
+  const [tab, setTab] = React.useState('fields')
+  React.useEffect(() => {
+    if (tab === 'totals' && !hasTotalsTab) setTab('fields')
+  }, [hasTotalsTab, tab])
 
   return (
+    <ComputedFieldEditorsProvider
+      definition={definition}
+      datasetId={datasetId}
+      fields={fields}
+      canEdit={canEdit}
+      onChange={onDefinitionChange}
+      measureLabel={measureLabelFor}
+      t={t}
+    >
     <div className="flex min-w-0 flex-col rounded-md border border-border bg-card">
-      <Tabs defaultValue="fields" className="flex flex-col">
+      <Tabs value={tab} onValueChange={setTab} className="flex flex-col">
         <div className="border-b border-border px-3 py-2">
           <TabsList>
             <TabsTrigger value="fields">{t('reports.detail.tabs.fields', 'Fields')}</TabsTrigger>
+            {hasTotalsTab ? (
+              <TabsTrigger value="totals">{t('reports.detail.tabs.totals', 'Totals')}</TabsTrigger>
+            ) : null}
+            <TabsTrigger value="computed">
+              {t('reports.detail.tabs.computed', 'Computed fields')}
+              {computedCount > 0 ? (
+                <span className="ml-2 rounded-full bg-muted px-1.5 text-xs font-medium">{computedCount}</span>
+              ) : null}
+            </TabsTrigger>
             <TabsTrigger value="filters">
               {t('reports.detail.tabs.filtersAndSorting', 'Filters & Sorting')}
               {filterCount + crossFilterCount > 0 ? (
@@ -2277,30 +2320,25 @@ function EditorTabsCard({
           </TabsList>
         </div>
         <TabsContent value="fields" className="p-3">
-          <div className="space-y-3">
-            <PerTypeCanvas
-              definition={definition}
-              fields={fields}
-              canEdit={canEdit}
-              onChange={onDefinitionChange}
-              t={t}
-            />
-            {definition.type === 'grouped' ? (
-              <GroupedTotalsOptions definition={definition} canEdit={canEdit} onChange={onDefinitionChange} t={t} />
-            ) : null}
-            <ComputedFieldsPanel
-              definition={definition}
-              datasetId={datasetId}
-              fields={fields}
-              canEdit={canEdit}
-              onChange={onDefinitionChange}
-              measureLabel={measureLabelFor}
-              t={t}
-            />
-          </div>
+          <PerTypeCanvas
+            definition={definition}
+            fields={fields}
+            canEdit={canEdit}
+            onChange={onDefinitionChange}
+            t={t}
+          />
+        </TabsContent>
+        {definition.type === 'grouped' ? (
+          <TabsContent value="totals" className="p-3">
+            <GroupedTotalsOptions definition={definition} canEdit={canEdit} onChange={onDefinitionChange} t={t} />
+          </TabsContent>
+        ) : null}
+        <TabsContent value="computed" className="p-3">
+          <ComputedFieldsPanel />
         </TabsContent>
         <TabsContent value="filters" className="space-y-3 p-3">
           <FiltersSection
+            datasetId={datasetId}
             filters={definition.filters as FilterShape[]}
             fields={filterableFields}
             fieldByKey={fieldByKey}
@@ -2322,8 +2360,9 @@ function EditorTabsCard({
             onChange={(next) => onDefinitionChange(withExtra(definition, 'crossFilters', next))}
             opsForField={(field) => opsForField(relationFieldRow(field))}
             defaultValueForField={(field) => defaultLiteralValue(relationFieldRow(field))}
-            renderValueInput={({ field, op, value, onChange }) => renderLiteralValueInput({
+            renderValueInput={({ field, op, value, onChange, datasetId: relationDatasetId }) => renderLiteralValueInput({
               field: field ? relationFieldRow(field) : undefined,
+              datasetId: relationDatasetId,
               op,
               value,
               onChange,
@@ -2362,6 +2401,7 @@ function EditorTabsCard({
         </TabsContent>
       </Tabs>
     </div>
+    </ComputedFieldEditorsProvider>
   )
 }
 
@@ -2437,8 +2477,20 @@ function FieldPicker({ fields, selected, disabled, buttonLabel, onPick, t }: Fie
 
   const available = fields.filter((f) => !selected.has(f.key))
 
+  // A computed field created from this picker joins this zone once it shows up in `fields`.
+  const [pending, setPending] = React.useState<{ alias: string; fields: DatasetFieldRow[] } | null>(null)
+  React.useEffect(() => {
+    if (!pending || fields === pending.fields) return
+    if (fields.some((field) => field.key === pending.alias) && !selected.has(pending.alias)) onPick(pending.alias)
+    setPending(null)
+  }, [fields, onPick, pending, selected])
+  const startComputed = React.useCallback(
+    (alias: string) => setPending({ alias, fields }),
+    [fields],
+  )
+
   return (
-    <div className="relative inline-block" ref={containerRef}>
+    <div className="relative inline-flex flex-wrap items-center gap-2" ref={containerRef}>
       <Button
         type="button"
         size="sm"
@@ -2449,8 +2501,9 @@ function FieldPicker({ fields, selected, disabled, buttonLabel, onPick, t }: Fie
         <Plus className="size-3.5" aria-hidden />
         <span>{buttonLabel}</span>
       </Button>
+      {!disabled ? <AddComputedFieldButton onCreated={startComputed} t={t} /> : null}
       {open ? (
-        <div className="absolute z-10 mt-1 max-h-64 w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-lg">
+        <div className="absolute left-0 top-full z-10 mt-1 max-h-64 w-72 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-lg">
           {available.length === 0 ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">
               {t('reports.detail.picker.empty', 'No more fields available.')}
@@ -2465,13 +2518,88 @@ function FieldPicker({ fields, selected, disabled, buttonLabel, onPick, t }: Fie
                     onClick={() => { onPick(field.key); setOpen(false) }}
                   >
                     <span className="font-medium">{resultFieldLabel(field, t)}</span>
-                    <span className="font-mono text-xs text-muted-foreground">{field.key} · {field.kind}</span>
+                    <span className="font-mono text-[10px] leading-tight text-muted-foreground">{field.key} · {field.kind}</span>
                   </button>
                 </li>
               ))}
             </ul>
           )}
         </div>
+      ) : null}
+    </div>
+  )
+}
+
+const COMPUTED_CHOICES: Array<{ kind: Extract<ComputedKind, 'buckets' | 'formulas'>; labelKey: string; label: string; hintKey: string; hint: string }> = [
+  {
+    kind: 'buckets',
+    labelKey: 'reports.authoring.computed.choice.bucket',
+    label: 'Bucket',
+    hintKey: 'reports.authoring.computed.choice.bucketHint',
+    hint: 'Group the values of a field into named categories.',
+  },
+  {
+    kind: 'formulas',
+    labelKey: 'reports.authoring.computed.choice.formula',
+    label: 'Formula',
+    hintKey: 'reports.authoring.computed.choice.formulaHint',
+    hint: 'Calculate a value from other fields of each row.',
+  },
+]
+
+/**
+ * "Add computed field" next to a zone's "Add field": pick bucket or formula,
+ * fill in the editor, and the new field is added to the zone.
+ */
+function AddComputedFieldButton({ onCreated, t }: { onCreated: (alias: string) => void; t: ReturnType<typeof useT> }) {
+  const editors = useComputedFieldEditors()
+  const [open, setOpen] = React.useState(false)
+  const ref = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (!open) return
+    function onDocClick(event: MouseEvent) {
+      const node = ref.current
+      if (node && event.target instanceof Node && !node.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [open])
+  if (!editors || !editors.canEdit) return null
+  const choices = COMPUTED_CHOICES.filter((choice) => editors.canAdd(choice.kind))
+  return (
+    <div className="relative" ref={ref}>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={choices.length === 0}
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        data-testid="reports-add-computed-field"
+      >
+        <Plus className="size-3.5" aria-hidden />
+        <span>{t('reports.authoring.computed.add', 'Add computed field')}</span>
+      </Button>
+      {open ? (
+        <ul className="absolute left-0 top-full z-10 mt-1 w-72 space-y-0.5 rounded-md border border-border bg-popover p-1 shadow-lg" role="menu">
+          {choices.map((choice) => (
+            <li key={choice.kind} role="none">
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full flex-col items-start gap-0.5 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-muted"
+                data-testid={`reports-add-computed-${choice.kind}`}
+                onClick={() => {
+                  setOpen(false)
+                  editors.open(choice.kind, null, onCreated)
+                }}
+              >
+                <span className="font-medium">{t(choice.labelKey, choice.label)}</span>
+                <span className="text-xs text-muted-foreground">{t(choice.hintKey, choice.hint)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : null}
     </div>
   )
@@ -2546,7 +2674,7 @@ function Chip({ label, sublabel, onRemove, disabled, children, dragId }: ChipPro
       ) : null}
       <div className="flex flex-col">
         <span className="font-medium">{label}</span>
-        {sublabel ? <span className="font-mono text-xs text-muted-foreground">{sublabel}</span> : null}
+        {sublabel ? <span className="font-mono text-[10px] leading-tight text-muted-foreground">{sublabel}</span> : null}
       </div>
       {children ? <div className="ml-auto">{children}</div> : null}
       {onRemove ? (
@@ -2767,7 +2895,7 @@ function MeasureZone({
         <span className="font-medium">
           {field ? resultFieldLabel(field, t) : measure.field}
         </span>
-        <span className="font-mono text-xs text-muted-foreground">{measure.field}</span>
+        <span className="font-mono text-[10px] leading-tight text-muted-foreground">{measure.field}</span>
         <select
           value={measure.aggregation}
           onChange={(e) => {
@@ -3264,7 +3392,8 @@ function enumOptionIndex(field: DatasetFieldRow | undefined, value: unknown): nu
 }
 
 const TEXT_OPS: FilterOp[] = ['contains', 'starts_with', 'ends_with', 'eq', 'ne', 'is_null', 'is_not_null']
-const ENUM_OPS: FilterOp[] = ['eq', 'ne', 'in', 'nin', 'is_null', 'is_not_null']
+// Enum filters open as a multi-select ("is any of"); `eq` / `ne` stay for single values.
+const ENUM_OPS: FilterOp[] = ['in', 'nin', 'eq', 'ne', 'is_null', 'is_not_null']
 const BOOL_OPS: FilterOp[] = ['eq', 'is_null', 'is_not_null']
 const NUM_OPS: FilterOp[] = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'between', 'is_null', 'is_not_null']
 const DATE_OPS: FilterOp[] = ['eq', 'gt', 'gte', 'lt', 'lte', 'between', 'is_null', 'is_not_null']
@@ -3289,13 +3418,16 @@ function defaultOpForField(field: DatasetFieldRow): FilterOp {
   return opsForField(field)[0]
 }
 
+// A new filter starts without a value. Until one is picked it is not applied
+// (`isBlankLiteralFilter`), so adding a filter never hides rows on its own.
 function defaultLiteralValue(field: DatasetFieldRow): unknown {
-  if (field.kind === 'boolean') return false
-  if (NUMERIC_FILTER_KINDS.has(field.kind)) return 0
+  if (field.kind === 'enum') return []
   return ''
 }
 
 type FiltersSectionProps = {
+  /** Dataset the filters run on: enum filters read their values from it. */
+  datasetId: string
   filters: FilterShape[]
   fields: DatasetFieldRow[]
   fieldByKey: Map<string, DatasetFieldRow>
@@ -3308,7 +3440,7 @@ type FiltersSectionProps = {
   t: ReturnType<typeof useT>
 }
 
-function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filterLogic, onFilterLogicChange, parameters, t }: FiltersSectionProps) {
+function FiltersSection({ datasetId, filters, fields, fieldByKey, canEdit, onChange, filterLogic, onFilterLogicChange, parameters, t }: FiltersSectionProps) {
   const usedDateRangeFields = React.useMemo(
     () => new Set(filters.filter((f) => f.kind === 'date_range').map((f) => f.field)),
     [filters],
@@ -3375,6 +3507,7 @@ function FiltersSection({ filters, fields, fieldByKey, canEdit, onChange, filter
               <FilterNumberBadge index={idx} t={t} />
               <div className="min-w-0 flex-1">
                 <FilterRow
+                  datasetId={datasetId}
                   filter={filter}
                   fields={fields}
                   fieldByKey={fieldByKey}
@@ -3493,7 +3626,7 @@ function FilterAddPicker({ fields, excluded, buttonLabel, disabled, onPick, t }:
                     onClick={() => { onPick(field.key); setOpen(false) }}
                   >
                     <span className="font-medium">{resultFieldLabel(field, t)}</span>
-                    <span className="font-mono text-xs text-muted-foreground">{field.key} · {field.kind}</span>
+                    <span className="font-mono text-[10px] leading-tight text-muted-foreground">{field.key} · {field.kind}</span>
                   </button>
                 </li>
               ))}
@@ -3506,6 +3639,7 @@ function FilterAddPicker({ fields, excluded, buttonLabel, disabled, onPick, t }:
 }
 
 type FilterRowProps = {
+  datasetId?: string
   filter: FilterShape
   fields: DatasetFieldRow[]
   fieldByKey: Map<string, DatasetFieldRow>
@@ -3516,7 +3650,7 @@ type FilterRowProps = {
   t: ReturnType<typeof useT>
 }
 
-function FilterRow({ filter, fields, fieldByKey, parameters, canEdit, onChange, onRemove, t }: FilterRowProps) {
+function FilterRow({ datasetId, filter, fields, fieldByKey, parameters, canEdit, onChange, onRemove, t }: FilterRowProps) {
   const field = fieldByKey.get(filter.field)
 
   if (filter.kind === 'relative_date') {
@@ -3526,7 +3660,7 @@ function FilterRow({ filter, fields, fieldByKey, parameters, canEdit, onChange, 
           {t('reports.authoring.relativeDate.prefix', 'Relative date')}
         </span>
         <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
-        <span className="font-mono text-xs text-muted-foreground">{filter.field}</span>
+        <span className="font-mono text-[10px] leading-tight text-muted-foreground">{filter.field}</span>
         <RelativeDateEditor filter={filter} canEdit={canEdit} onChange={onChange} t={t} />
         <button
           type="button"
@@ -3548,7 +3682,7 @@ function FilterRow({ filter, fields, fieldByKey, parameters, canEdit, onChange, 
           {t('reports.detail.filters.dateRangePrefix', 'Date range')}
         </span>
         <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
-        <span className="font-mono text-xs text-muted-foreground">{filter.field}</span>
+        <span className="font-mono text-[10px] leading-tight text-muted-foreground">{filter.field}</span>
         <select
           value={filter.token}
           onChange={(e) => onChange({ ...filter, token: e.target.value as DateRangeToken })}
@@ -3622,17 +3756,22 @@ function FilterRow({ filter, fields, fieldByKey, parameters, canEdit, onChange, 
         canEdit,
         isBetween,
         isInList,
+        datasetId,
         t,
       })
     : null
+  const notApplied = isBlankLiteralFilter(filter)
 
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5">
       <span className="font-medium">{field ? resultFieldLabel(field, t) : filter.field}</span>
-      <span className="font-mono text-xs text-muted-foreground">{filter.field}</span>
+      <span className="font-mono text-[10px] leading-tight text-muted-foreground">{filter.field}</span>
       <select
         value={filter.op}
-        onChange={(e) => onChange({ ...filter, op: e.target.value as FilterOp })}
+        onChange={(e) => {
+          const op = e.target.value as FilterOp
+          onChange({ ...filter, op, value: convertValueForOp(filter.value, filter.op, op) })
+        }}
         disabled={!canEdit}
         className="h-8 rounded-md border border-input bg-background px-2 text-xs"
       >
@@ -3641,6 +3780,11 @@ function FilterRow({ filter, fields, fieldByKey, parameters, canEdit, onChange, 
         ))}
       </select>
       {valueComponent}
+      {notApplied ? (
+        <span className="text-xs text-muted-foreground" data-testid="reports-filter-not-applied">
+          {t('reports.detail.filters.notApplied', 'Not applied until a value is set')}
+        </span>
+      ) : null}
       <button
         type="button"
         className="ml-auto rounded-sm p-1 hover:bg-muted disabled:opacity-50"
@@ -3766,6 +3910,75 @@ function ParameterFilterRow({ filter, field, parameters, canEdit, onChange, onRe
   )
 }
 
+type EnumFilterValueInputProps = {
+  field: DatasetFieldRow
+  datasetId?: string
+  value: unknown
+  multiple: boolean
+  onChange: (next: unknown) => void
+  canEdit: boolean
+  t: ReturnType<typeof useT>
+}
+
+/**
+ * Enum value picker: inline dataset options, else the field's distinct values
+ * from the dataset. A list operator (`in` / `nin`) picks many values.
+ */
+function EnumFilterValueInput({ field, datasetId, value, multiple, onChange, canEdit, t }: EnumFilterValueInputProps) {
+  const inline = React.useMemo(
+    () => enumOptionList(field).map((opt) => ({ value: opt.value, label: opt.labelKey ? t(opt.labelKey, opt.label) : opt.label })),
+    [field, t],
+  )
+  const loaded = useDatasetFieldValues(datasetId, field.key, inline.length === 0 && !field.encrypted)
+  const options = inline.length > 0 ? inline : loaded.options
+  const placeholder = t('reports.detail.filters.enumNoValue', 'Pick a value')
+  if (options.length === 0 && !loaded.loading) {
+    // No known values (encrypted field, or values unavailable): type them in.
+    const text = Array.isArray(value) ? value.join(',') : (value == null ? '' : String(value))
+    return (
+      <Input
+        value={text}
+        onChange={(e) => {
+          if (!multiple) return onChange(e.target.value)
+          onChange(e.target.value.split(',').map((part) => part.trim()).filter((part) => part.length > 0))
+        }}
+        disabled={!canEdit}
+        placeholder={multiple
+          ? t('reports.detail.filters.inListPlaceholder', 'value1, value2, …')
+          : t('reports.detail.filters.enumPlaceholder', 'enum value')}
+        className="h-8 w-56 text-xs"
+      />
+    )
+  }
+  if (multiple) {
+    return (
+      <ValuesMultiSelect
+        options={options}
+        value={Array.isArray(value) ? value : value == null || value === '' ? [] : [value]}
+        onChange={(next) => onChange(next)}
+        loading={loaded.loading}
+        disabled={!canEdit}
+        placeholder={placeholder}
+        data-testid="reports-filter-enum-multiselect"
+      />
+    )
+  }
+  const current = value == null ? '' : String(value)
+  return (
+    <select
+      value={current}
+      onChange={(e) => onChange(e.target.value)}
+      disabled={!canEdit || loaded.loading}
+      className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+    >
+      <option value="">{placeholder}</option>
+      {options.map((opt) => (
+        <option key={valueOptionKey(opt.value)} value={opt.value == null ? '' : String(opt.value)}>{opt.label}</option>
+      ))}
+    </select>
+  )
+}
+
 type RenderValueInputArgs = {
   field: DatasetFieldRow | undefined
   op: FilterOp
@@ -3774,11 +3987,26 @@ type RenderValueInputArgs = {
   canEdit: boolean
   isBetween: boolean
   isInList: boolean
+  /** Dataset of the field: enum values without inline options load from it. */
+  datasetId?: string
   t: ReturnType<typeof useT>
 }
 
-function renderLiteralValueInput({ field, op, value, onChange, canEdit, isBetween, isInList, t }: RenderValueInputArgs): React.ReactNode {
+function renderLiteralValueInput({ field, op, value, onChange, canEdit, isBetween, isInList, datasetId, t }: RenderValueInputArgs): React.ReactNode {
   void op
+  if (field?.kind === 'enum' && !isBetween) {
+    return (
+      <EnumFilterValueInput
+        field={field}
+        datasetId={datasetId}
+        value={value}
+        multiple={isInList}
+        onChange={onChange}
+        canEdit={canEdit}
+        t={t}
+      />
+    )
+  }
   if (isBetween) {
     const tuple = (value && typeof value === 'object' && 'from' in (value as object))
       ? (value as { from?: unknown; to?: unknown })
@@ -3835,10 +4063,11 @@ function renderLiteralValueInput({ field, op, value, onChange, canEdit, isBetwee
     return (
       <select
         value={value === true ? 'true' : value === false ? 'false' : ''}
-        onChange={(e) => onChange(e.target.value === 'true')}
+        onChange={(e) => onChange(e.target.value === '' ? '' : e.target.value === 'true')}
         disabled={!canEdit}
         className="h-8 rounded-md border border-input bg-background px-2 text-xs"
       >
+        <option value="">{t('reports.detail.filters.enumNoValue', 'Pick a value')}</option>
         <option value="true">{t('reports.detail.filters.booleanTrue', 'true')}</option>
         <option value="false">{t('reports.detail.filters.booleanFalse', 'false')}</option>
       </select>
@@ -3869,40 +4098,6 @@ function renderLiteralValueInput({ field, op, value, onChange, canEdit, isBetwee
         value={value == null ? '' : String(value)}
         onChange={(e) => onChange(e.target.value)}
         disabled={!canEdit}
-        className="h-8 w-44 text-xs"
-      />
-    )
-  }
-
-  if (field.kind === 'enum') {
-    // Render a dropdown when the dataset declared inline options. Free-text
-    // fallback covers fields whose options live in a dictionary (still
-    // resolved server-side at filter time) — those can't be enumerated here.
-    const opts = enumOptionList(field)
-    if (opts.length > 0) {
-      const current = value == null ? '' : String(value)
-      return (
-        <select
-          value={current}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={!canEdit}
-          className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-        >
-          <option value="">{t('reports.detail.filters.enumNoValue', '— pick a value —')}</option>
-          {opts.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.labelKey ? t(opt.labelKey, opt.label) : opt.label}
-            </option>
-          ))}
-        </select>
-      )
-    }
-    return (
-      <Input
-        value={value == null ? '' : String(value)}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={!canEdit}
-        placeholder={t('reports.detail.filters.enumPlaceholder', 'enum value')}
         className="h-8 w-44 text-xs"
       />
     )
@@ -3988,6 +4183,14 @@ function ParametersSection({ parameters, filters, canEdit, onChange, t }: Parame
             : t('reports.detail.parameters.none', 'No parameters')}
         </span>
       </div>
+      <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground" data-testid="reports-parameters-intro">
+        <p>{t('reports.detail.parameters.intro', 'A parameter is a value the report asks for each time it runs, for example a date range or a customer.')}</p>
+        <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-xs">
+          <li>{t('reports.detail.parameters.introStep1', 'Add a parameter here and choose its type.')}</li>
+          <li>{t('reports.detail.parameters.introStep2', 'In Filters & Sorting, use "Add parameter filter" to compare a field with it.')}</li>
+          <li>{t('reports.detail.parameters.introStep3', 'People who run the report fill it in above the result. The default value is used until they change it.')}</li>
+        </ol>
+      </div>
       {parameters.length === 0 ? (
         <p className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/30 px-3 py-3 text-center text-sm text-muted-foreground">
           {t('reports.detail.parameters.emptyHint', 'Declare named parameters that bind to filters (e.g. companyId, dateRange).')}
@@ -3996,10 +4199,12 @@ function ParametersSection({ parameters, filters, canEdit, onChange, t }: Parame
         <div className="space-y-2">
           {parameters.map((param, idx) => (
             <ParameterRow
-              key={`${param.key}-${idx}`}
+              // Index key: a key built from param.key remounts the row on every keystroke and drops focus.
+              key={idx}
               param={param}
               canEdit={canEdit}
               keyError={validateParameterKey(param.key, parameters, idx, t)}
+              usage={countParameterFilters(filters, param.key)}
               onChange={(patch) => updateAt(idx, patch)}
               onRemove={() => { void removeAt(idx) }}
               t={t}
@@ -4042,15 +4247,34 @@ type ParameterRowProps = {
   param: ParameterDef
   canEdit: boolean
   keyError: string | null
+  /** Filters that use this parameter: a parameter no filter uses changes nothing. */
+  usage: number
   onChange: (patch: Partial<ParameterDef>) => void
   onRemove: () => void
   t: ReturnType<typeof useT>
 }
 
-function ParameterRow({ param, canEdit, keyError, onChange, onRemove, t }: ParameterRowProps) {
+function ParameterRow({ param, canEdit, keyError, usage, onChange, onRemove, t }: ParameterRowProps) {
+  const ids = React.useId()
+  const labelHintId = `${ids}-label-hint`
+  const keyHintId = `${ids}-key-hint`
   return (
-    <div className="space-y-2 rounded-md border border-border bg-background p-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="space-y-2 rounded-md border border-border bg-background p-3" data-testid="reports-parameter-row">
+      <div className="flex flex-wrap items-start gap-3">
+        <label className="flex flex-col gap-1">
+          <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.parameters.labelText', 'Label')}</span>
+          <Input
+            value={param.labelKey ?? ''}
+            onChange={(e) => onChange({ labelKey: e.target.value || undefined })}
+            disabled={!canEdit}
+            placeholder={t('reports.detail.parameters.labelTextPlaceholder', 'e.g. Minimum value')}
+            aria-describedby={labelHintId}
+            className="h-8 w-64 text-sm"
+          />
+          <span id={labelHintId} className="max-w-64 text-xs text-muted-foreground">
+            {t('reports.detail.parameters.labelHint', 'Shown to people who run the report. Type the label, or a translation key to show its translation.')}
+          </span>
+        </label>
         <label className="flex flex-col gap-1">
           <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.parameters.key', 'Key')}</span>
           <Input
@@ -4059,20 +4283,10 @@ function ParameterRow({ param, canEdit, keyError, onChange, onRemove, t }: Param
             disabled={!canEdit}
             className={cn('h-8 w-44 text-sm font-mono', keyError ? 'border-status-error-border' : '')}
             aria-invalid={keyError ? 'true' : undefined}
+            aria-describedby={keyHintId}
           />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.parameters.labelText', 'Label')}</span>
-          <Input
-            value={param.labelKey ?? ''}
-            onChange={(e) => onChange({ labelKey: e.target.value || undefined })}
-            disabled={!canEdit}
-            placeholder={t('reports.detail.parameters.labelTextPlaceholder', 'e.g. Minimum value')}
-            aria-describedby={`report-param-label-hint-${param.key}`}
-            className="h-8 w-64 text-sm"
-          />
-          <span id={`report-param-label-hint-${param.key}`} className="max-w-64 text-xs text-muted-foreground">
-            {t('reports.detail.parameters.labelHint', 'Shown to people who run the report. Type the label, or a translation key to show its translation.')}
+          <span id={keyHintId} className="max-w-44 text-xs text-muted-foreground">
+            {t('reports.detail.parameters.keyHint', 'Technical name used in links and the API. Letters, digits and _.')}
           </span>
         </label>
         <label className="flex flex-col gap-1">
@@ -4088,7 +4302,7 @@ function ParameterRow({ param, canEdit, keyError, onChange, onRemove, t }: Param
             ))}
           </select>
         </label>
-        <label className="mt-5 flex items-center gap-2 text-sm">
+        <label className="mt-5 flex items-center gap-2 text-sm" title={t('reports.detail.parameters.requiredHint', 'The report does not run until this parameter has a value.')}>
           <input
             type="checkbox"
             checked={Boolean(param.required)}
@@ -4107,6 +4321,15 @@ function ParameterRow({ param, canEdit, keyError, onChange, onRemove, t }: Param
           <X className="size-3.5" aria-hidden />
         </button>
       </div>
+
+      <p
+        className={cn('text-xs', usage > 0 ? 'text-muted-foreground' : 'text-status-warning-text')}
+        data-testid="reports-parameter-usage"
+      >
+        {usage > 0
+          ? t('reports.detail.parameters.usedBy', 'Used by {count} filter(s).', { count: usage })
+          : t('reports.detail.parameters.unused', 'Not used by any filter yet, so it changes nothing. Add a parameter filter in Filters & Sorting.')}
+      </p>
 
       {keyError ? (
         <p className="text-xs text-status-error-text">{keyError}</p>

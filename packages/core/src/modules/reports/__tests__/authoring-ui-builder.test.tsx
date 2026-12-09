@@ -25,6 +25,8 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  usePathname: () => '/backend/reports/report',
+  useSearchParams: () => new URLSearchParams(),
 }))
 
 import ReportBuilderPage from '../backend/reports/[id]/page'
@@ -100,9 +102,11 @@ describe('builder page: authoring definition', () => {
     const sidebar = await screen.findByTestId('reports-fields-sidebar')
     const groups = within(sidebar).getAllByTestId('reports-fields-group').map((node) => node.textContent)
     expect(groups).toEqual(['customer', 'Computed fields'])
-    expect(within(sidebar).getByText('customer › name')).toBeTruthy()
+    // Under its group heading a joined field shows its own name; chips keep the full label.
+    expect(within(sidebar).getByText('name')).toBeTruthy()
+    expect(within(sidebar).queryByText('customer › name')).toBeNull()
     expect(within(sidebar).getByText('Deal size')).toBeTruthy()
-    expect(screen.getAllByText('customer › name').length).toBeGreaterThan(1)
+    expect(screen.getAllByText('customer › name').length).toBeGreaterThan(0)
 
     fireEvent.click(screen.getByRole('tab', { name: /Filters/ }))
     const logic = await screen.findByTestId('reports-filter-logic-input')

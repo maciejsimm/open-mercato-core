@@ -4,6 +4,7 @@ import {
   buildTypeSwitchMessage,
   initialRunParamValues,
   hasRunDeepLink,
+  reportBackTarget,
   initialViewMode,
   missingRequiredParams,
   filterFieldsByQuery,
@@ -208,5 +209,18 @@ describe('run parameter helpers', () => {
     expect(hasRunDeepLink('?drill=xyz&params=1')).toBe(true)
     expect(hasRunDeepLink('?view=report')).toBe(false)
     expect(hasRunDeepLink('')).toBe(false)
+  })
+})
+
+describe('reportBackTarget', () => {
+  it('returns to the dashboard the report was opened from', () => {
+    expect(reportBackTarget('?returnTo=%2Fbackend%2Freports%2Fdashboards%2Fc2f17558-8954-43c0-a123-3405ec17b7ac'))
+      .toEqual({ href: '/backend/reports/dashboards/c2f17558-8954-43c0-a123-3405ec17b7ac', kind: 'dashboard' })
+  })
+
+  it('falls back to the reports list for anything else', () => {
+    for (const search of ['', '?returnTo=https%3A%2F%2Fevil.example', '?returnTo=%2F%2Fevil.example', '?returnTo=%2Fbackend%2Freports%2Fdashboards%2Fx%3Fa%3D1', '?returnTo=%2Fbackend%2Fusers']) {
+      expect(reportBackTarget(search)).toEqual({ href: '/backend/reports', kind: 'reports' })
+    }
   })
 })
