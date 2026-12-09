@@ -699,17 +699,23 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
     return (
       <article ref={tiles.registerTile(tile.id)} className="flex h-full flex-col overflow-hidden rounded-md border border-border bg-card" data-testid={`dashboard-tile-${tile.id}`}>
         {chartOnly && !editing ? null : (
-          <header className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
-            {handles.moveHandle}
+          <header className={editing ? 'flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2' : 'flex items-center gap-2 border-b border-border/60 px-3 py-2'}>
             {editing ? (
-              <Input
-                value={tile.title ?? ''}
-                onChange={(event) => updateTile(tile.id, { title: event.target.value || undefined })}
-                placeholder={report?.name ?? t(`reports.dashboard.tile.kind.${tile.kind}`, tile.kind)}
-                aria-label={t('reports.dashboards.detail.tiles.title', 'Tile title')}
-                className="h-8 min-w-0 flex-1 text-sm"
-              />
-            ) : (
+              // Title gets its own row while editing: the controls below would squeeze it to a few pixels in a narrow tile.
+              <div className="flex w-full min-w-0 items-center gap-2">
+                {handles.moveHandle}
+                <Input
+                  value={tile.title ?? ''}
+                  onChange={(event) => updateTile(tile.id, { title: event.target.value || undefined })}
+                  placeholder={title}
+                  title={tile.title || title}
+                  aria-label={t('reports.dashboards.detail.tiles.title', 'Tile title')}
+                  data-testid={`dashboard-tile-title-${tile.id}`}
+                  className="h-8 min-w-0 flex-1 text-sm"
+                />
+              </div>
+            ) : handles.moveHandle}
+            {editing ? null : (
               <SimpleTooltip content={result?.asOf ? t('reports.dashboard.asOf', 'As of {time}', { time: formatDateTime(result.asOf) }) : null}>
                 <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</h3>
               </SimpleTooltip>
@@ -723,7 +729,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
             ) : null}
             {!editing && state?.loading && result ? <Spinner className="size-3.5" /> : null}
             {editing ? (
-              <>
+              <div className="ml-auto flex items-center gap-1">
                 {tile.kind === 'report' ? (
                   <Select value={tile.mode} onValueChange={(value) => updateTile(tile.id, { mode: value as Tile['mode'] })}>
                     <SelectTrigger className="h-8 w-32" aria-label={t('reports.dashboards.detail.tiles.modeLabel', 'Display')}>
@@ -758,7 +764,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
                 <IconButton variant="ghost" size="sm" aria-label={t('reports.dashboards.detail.tiles.remove', 'Remove tile')} onClick={() => removeTile(tile.id)}>
                   <X className="size-3.5" aria-hidden />
                 </IconButton>
-              </>
+              </div>
             ) : report ? (
               <Link
                 href={buildTileReportHref({ reportId: report.id, filters: [], dashboardParams: runParams, paramBindings: tile.paramBindings, fromRunAs: false, returnTo: dashboardReturnPath(dashboard.id) })}
