@@ -1,3 +1,4 @@
+import type { ReportColumnDescriptor } from '@open-mercato/shared/modules/reports/dsl'
 import { formatReportValue, NULL_DISPLAY } from '../lib/format'
 
 const translate = (key: string, fallback: string) =>
@@ -50,5 +51,30 @@ describe('formatReportValue', () => {
     expect(formatReportValue('closed', enumColumn, { locale: 'de', translate })).toBe('closed')
     expect(formatReportValue('uuid-1', { key: 'f', kind: 'fk' }, { locale: 'en', fkLabels: { 'uuid-1': 'Acme' } })).toBe('Acme')
     expect(formatReportValue('uuid-2', { key: 'f', kind: 'fk' }, { locale: 'en' })).toBe('uuid-2')
+  })
+})
+
+describe('formatReportValue date buckets', () => {
+  const ctx = { locale: 'en-US', timeZone: 'UTC' }
+  const bucket = (granularity: 'day' | 'week' | 'month' | 'quarter' | 'year', kind: 'date' | 'datetime' = 'datetime') =>
+    ({ key: 'placed_at', kind, granularity }) as ReportColumnDescriptor
+
+  it('labels each bucket by its granularity', () => {
+    expect(formatReportValue('2024-01-01', bucket('year'), ctx)).toBe('2024')
+    expect(formatReportValue('2024-10-01', bucket('quarter'), ctx)).toBe('Q4 2024')
+    expect(formatReportValue('2024-04-01', bucket('quarter', 'date'), ctx)).toBe('Q2 2024')
+    expect(formatReportValue('2024-10-01', bucket('month'), ctx)).toBe('Oct 2024')
+    expect(formatReportValue('2024-10-07', bucket('week'), ctx)).toBe('Week of Oct 7, 2024')
+    expect(formatReportValue('2024-10-07', bucket('day'), ctx)).toBe('Oct 7, 2024')
+  })
+
+  it('uses translated bucket patterns', () => {
+    const translate = (key: string, fallback: string) => (key === 'reports.format.quarter' ? '{year}년 {quarter}분기' : fallback)
+    expect(formatReportValue('2024-10-01', bucket('quarter'), { ...ctx, translate })).toBe('2024년 4분기')
+  })
+
+  it('falls back to the plain date format for values that are not bucket starts', () => {
+    expect(formatReportValue('2024-10-07T10:00:00Z', { key: 'placed_at', kind: 'datetime' } as ReportColumnDescriptor, ctx)).toContain('2024')
+    expect(formatReportValue(null, bucket('year'), ctx)).toBe('—')
   })
 })

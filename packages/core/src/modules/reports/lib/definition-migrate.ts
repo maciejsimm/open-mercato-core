@@ -190,7 +190,8 @@ export function migrateDefinition(prev: BuilderDefinition, nextType: ReportType)
   }
 }
 
-function groupKeysOf(def: BuilderDefinition): string[] {
+/** The keys a definition's `granularity` map may name (its group keys). */
+export function groupKeysOf(def: BuilderDefinition): string[] {
   switch (def.type) {
     case 'grouped':
       return def.groupBy
@@ -212,6 +213,28 @@ function carryGranularity(
   const out: Record<string, DateGranularity> = {}
   for (const [key, unit] of Object.entries(granularity)) if (keys.has(key)) out[key] = unit
   return Object.keys(out).length ? out : undefined
+}
+
+/**
+ * Drops `granularity` entries whose key is no longer a group key (a removed
+ * chip, a changed chart X field). The validator rejects such keys, so the
+ * builder prunes them on every edit. Returns `def` itself when nothing changes.
+ */
+export function pruneGranularity<T extends BuilderDefinition>(def: T): T {
+  if (!def.granularity) return def
+  const kept = carryGranularity(def.granularity, def)
+  if (kept && Object.keys(kept).length === Object.keys(def.granularity).length) return def
+  const { granularity: _dropped, ...rest } = def
+  return (kept ? { ...rest, granularity: kept } : rest) as T
+}
+
+/** Sets (or, with `null`, clears) the date bucket of one group key. */
+export function setGroupKeyGranularity<T extends BuilderDefinition>(def: T, key: string, unit: DateGranularity | null): T {
+  const next: Record<string, DateGranularity> = { ...(def.granularity ?? {}) }
+  if (unit) next[key] = unit
+  else delete next[key]
+  const { granularity: _previous, ...rest } = def
+  return (Object.keys(next).length ? { ...rest, granularity: next } : rest) as T
 }
 
 /**

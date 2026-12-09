@@ -1,4 +1,5 @@
 import type {
+  DateGranularity,
   FieldFormat,
   ReportColumnDescriptor,
 } from '@open-mercato/shared/modules/reports/dsl'
@@ -97,6 +98,39 @@ function formatDateOnly(value: unknown, locale: string, dateStyle: FieldFormat['
   return new Intl.DateTimeFormat(locale, { dateStyle: dateStyle ?? 'medium', timeZone: 'UTC' }).format(d)
 }
 
+/**
+ * Label of a date bucket (`YYYY-MM-DD` bucket start in the report timezone):
+ * "2024", "Q4 2024", "Oct 2024", "Week of Oct 7, 2024" or the day itself.
+ */
+function formatDateBucket(
+  value: unknown,
+  granularity: DateGranularity,
+  locale: string,
+  translate: (key: string, fallback: string) => string,
+): string | null {
+  if (typeof value !== 'string') return null
+  const match = DATE_ONLY_RE.exec(value.trim().slice(0, 10))
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const utc = new Date(Date.UTC(year, month - 1, Number(match[3])))
+  switch (granularity) {
+    case 'year':
+      return String(year)
+    case 'quarter':
+      return translate('reports.format.quarter', 'Q{quarter} {year}')
+        .replace('{quarter}', String(Math.floor((month - 1) / 3) + 1))
+        .replace('{year}', String(year))
+    case 'month':
+      return new Intl.DateTimeFormat(locale, { month: 'short', year: 'numeric', timeZone: 'UTC' }).format(utc)
+    case 'week':
+      return translate('reports.format.weekOf', 'Week of {date}')
+        .replace('{date}', new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(utc))
+    default:
+      return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(utc)
+  }
+}
+
 function formatDateTime(
   value: unknown,
   locale: string,
@@ -167,6 +201,10 @@ export function formatReportValue(
   const format: FieldFormat = { ...(column?.format ?? {}), ...(ctx.override ?? {}) }
   const kind = column?.kind
   const translate = ctx.translate ?? ((_key: string, fallback: string) => fallback)
+  if (column?.granularity && (kind === 'date' || kind === 'datetime')) {
+    const bucket = formatDateBucket(value, column.granularity, ctx.locale, translate)
+    if (bucket !== null) return bucket
+  }
   switch (kind) {
     case 'boolean': {
       const truthy = value === true || value === 'true' || value === 1 || value === '1'

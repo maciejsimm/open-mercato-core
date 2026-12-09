@@ -70,7 +70,9 @@ import {
   MEASURE_X_CHART_KINDS,
   SINGLE_SERIES_CHART_KINDS,
   defaultDefinition,
+  pruneGranularity,
   reconcileChartDefinition,
+  setGroupKeyGranularity,
   switchDefinitionType,
   type BuilderChartSpec,
   type BuilderDateRangeFilter,
@@ -99,6 +101,7 @@ import { FilterLogicInput, FilterNumberBadge, RelativeDateEditor } from './compo
 import { ComputedFieldsPanel } from './components/ComputedFieldsPanel'
 import { CrossFiltersSection, type DatasetRelationOption, type RelationField } from './components/CrossFiltersSection'
 import { GroupedTotalsOptions } from './components/GroupedTotalsOptions'
+import { DateGranularitySelect, isDateGroupField } from './components/DateGranularitySelect'
 import { PerformanceSettings } from './components/PerformanceSettings'
 import {
   buildPreviewRequestBody,
@@ -872,7 +875,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
 
   const applyDefinition = React.useCallback((update: (prev: Definition) => Definition) => {
     setDefinition((prev) => {
-      const next = reconcileChartDefinition(asBuilderDefinition(prev), asBuilderDefinition(update(prev))) as unknown as Definition
+      const next = pruneGranularity(reconcileChartDefinition(asBuilderDefinition(prev), asBuilderDefinition(update(prev)))) as unknown as Definition
       if (next !== prev) editRevision.current += 1
       return next
     })
@@ -2459,6 +2462,30 @@ function FieldPicker({ fields, selected, disabled, buttonLabel, onPick, t }: Fie
   )
 }
 
+/**
+ * Date bucket picker for a group key chip (grouped / chart group by, pivot
+ * rows and columns). Renders nothing for a non-date field.
+ */
+function GroupKeyGranularity({ definition, fieldKey, field, canEdit, onChange, t }: {
+  definition: GroupedDef | ChartDef | PivotDef
+  fieldKey: string
+  field: DatasetFieldRow | undefined
+  canEdit: boolean
+  onChange: (next: Definition) => void
+  t: ReturnType<typeof useT>
+}) {
+  if (!isDateGroupField(field)) return null
+  return (
+    <DateGranularitySelect
+      fieldLabel={field ? resultFieldLabel(field, t) : fieldKey}
+      value={definition.granularity?.[fieldKey]}
+      disabled={!canEdit}
+      onChange={(unit) => onChange(setGroupKeyGranularity(asBuilderDefinition(definition), fieldKey, unit) as unknown as Definition)}
+      t={t}
+    />
+  )
+}
+
 type ChipProps = {
   label: string
   sublabel?: string
@@ -2625,7 +2652,9 @@ function GroupedCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }:
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => setGroupBy(definition.groupBy.filter((f) => f !== key))}
-                />
+                >
+                  <GroupKeyGranularity definition={definition} fieldKey={key} field={field} canEdit={canEdit} onChange={onChange} t={t} />
+                </Chip>
               )
             })}
             <FieldPicker
@@ -2871,7 +2900,9 @@ function PivotCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: P
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => onChange({ ...definition, rows: definition.rows.filter((f) => f !== key) })}
-                />
+                >
+                  <GroupKeyGranularity definition={definition} fieldKey={key} field={field} canEdit={canEdit} onChange={onChange} t={t} />
+                </Chip>
               )
             })}
             <FieldPicker
@@ -2908,7 +2939,9 @@ function PivotCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: P
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => onChange({ ...definition, cols: definition.cols.filter((f) => f !== key) })}
-                />
+                >
+                  <GroupKeyGranularity definition={definition} fieldKey={key} field={field} canEdit={canEdit} onChange={onChange} t={t} />
+                </Chip>
               )
             })}
             <FieldPicker
@@ -3030,6 +3063,16 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
                 : null}
             </select>
           </label>
+          {definition.groupBy.length === 0 && definition.chart.xField ? (
+            <GroupKeyGranularity
+              definition={definition}
+              fieldKey={definition.chart.xField}
+              field={fieldByKey.get(definition.chart.xField)}
+              canEdit={canEdit}
+              onChange={onChange}
+              t={t}
+            />
+          ) : null}
         </div>
         <div className="space-y-1 pt-2">
           <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.chart.yFields', 'Y series')}</span>
@@ -3133,7 +3176,9 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
                   sublabel={key}
                   disabled={!canEdit}
                   onRemove={() => onChange({ ...definition, groupBy: definition.groupBy.filter((f) => f !== key) })}
-                />
+                >
+                  <GroupKeyGranularity definition={definition} fieldKey={key} field={field} canEdit={canEdit} onChange={onChange} t={t} />
+                </Chip>
               )
             })}
             <FieldPicker

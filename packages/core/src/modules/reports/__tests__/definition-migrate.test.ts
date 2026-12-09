@@ -2,7 +2,9 @@ import {
   REPORT_TYPES,
   defaultDefinition,
   migrateDefinition,
+  pruneGranularity,
   reconcileChartDefinition,
+  setGroupKeyGranularity,
   switchDefinitionType,
   type BuilderDefinition,
   type BuilderFilter,
@@ -348,5 +350,54 @@ describe('reconcileChartDefinition (F13a/b)', () => {
 
   it('passes non-chart definitions through untouched', () => {
     expect(reconcileChartDefinition(SAMPLES.grouped, SAMPLES.flat_list)).toBe(SAMPLES.flat_list)
+  })
+})
+
+describe('granularity helpers', () => {
+  const grouped: BuilderDefinition = {
+    type: 'grouped',
+    fields: [],
+    groupBy: ['placed_at', 'status'],
+    measures: [{ field: 'id', aggregation: 'count' }],
+    filters: [],
+    sort: [],
+    granularity: { placed_at: 'month' },
+  }
+
+  it('sets and clears the bucket of one group key', () => {
+    const yearly = setGroupKeyGranularity(grouped, 'placed_at', 'year')
+    expect(yearly.granularity).toEqual({ placed_at: 'year' })
+    const cleared = setGroupKeyGranularity(yearly, 'placed_at', null)
+    expect('granularity' in cleared).toBe(false)
+  })
+
+  it('keeps the definition as is when every key is still a group key', () => {
+    expect(pruneGranularity(grouped)).toBe(grouped)
+  })
+
+  it('drops buckets of removed group keys', () => {
+    const removed = pruneGranularity({ ...grouped, groupBy: ['status'] })
+    expect('granularity' in removed).toBe(false)
+    const pivot = pruneGranularity({
+      type: 'pivot',
+      rows: ['status'],
+      cols: ['placed_at'],
+      value: { field: 'id', aggregation: 'count' },
+      filters: [],
+      granularity: { placed_at: 'quarter', gone: 'day' },
+    } as BuilderDefinition)
+    expect(pivot.granularity).toEqual({ placed_at: 'quarter' })
+  })
+
+  it('keeps the chart X field bucket when the chart has no explicit group by', () => {
+    const chart = pruneGranularity({
+      type: 'chart',
+      groupBy: [],
+      measures: [{ field: 'id', aggregation: 'count' }],
+      filters: [],
+      chart: { type: 'line', xField: 'placed_at', yFields: ['count_id'] },
+      granularity: { placed_at: 'week' },
+    } as BuilderDefinition)
+    expect(chart.granularity).toEqual({ placed_at: 'week' })
   })
 })
