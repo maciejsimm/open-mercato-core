@@ -551,7 +551,9 @@ const chartDefinitionSchema = z
     granularityKeysIssue(def.granularity, def.groupBy && def.groupBy.length ? def.groupBy : [def.chart.xField], ctx)
     const xField = def.chart.xField
     const yFields = def.chart.yFields
-    if (def.groupBy && def.groupBy.length > 0 && !def.groupBy.includes(xField)) {
+    // A scatter may put a measure on X (one point per group); other charts plot a group key.
+    const xIsScatterMeasure = def.chart.type === 'scatter' && (def.measures ?? []).some((m) => measureAlias(m) === xField)
+    if (def.groupBy && def.groupBy.length > 0 && !def.groupBy.includes(xField) && !xIsScatterMeasure) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['chart', 'xField'],

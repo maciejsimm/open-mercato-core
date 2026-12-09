@@ -63,6 +63,12 @@ export const REPORT_TYPES: readonly ReportType[] = ['flat_list', 'grouped', 'piv
 
 /** Chart kinds that plot exactly one Y series (the server validator enforces it). */
 export const SINGLE_SERIES_CHART_KINDS: ReadonlySet<ChartKind> = new Set<ChartKind>(['pie', 'donut', 'scatter'])
+/**
+ * Chart types whose X axis may be a measure. A scatter over grouped rows needs a
+ * numeric X: a group key is a category or a date, so X is a measure and each
+ * group is one point.
+ */
+export const MEASURE_X_CHART_KINDS: ReadonlySet<ChartKind> = new Set<ChartKind>(['scatter'])
 
 export function defaultDefinition(type: ReportType): BuilderDefinition {
   switch (type) {
@@ -390,7 +396,7 @@ export function reconcileChartDefinition(prev: BuilderDefinition, next: BuilderD
         ...next.chart.yFields.filter((y) => summaryAliases.includes(y)),
       ]
   const yFields = SINGLE_SERIES_CHART_KINDS.has(next.chart.type) ? synced.slice(0, 1) : synced
-  const xField = resolveChartXField(next.chart.xField, next.groupBy)
+  const xField = resolveChartXField(next.chart.xField, next.groupBy, MEASURE_X_CHART_KINDS.has(next.chart.type) ? aliases : [])
   const unchanged = xField === next.chart.xField
     && yFields.length === next.chart.yFields.length
     && yFields.every((y, idx) => y === next.chart.yFields[idx])

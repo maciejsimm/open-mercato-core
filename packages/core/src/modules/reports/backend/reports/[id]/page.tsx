@@ -67,6 +67,7 @@ import {
 } from '@open-mercato/shared/modules/reports/dsl'
 import {
   REPORT_TYPES,
+  MEASURE_X_CHART_KINDS,
   SINGLE_SERIES_CHART_KINDS,
   defaultDefinition,
   reconcileChartDefinition,
@@ -509,6 +510,7 @@ function isPreviewable(def: Definition): boolean {
       return def.rows.length > 0 && !!def.value && !!def.value.field
     case 'chart': {
       if (def.measures.length === 0 || !def.chart.xField || def.chart.yFields.length === 0) return false
+      if (MEASURE_X_CHART_KINDS.has(def.chart.type) && def.measures.some((m) => measureAlias(m) === def.chart.xField)) return def.groupBy.length > 0
       return def.groupBy.length === 0 || def.groupBy.includes(def.chart.xField)
     }
     case 'summary':
@@ -3021,6 +3023,11 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
               {xCandidates.map((f) => (
                 <option key={f.key} value={f.key}>{resultFieldLabel(f, t)} ({f.key})</option>
               ))}
+              {MEASURE_X_CHART_KINDS.has(definition.chart.type) && definition.groupBy.length > 0
+                ? measureOptions.map((m) => (
+                    <option key={`measure:${m.alias}`} value={m.alias}>{m.label} ({m.alias})</option>
+                  ))
+                : null}
             </select>
           </label>
         </div>
@@ -4294,6 +4301,7 @@ function PreviewSection({
           <div className="mt-3">
             <ReportChart
               spec={definition.chart}
+              groupBy={definition.groupBy}
               rows={renderedRows}
               loading={isRunning}
               columns={columns}

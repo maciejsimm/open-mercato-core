@@ -100,7 +100,7 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
   }
 
   if (!preferTable && definition?.type === 'chart' && definition.chart) {
-    return <ReportChart spec={definition.chart} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} onPointClick={onDrillPoint} />
+    return <ReportChart spec={definition.chart} groupBy={definition.groupBy} rows={rows} columns={meta?.columns} columnFormats={columnFormats} fkLabels={meta?.fkLabels} onPointClick={onDrillPoint} />
   }
 
   const keys = resolveColumnKeys(rows, meta)

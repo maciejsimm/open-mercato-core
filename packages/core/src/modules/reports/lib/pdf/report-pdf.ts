@@ -227,6 +227,8 @@ export function buildPdfTable(input: {
 /** Chart of a chart report as static SVG (empty string when nothing is plottable). */
 export function buildChartSvg(input: {
   chart: ChartSpec
+  /** The report's group keys; a scatter with a measure on X plots one series per group. */
+  groupBy?: readonly string[]
   result: ExecutionResult
   translate: Translate
   locale: string
@@ -236,7 +238,7 @@ export function buildChartSvg(input: {
 }): string {
   const { chart, result, translate } = input
   const ctx = { locale: input.locale, timeZone: input.timeZone, translate, fkLabels: result.meta.fkLabels }
-  const raw = buildChartRenderPlan(chart, result.rows)
+  const raw = buildChartRenderPlan(chart, result.rows, { groupBy: input.groupBy })
   const plan = formatChartRenderPlan(raw, result.rows, chart, {
     formatValue: (value, key, row) => formatReportValue(value, findColumn(result.meta.columns, key), { ...ctx, row }),
     seriesLabel: (key) => columnHeader(key, findColumn(result.meta.columns, key), translate),
@@ -297,6 +299,7 @@ export function buildReportPdfBlock(input: {
     definition.type === 'chart'
       ? buildChartSvg({
           chart: definition.chart as ChartSpec,
+          groupBy: definition.groupBy,
           result,
           translate: input.translate,
           locale: input.locale,

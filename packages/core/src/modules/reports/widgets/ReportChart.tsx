@@ -16,7 +16,6 @@ import {
 } from 'recharts'
 import { BarChart3 } from 'lucide-react'
 import {
-  DonutChart,
   PieChart,
   ScatterChart,
   type ScatterSeries,
@@ -53,6 +52,8 @@ export type ReportChartProps = {
   spec: ChartSpec
   /** Aggregated rows produced by the executor. Pass an empty array to show the empty state. */
   rows: readonly Row[]
+  /** The report's group keys (`definition.groupBy`); a scatter with a measure on X plots one series per group. */
+  groupBy?: readonly string[]
   /** Optional chart title rendered above the plot. */
   title?: string
   loading?: boolean
@@ -201,6 +202,7 @@ const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' }
 export function ReportChart({
   spec,
   rows,
+  groupBy,
   title,
   loading,
   error,
@@ -231,7 +233,7 @@ export function ReportChart({
       }),
     [columnFormats, columns, fkLabels, locale, translateFn],
   )
-  const rawPlan = React.useMemo(() => buildChartRenderPlan(spec, rows), [rows, spec])
+  const rawPlan = React.useMemo(() => buildChartRenderPlan(spec, rows, { groupBy }), [groupBy, rows, spec])
   const plan = React.useMemo(() => {
     if (!columns || columns.length === 0) return rawPlan
     return formatChartRenderPlan(rawPlan, rows, spec, {
@@ -266,6 +268,16 @@ export function ReportChart({
       return Number.isFinite(value) ? compactNumber.format(value) : String(value)
     },
     [columnFormats, compactNumber, locale, sharedYColumn, translateFn],
+  )
+
+  /** Compact tick label of any column (the scatter X axis has its own column). */
+  const compactAxisValue = React.useCallback(
+    (value: number, key: string) => {
+      const column = findColumn(columns, key)
+      if (!column) return Number.isFinite(value) ? compactNumber.format(value) : String(value)
+      return formatReportValue(value, column, { locale, translate: translateFn, override: { ...(columnFormats?.[key] ?? {}), compact: true } })
+    },
+    [columnFormats, columns, compactNumber, locale, translateFn],
   )
 
   const emptyCopy = emptyMessage ?? (translate ? translate('reports.chart.empty', 'No data to chart yet.') : 'No data to chart yet.')
@@ -308,11 +320,12 @@ export function ReportChart({
     : []
 
   if (plan.kind === 'pie' || plan.kind === 'donut') {
-    const Wrapper = plan.kind === 'pie' ? PieChart : DonutChart
+    // `PieChart` draws a donut unless told otherwise, so the variant is explicit.
     return (
       <div className={className}>
         {heading}
-        <Wrapper
+        <PieChart
+          variant={plan.kind}
           data={plan.data}
           colors={paletteColors}
           emptyMessage={emptyCopy}
@@ -337,6 +350,11 @@ export function ReportChart({
           yField={plan.yField}
           emptyMessage={emptyCopy}
           valueFormatter={valueFormatter}
+          xValueFormatter={(value: number) => formatValue(value, plan.xField)}
+          xTickFormatter={(value: number) => compactAxisValue(value, plan.xField)}
+          yTickFormatter={axisFormatter}
+          xAxisLabel={spec.xAxisLabel?.trim() || undefined}
+          yAxisLabel={spec.yAxisLabel?.trim() || undefined}
           showLegend={plan.showLegend}
         />
       </div>

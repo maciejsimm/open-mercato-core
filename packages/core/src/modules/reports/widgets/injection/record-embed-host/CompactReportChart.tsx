@@ -67,6 +67,7 @@ export function CompactReportChart({ rows, total, meta, definition, viewHref }: 
       {definition?.type === 'chart' && definition.chart && rows.length > 0 ? (
         <ReportChart
           spec={definition.chart}
+          groupBy={definition.groupBy}
           rows={rows}
           columns={meta.columns}
           columnFormats={definition.columnFormats}

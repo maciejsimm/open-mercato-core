@@ -323,6 +323,21 @@ describe('reportDefinitionSchema (chart)', () => {
     ).toBe(false)
   })
 
+  test('a scatter may put a measure on X (one point per group); a bar may not', () => {
+    const scatter = {
+      type: 'chart',
+      chart: { type: 'scatter', xField: 'deals', yFields: ['value'] },
+      groupBy: ['source'],
+      measures: [
+        { field: 'id', aggregation: 'count', alias: 'deals' },
+        { field: 'amount', aggregation: 'sum', alias: 'value' },
+      ],
+    }
+    expect(reportDefinitionSchema.safeParse(scatter).success).toBe(true)
+    expect(reportDefinitionSchema.safeParse({ ...scatter, chart: { ...scatter.chart, type: 'bar' } }).success).toBe(false)
+    expect(reportDefinitionSchema.safeParse({ ...scatter, chart: { ...scatter.chart, xField: 'unknown' } }).success).toBe(false)
+  })
+
   test('rejects chart whose xField is not in declared groupBy', () => {
     expect(
       reportDefinitionSchema.safeParse({

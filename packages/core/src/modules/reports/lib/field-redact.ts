@@ -119,7 +119,8 @@ export function collectReferencedFieldPaths(def: ReportDefinition): string[] {
       out.add(def.value.field)
       break
     case 'chart':
-      if (def.chart?.xField) out.add(def.chart.xField)
+      // With groupBy the X field is a group key, or a measure alias on a scatter (not a dataset field).
+      if (def.chart?.xField && !def.groupBy?.length) out.add(def.chart.xField)
       if (def.groupBy) for (const g of def.groupBy) out.add(g)
       collectMeasureFieldRefs(def.measures, out)
       // yFields are measure aliases (not dataset fields) — the underlying

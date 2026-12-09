@@ -202,10 +202,15 @@ export function buildComboSeries(
 export type ChartRenderPlan =
   | { kind: 'bar' | 'line' | 'area'; index: string; categories: string[]; data: Row[]; stacked?: boolean; showLegend?: boolean }
   | { kind: 'pie' | 'donut'; data: Array<{ name: string; value: number }>; showLegend?: boolean }
-  | { kind: 'scatter'; xField: string; yField: string; series: Array<{ name: string; data: Row[] }>; showLegend?: boolean }
+  | { kind: 'scatter'; xField: string; yField: string; series: Array<{ name: string; data: Row[] }>; showLegend?: boolean; groupKey?: string }
   | { kind: 'combo'; index: string; data: Row[]; series: Array<{ key: string; label: string; kind: 'bar' | 'line' | 'area'; stackId?: string }>; showLegend?: boolean }
 
-export function buildChartRenderPlan(spec: ChartSpec, rows: readonly Row[]): ChartRenderPlan {
+export type ChartRenderPlanOptions = {
+  /** The report's group keys. A scatter whose X is a measure plots one point per group, one series per group value. */
+  groupBy?: readonly string[]
+}
+
+export function buildChartRenderPlan(spec: ChartSpec, rows: readonly Row[], options?: ChartRenderPlanOptions): ChartRenderPlan {
   if (spec.type === 'pie' || spec.type === 'donut') {
     return {
       kind: spec.type,
@@ -214,12 +219,14 @@ export function buildChartRenderPlan(spec: ChartSpec, rows: readonly Row[]): Cha
     }
   }
   if (spec.type === 'scatter') {
+    const groupKey = options?.groupBy?.find((key) => key !== spec.xField)
     return {
       kind: 'scatter',
       xField: spec.xField,
       yField: spec.yFields[0] ?? '',
-      series: buildScatterChartData(spec, rows),
+      series: buildScatterChartData(spec, rows, { groupKey }),
       showLegend: spec.showLegend,
+      ...(groupKey ? { groupKey } : {}),
     }
   }
   if (spec.type === 'combo') {
@@ -331,8 +338,9 @@ export function limitChartYFields(type: ChartType, yFields: readonly string[], a
  * field must be one of its keys (the server validator rejects anything else),
  * so a stale X field falls back to the first group key.
  */
-export function resolveChartXField(xField: string, groupBy: readonly string[]): string {
+export function resolveChartXField(xField: string, groupBy: readonly string[], measureAliases: readonly string[] = []): string {
   if (groupBy.length === 0) return xField
+  if (measureAliases.includes(xField)) return xField
   return groupBy.includes(xField) ? xField : groupBy[0]
 }
 
@@ -382,7 +390,17 @@ export function formatChartRenderPlan(
     return valueKey ? { ...plan, data } : plan
   }
   if (plan.kind === 'scatter') {
-    return { ...plan, series: plan.series.map((s) => ({ ...s, name: s.name === plan.yField ? seriesLabel(s.name) || s.name : s.name })) }
+    const groupKey = plan.groupKey
+    // A series per group is named by its group value: show the value's label (dictionary entry, FK name).
+    const groupLabel = (name: string): string => {
+      if (!groupKey || !formatValue) return name
+      const row = rows.find((r) => String(readFieldValue(r, groupKey) ?? '∅') === name)
+      return row ? formatValue(readFieldValue(row, groupKey), groupKey, row) || name : name
+    }
+    return {
+      ...plan,
+      series: plan.series.map((s) => ({ ...s, name: s.name === plan.yField ? seriesLabel(s.name) || s.name : groupLabel(s.name) })),
+    }
   }
   if (plan.kind === 'combo') {
     const data = plan.data.map((row, idx) => ({
