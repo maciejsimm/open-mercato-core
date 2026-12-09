@@ -251,6 +251,82 @@ function aggregatorMeasures(req: Pick<AggregateRequest, 'measures'>): Aggregator
   return req.measures.map((measure) => ({ field: measure.field ?? '', aggregation: measure.fn, alias: measure.alias }))
 }
 
+/** Number of leading group keys a ROLLUP row keeps (detail: all, grand total: none). */
+function keptKeys(row: Row, keyCount: number): number {
+  const level = row._level
+  if (level === 0) return keyCount
+  if (level === -1) return 0
+  return Number(level)
+}
+
+function compareNullsLast(left: unknown, right: unknown, dir: 'asc' | 'desc'): number {
+  if (left === right) return 0
+  if (left === null || left === undefined) return 1
+  if (right === null || right === undefined) return -1
+  const cmp = typeof left === 'number' && typeof right === 'number' ? (left < right ? -1 : 1) : String(left).localeCompare(String(right))
+  return dir === 'desc' ? -cmp : cmp
+}
+
+/**
+ * GROUP BY ROLLUP over in-memory rows, matching the SQL engine: subtotals and
+ * the grand total aggregate every filtered row (not only the shown groups),
+ * HAVING applies to every row, rows are ordered group by group (a subtotal
+ * follows its groups, the grand total comes last; a sort only sets the
+ * direction of each group key), and the limit counts detail rows only. A
+ * subtotal stays when one of its detail rows stays.
+ */
+function rollupSnapshotRows(
+  projected: readonly Row[],
+  aliases: string[],
+  measures: AggregatorMeasure[],
+  sort: readonly { alias: string; dir: 'asc' | 'desc' }[],
+  passesHaving: (row: Row) => boolean,
+  limit: number,
+): Pick<AggregateResponse, 'rows' | 'groupCount' | 'truncatedGroups'> {
+  const all: Row[] = []
+  for (let kept = aliases.length; kept >= 0; kept--) {
+    const prefix = aliases.slice(0, kept)
+    const rows = prefix.length ? aggregateGroupBy({ rows: projected as Row[], groupBy: prefix, measures }) : [aggregateSummary({ rows: projected as Row[], measures })]
+    for (const row of rows) {
+      const out: Row = { ...row, _level: kept === aliases.length ? 0 : kept === 0 ? -1 : kept }
+      for (const alias of aliases.slice(kept)) out[alias] = null
+      all.push(out)
+    }
+  }
+  const directions = aliases.map((alias) => sort.find((entry) => entry.alias === alias)?.dir ?? 'asc')
+  const ordered = all.filter(passesHaving).sort((a, b) => {
+    const keptA = keptKeys(a, aliases.length)
+    const keptB = keptKeys(b, aliases.length)
+    for (let index = 0; index < aliases.length; index++) {
+      const rolledA = index >= keptA
+      const rolledB = index >= keptB
+      if (rolledA !== rolledB) return rolledA ? 1 : -1
+      if (rolledA) continue
+      const cmp = compareNullsLast(a[aliases[index]], b[aliases[index]], directions[index])
+      if (cmp !== 0) return cmp
+    }
+    return 0
+  })
+  const prefixKey = (row: Row, length: number) => JSON.stringify(aliases.slice(0, length).map((alias) => row[alias] ?? null))
+  const shownDetails: Row[] = []
+  let details = 0
+  for (const row of ordered) {
+    if (row._level !== 0) continue
+    details += 1
+    if (details <= limit) shownDetails.push(row)
+  }
+  const shownPrefixes = new Set<string>()
+  for (const row of shownDetails) for (let length = 1; length < aliases.length; length++) shownPrefixes.add(`${length}:${prefixKey(row, length)}`)
+  const shown = new Set(shownDetails)
+  const rows = ordered.filter((row) => {
+    if (row._level === 0) return shown.has(row)
+    if (row._level === -1) return true
+    const length = keptKeys(row, aliases.length)
+    return shownPrefixes.has(`${length}:${prefixKey(row, length)}`)
+  })
+  return { rows, groupCount: details, truncatedGroups: details > limit }
+}
+
 /** Pure core: filters, date buckets, GROUP BY (+ ROLLUP), HAVING, sort and limit over in-memory rows. */
 export function aggregateSnapshotRows(rows: readonly Row[], req: AggregateRequest, now: Date = new Date(), maxGroups = Number.POSITIVE_INFINITY): AggregateResponse {
   assertSupported(req)
@@ -267,33 +343,19 @@ export function aggregateSnapshotRows(rows: readonly Row[], req: AggregateReques
   })
   const measures = aggregatorMeasures(req)
   const aliases = req.dimensions.map((dimension) => dimension.alias)
-  let groups: Row[] = aliases.length ? aggregateGroupBy({ rows: projected, groupBy: aliases, measures }) : [aggregateSummary({ rows: projected, measures })]
-  if (req.having?.length) {
-    const kindOfAlias = (alias: string) => (req.measures.some((measure) => measure.alias === alias) ? 'float' : kindOf(alias))
-    groups = groups.filter((row) => rowMatchesFilters(row, req.having ?? [], { now, timezone: req.timezone, kindOf: kindOfAlias }))
+  const kindOfAlias = (alias: string) => (req.measures.some((measure) => measure.alias === alias) ? 'float' : kindOf(alias))
+  const passesHaving = (row: Row) => !req.having?.length || rowMatchesFilters(row, req.having, { now, timezone: req.timezone, kindOf: kindOfAlias })
+  const limit = Math.min(typeof req.limit === 'number' && req.limit > 0 ? req.limit : Number.POSITIVE_INFINITY, maxGroups)
+  if (req.rollup && aliases.length) {
+    const rolled = rollupSnapshotRows(projected, aliases, measures, req.sort ?? [], passesHaving, limit)
+    return { ...rolled, mode: req.sampleRows ? 'sample' : 'full' }
   }
+  let groups: Row[] = aliases.length ? aggregateGroupBy({ rows: projected, groupBy: aliases, measures }) : [aggregateSummary({ rows: projected, measures })]
+  if (req.having?.length) groups = groups.filter(passesHaving)
   groups = sortRowsBy(groups, req.sort ?? [])
   const groupCount = groups.length
-  const limit = Math.min(typeof req.limit === 'number' && req.limit > 0 ? req.limit : Number.POSITIVE_INFINITY, maxGroups)
   const truncatedGroups = groups.length > limit
   if (truncatedGroups) groups = groups.slice(0, limit)
-  if (req.rollup && aliases.length) {
-    const allowed = new Set(groups.map((row) => JSON.stringify(aliases.map((alias) => row[alias] ?? null))))
-    const kept = projected.filter((row) => allowed.has(JSON.stringify(aliases.map((alias) => row[alias] ?? null))))
-    const detail = groups.map((row) => ({ ...row, _level: 0 }))
-    const subtotals: Row[] = []
-    for (let level = aliases.length - 1; level >= 1; level--) {
-      const prefix = aliases.slice(0, level)
-      for (const row of aggregateGroupBy({ rows: kept, groupBy: prefix, measures })) {
-        const subtotal: Row = { ...row, _level: level }
-        for (const alias of aliases.slice(level)) subtotal[alias] = null
-        subtotals.push(subtotal)
-      }
-    }
-    const total: Row = { ...aggregateSummary({ rows: kept, measures }), _level: -1 }
-    for (const alias of aliases) total[alias] = null
-    groups = [...detail, ...subtotals, total]
-  }
   return { rows: groups, groupCount, truncatedGroups, mode: req.sampleRows ? 'sample' : 'full' }
 }
 

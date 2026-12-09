@@ -224,6 +224,52 @@ describe('in-memory snapshot engine', () => {
     expect(rolled.rows.filter((row) => row._level === 1).map((row) => [row.stage, row.pipeline])).toEqual(expect.arrayContaining([['open', 330], ['won', 130]]))
   })
 
+  describe('rollup matches the SQL engine', () => {
+    const dims = [{ field: 'stage', alias: 'stage' }, { field: 'snapshot_at', alias: 'snapshot_at', granularity: 'week' as const }]
+    const view = (rows: Array<Record<string, unknown>>) => rows.map((row) => [row._level, row.stage, row.snapshot_at, row.pipeline])
+
+    test('totals cover every row when the limit cuts detail rows', () => {
+      const out = aggregateSnapshotRows(STORED, request({ dimensions: dims, rollup: true, limit: 2 }))
+      expect(view(out.rows)).toEqual([
+        [0, 'open', '2026-11-02', 100],
+        [0, 'open', '2026-11-09', 140],
+        [1, 'open', null, 330],
+        [-1, null, null, 460],
+      ])
+      expect(out.truncatedGroups).toBe(true)
+      expect(out.groupCount).toBe(5)
+    })
+
+    test('a subtotal follows its groups and a sort sets the key direction', () => {
+      const out = aggregateSnapshotRows(STORED, request({ dimensions: dims, rollup: true, sort: [{ alias: 'stage', dir: 'desc' }] }))
+      expect(view(out.rows)).toEqual([
+        [0, 'won', '2026-11-02', 50],
+        [0, 'won', '2026-11-09', 80],
+        [1, 'won', null, 130],
+        [0, 'open', '2026-11-02', 100],
+        [0, 'open', '2026-11-09', 140],
+        [0, 'open', '2026-11-16', 90],
+        [1, 'open', null, 330],
+        [-1, null, null, 460],
+      ])
+      expect(out.truncatedGroups).toBe(false)
+    })
+
+    test('having filters rows but totals still aggregate every row', () => {
+      const out = aggregateSnapshotRows(STORED, request({
+        dimensions: dims,
+        rollup: true,
+        having: [{ kind: 'literal', field: 'pipeline', op: 'gte', value: 100 }],
+      }))
+      expect(view(out.rows)).toEqual([
+        [0, 'open', '2026-11-02', 100],
+        [0, 'open', '2026-11-09', 140],
+        [1, 'open', null, 330],
+        [-1, null, null, 460],
+      ])
+    })
+  })
+
   test('summary without dimensions', () => {
     const out = aggregateSnapshotRows(STORED, request({ dimensions: [], measures: [{ field: 'deals', fn: 'max', alias: 'peak' }] }))
     expect(out.rows).toEqual([{ peak: 3 }])
