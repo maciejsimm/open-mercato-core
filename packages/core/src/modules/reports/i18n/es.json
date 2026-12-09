@@ -688,6 +688,7 @@
   "reports.embed.placement.sidebar": "Barra lateral",
   "reports.embed.placement.tab": "Pestaña de análisis",
   "reports.embed.refresh": "Actualizar",
+  "reports.embed.rowsShown": "Se muestran {shown} de {total} filas.",
   "reports.embed.size.compact": "Compacto",
   "reports.embed.size.normal": "Normal",
   "reports.embed.size.tall": "Alto",

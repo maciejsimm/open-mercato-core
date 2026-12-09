@@ -1068,14 +1068,18 @@ async function executeReportRows(
     const warnings = indexWarnings(definition, input.dataset)
     const duration_ms = Date.now() - started
     const cap = readMaxGroups()
-    profiler.end({ rows: rows.length, groups: aggregate.groupCount, truncated: aggregate.truncatedGroups })
+    // Only the max-groups cap cuts a result short. A limit the report asks for
+    // (top N) or the preview adds (first rows) is the shape asked for, not a cut.
+    const ownLimit = typeof shape.limit === 'number' && shape.limit > 0 ? shape.limit : undefined
+    const truncated = aggregate.truncatedGroups && (ownLimit === undefined || ownLimit >= cap)
+    profiler.end({ rows: rows.length, groups: aggregate.groupCount, truncated })
     return {
       mode: 'sync',
       rows,
       total: rows.length,
       meta: {
         duration_ms,
-        truncated: aggregate.truncatedGroups,
+        truncated,
         cap,
         fields: outFields,
         columns,

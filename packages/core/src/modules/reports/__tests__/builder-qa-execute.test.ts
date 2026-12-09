@@ -147,3 +147,34 @@ describe('BUILDER-09: ROLLUP totals over a currency group key are flagged as mix
     expect(column?.currencyField).toBe('value_currency')
   })
 })
+
+describe('truncated flags only the max-groups cap', () => {
+  const grouped = (over: Partial<Extract<ReportDefinition, { type: 'grouped' }>> = {}): Extract<ReportDefinition, { type: 'grouped' }> => ({
+    type: 'grouped',
+    fields: [],
+    groupBy: ['status'],
+    measures: [{ field: 'id', aggregation: 'count', alias: 'n' }],
+    filters: [],
+    sort: [],
+    ...over,
+  })
+  const moreGroupsThanAsked = () =>
+    runAggregateMock.mockResolvedValue({
+      mode: 'sync',
+      rows: [{ status: 'open', n: 3 }, { status: 'won', n: 2 }],
+      groupCount: 2,
+      truncatedGroups: true,
+    })
+
+  test('a top-N limit (or the preview limit) is not a truncation', async () => {
+    moreGroupsThanAsked()
+    const out = await run(grouped({ limit: 2 }))
+    expect(out.meta.truncated).toBe(false)
+  })
+
+  test('without a limit, hitting the cap is a truncation', async () => {
+    moreGroupsThanAsked()
+    const out = await run(grouped())
+    expect(out.meta.truncated).toBe(true)
+  })
+})

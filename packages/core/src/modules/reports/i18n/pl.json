@@ -688,6 +688,7 @@
   "reports.embed.placement.sidebar": "Panel boczny",
   "reports.embed.placement.tab": "Zakładka analityki",
   "reports.embed.refresh": "Odśwież",
+  "reports.embed.rowsShown": "Pokazano {shown} z {total} wierszy.",
   "reports.embed.size.compact": "Kompaktowy",
   "reports.embed.size.normal": "Normalny",
   "reports.embed.size.tall": "Wysoki",

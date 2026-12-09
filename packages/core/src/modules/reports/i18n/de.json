@@ -688,6 +688,7 @@
   "reports.embed.placement.sidebar": "Seitenleiste",
   "reports.embed.placement.tab": "Analyse-Tab",
   "reports.embed.refresh": "Aktualisieren",
+  "reports.embed.rowsShown": "{shown} von {total} Zeilen angezeigt.",
   "reports.embed.size.compact": "Kompakt",
   "reports.embed.size.normal": "Normal",
   "reports.embed.size.tall": "Hoch",

@@ -445,7 +445,7 @@ describe('SQL aggregation — executor contract', () => {
     limit: 1,
   }
 
-  test('aggregated runs never page the query engine and report group truncation', async () => {
+  test('aggregated runs never page the query engine; a report limit is not a truncation', async () => {
     const { engine, calls } = mockEngine([], 0)
     const rows = [{ status: 'active', id: 'a' }, { status: 'lead', id: 'b' }]
     const out = await executeReport(engine, {
@@ -460,7 +460,7 @@ describe('SQL aggregation — executor contract', () => {
     })
     expect(calls).toHaveLength(0)
     expect(out.rows).toHaveLength(1)
-    expect(out.meta.truncated).toBe(true)
+    expect(out.meta.truncated).toBe(false)
     expect(out.meta.groupCount).toBe(1)
     const request = memoryAggregateCalls[memoryAggregateCalls.length - 1]
     expect(request.tenantId).toBe('t1')

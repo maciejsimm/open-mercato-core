@@ -688,6 +688,7 @@
   "reports.embed.placement.sidebar": "사이드바",
   "reports.embed.placement.tab": "분석 탭",
   "reports.embed.refresh": "새로 고침",
+  "reports.embed.rowsShown": "{total}개 행 중 {shown}개 표시.",
   "reports.embed.size.compact": "작게",
   "reports.embed.size.normal": "보통",
   "reports.embed.size.tall": "크게",

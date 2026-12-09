@@ -688,6 +688,7 @@
   "reports.embed.placement.sidebar": "Sidebar",
   "reports.embed.placement.tab": "Analytics tab",
   "reports.embed.refresh": "Refresh",
+  "reports.embed.rowsShown": "Showing {shown} of {total} rows.",
   "reports.embed.size.compact": "Compact",
   "reports.embed.size.normal": "Normal",
   "reports.embed.size.tall": "Tall",

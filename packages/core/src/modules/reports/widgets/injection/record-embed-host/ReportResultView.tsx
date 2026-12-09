@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { ReportColumnDescriptor, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
-import { columnHeaderLabel, findColumn, formatReportValue } from '../../../lib/format'
+import { columnHeaderLabel, findColumn, formatReportValue, rollupCellLabel } from '../../../lib/format'
 import { ReportChart } from '../../ReportChart'
 import { TruncationNotice } from '../../TruncationNotice'
 import { readFkLabels } from '../../run-result'
@@ -104,6 +104,8 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
   }
 
   const keys = resolveColumnKeys(rows, meta)
+  const groupKeys = definition?.type === 'grouped' ? definition.groupBy : []
+  const translate = (labelKey: string, fallback: string) => t(labelKey, fallback)
 
   if (!preferTable && definition?.type === 'summary' && rows.length === 1) {
     const row = rows[0]
@@ -138,24 +140,46 @@ function ReportResultBody({ rows, meta, definition, preferTable, maxRows = 25, o
           </tr>
         </thead>
         <tbody>
-          {rows.slice(0, maxRows).map((row, idx) => (
-            <tr
-              key={idx}
-              className={onDrillRow ? 'cursor-pointer border-b border-border/60 last:border-b-0 hover:bg-muted/50' : 'border-b border-border/60 last:border-b-0'}
-              onClick={onDrillRow ? () => onDrillRow(row) : undefined}
-            >
-              {keys.map((key) => (
-                <td key={key} className={`px-3 py-1.5 align-top ${toneClass(tones.get(key), row[key])}`.trim()}>{format(row[key], key, row)}</td>
-              ))}
-            </tr>
-          ))}
+          {visibleRows(rows, maxRows).map((row, idx) => {
+            const isRollup = typeof row._level === 'number' && row._level !== 0
+            return (
+              <tr
+                key={idx}
+                className={[
+                  'border-b border-border/60 last:border-b-0',
+                  onDrillRow ? 'cursor-pointer hover:bg-muted/50' : '',
+                  isRollup ? 'bg-muted/50 font-medium' : '',
+                ].filter(Boolean).join(' ')}
+                onClick={onDrillRow ? () => onDrillRow(row) : undefined}
+              >
+                {keys.map((key) => (
+                  <td key={key} className={`px-3 py-1.5 align-top ${toneClass(tones.get(key), row[key])}`.trim()}>
+                    {rollupCellLabel(row, groupKeys, key, translate) ?? format(row[key], key, row)}
+                  </td>
+                ))}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
+      {rows.length > maxRows ? (
+        <p className="px-3 pt-1.5 text-xs text-muted-foreground" data-testid="reports-rows-shown">
+          {t('reports.embed.rowsShown', 'Showing {shown} of {total} rows.', { shown: Math.max(0, maxRows), total: rows.length })}
+        </p>
+      ) : null}
     </div>
   )
 }
 
 export default ReportResultView
+
+/** The first `maxRows` rows; a grand total cut off by the slice stays as the last row. */
+export function visibleRows(rows: Record<string, unknown>[], maxRows: number): Record<string, unknown>[] {
+  if (rows.length <= maxRows) return rows
+  const total = rows.find((row) => row._level === -1)
+  if (!total || maxRows < 1) return rows.slice(0, maxRows)
+  return [...rows.slice(0, maxRows - 1).filter((row) => row !== total), total]
+}
 
 function toneClass(format: Parameters<typeof cellTone>[0], value: unknown): string {
   const tone = cellTone(format, value)

@@ -30,7 +30,7 @@ jest.mock('next/navigation', () => ({
 }))
 
 import { ResultTable } from '../backend/reports/[id]/components/ResultView'
-import { ReportResultView } from '../widgets/injection/record-embed-host/ReportResultView'
+import { ReportResultView, visibleRows } from '../widgets/injection/record-embed-host/ReportResultView'
 import { buildRunRequestBody, showRecordsDrill } from '../backend/reports/[id]/components/authoring-helpers'
 import { defaultDefinition, type BuilderDefinition } from '../lib/definition-migrate'
 import ReportBuilderPage from '../backend/reports/[id]/page'
@@ -159,6 +159,34 @@ describe('embed result view tones', () => {
     const cells = screen.getAllByRole('cell').filter((cell) => cell.textContent && /\d/.test(cell.textContent))
     expect(cells[0].className).toContain('bg-status-success-bg')
     expect(cells[1].className).toContain('bg-status-error-bg')
+  })
+})
+
+describe('embed result view totals', () => {
+  const definition = { type: 'grouped' as const, fields: [], groupBy: ['region', 'status'], measures: [{ field: 'amount', aggregation: 'sum' as const }], filters: [], sort: [] }
+  const rows = [
+    { region: 'EU', status: 'open', sum_amount: 2, _level: 0 },
+    { region: 'EU', status: null, sum_amount: 2, _level: 1 },
+    { region: null, status: null, sum_amount: 2, _level: -1 },
+  ]
+
+  it('labels subtotal and grand total rows', () => {
+    renderWithProviders(<ReportResultView rows={rows} meta={{ fields: ['region', 'status', 'sum_amount'] }} definition={definition} />)
+    expect(screen.getByText('Subtotal')).toBeTruthy()
+    expect(screen.getByText('Grand total')).toBeTruthy()
+    expect(screen.getByText('Grand total').closest('tr')?.className).toContain('font-medium')
+  })
+
+  it('says how many rows a cut table shows', () => {
+    renderWithProviders(<ReportResultView rows={rows} meta={{ fields: ['region', 'status', 'sum_amount'] }} definition={definition} maxRows={2} />)
+    expect(screen.getByTestId('reports-rows-shown').textContent).toBe('Showing 2 of 3 rows.')
+    expect(screen.getByText('Grand total')).toBeTruthy()
+  })
+
+  it('keeps the grand total when rows are cut at maxRows', () => {
+    expect(visibleRows(rows, 2)).toEqual([rows[0], rows[2]])
+    expect(visibleRows(rows, 5)).toEqual(rows)
+    expect(visibleRows(rows.slice(0, 2), 1)).toEqual([rows[0]])
   })
 })
 
