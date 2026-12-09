@@ -313,6 +313,8 @@
   "reports.dashboards.detail.tiles.saveToRender": "Guarda el panel para mostrar este mosaico.",
   "reports.dashboards.detail.tiles.title": "Título del mosaico",
   "reports.dashboards.detail.tiles.untitled": "Mosaico sin título",
+  "reports.dashboards.gauge.aboveMax": "Por encima del máximo de la escala",
+  "reports.dashboards.gauge.belowMin": "Por debajo del mínimo de la escala",
   "reports.dashboards.list.actions.delete": "Eliminar",
   "reports.dashboards.list.actions.move": "Mover…",
   "reports.dashboards.list.actions.new": "Nuevo panel",

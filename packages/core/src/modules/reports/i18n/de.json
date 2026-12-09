@@ -313,6 +313,8 @@
   "reports.dashboards.detail.tiles.saveToRender": "Speichern Sie das Dashboard, um diese Kachel anzuzeigen.",
   "reports.dashboards.detail.tiles.title": "Kacheltitel",
   "reports.dashboards.detail.tiles.untitled": "Kachel ohne Titel",
+  "reports.dashboards.gauge.aboveMax": "Über dem Skalenmaximum",
+  "reports.dashboards.gauge.belowMin": "Unter dem Skalenminimum",
   "reports.dashboards.list.actions.delete": "Löschen",
   "reports.dashboards.list.actions.move": "Verschieben…",
   "reports.dashboards.list.actions.new": "Neues Dashboard",

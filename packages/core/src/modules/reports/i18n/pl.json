@@ -313,6 +313,8 @@
   "reports.dashboards.detail.tiles.saveToRender": "Zapisz pulpit, aby wyświetlić ten kafelek.",
   "reports.dashboards.detail.tiles.title": "Tytuł kafelka",
   "reports.dashboards.detail.tiles.untitled": "Kafelek bez tytułu",
+  "reports.dashboards.gauge.aboveMax": "Powyżej maksimum skali",
+  "reports.dashboards.gauge.belowMin": "Poniżej minimum skali",
   "reports.dashboards.list.actions.delete": "Usuń",
   "reports.dashboards.list.actions.move": "Przenieś…",
   "reports.dashboards.list.actions.new": "Nowy pulpit",

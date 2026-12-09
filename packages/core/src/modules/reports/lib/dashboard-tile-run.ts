@@ -22,11 +22,13 @@ import {
   buildSingleMeasureDefinition,
   computeDelta,
   gaugeFraction,
+  gaugeSegments,
   readMeasureValue,
   resolveMetricTarget,
   resolveTone,
   shiftDateFilters,
   type DashboardTone,
+  type GaugeSegment,
   type MetricComparison,
 } from './dashboard-tiles'
 import { assertViewerFieldAcl } from './dashboard-run-as'
@@ -61,6 +63,8 @@ export type GaugeTileResult = {
   max: number
   fraction: number
   tone: DashboardTone
+  /** The dial's coloured bands (additive; absent in results stored before it existed). */
+  segments?: GaugeSegment[]
 }
 
 export type RecordListTileResult = {
@@ -309,7 +313,7 @@ async function runMeasureTile(
       meta: { ...current.result.meta, tier: ctx.tier },
       asOf,
       materialized: false,
-      gauge: { value, min: gauge.min, max: gauge.max, fraction: gaugeFraction(value, gauge.min, gauge.max), tone: resolveTone(value, gauge.bands) },
+      gauge: { value, min: gauge.min, max: gauge.max, fraction: gaugeFraction(value, gauge.min, gauge.max), tone: resolveTone(value, gauge.bands), segments: gaugeSegments(gauge.min, gauge.max, gauge.bands) },
     }
   }
 

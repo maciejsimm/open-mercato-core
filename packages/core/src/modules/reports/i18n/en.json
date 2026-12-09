@@ -313,6 +313,8 @@
   "reports.dashboards.detail.tiles.saveToRender": "Save the dashboard to render this tile.",
   "reports.dashboards.detail.tiles.title": "Tile title",
   "reports.dashboards.detail.tiles.untitled": "Untitled tile",
+  "reports.dashboards.gauge.aboveMax": "Above the dial maximum",
+  "reports.dashboards.gauge.belowMin": "Below the dial minimum",
   "reports.dashboards.list.actions.delete": "Delete",
   "reports.dashboards.list.actions.move": "Move…",
   "reports.dashboards.list.actions.new": "New dashboard",

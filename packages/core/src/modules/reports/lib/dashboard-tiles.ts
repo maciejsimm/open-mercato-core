@@ -104,6 +104,39 @@ export function gaugeFraction(value: number | null, min: number, max: number): n
   return Math.min(1, Math.max(0, (value - min) / (max - min)))
 }
 
+/** One coloured band of a gauge dial, as fractions (0..1) of the arc, with the band's upper value. */
+export type GaugeSegment = { from: number; to: number; upTo: number; tone: DashboardTone }
+
+/**
+ * The gauge dial split into its bands, in order. Each band runs from the end of
+ * the previous one to its `upTo` (the last, `upTo: null`, to `max`), clamped to
+ * `min..max`; a range the bands leave uncovered is neutral. Without bands the
+ * dial is one neutral segment.
+ */
+export function gaugeSegments(min: number, max: number, bands: readonly Threshold[] | undefined): GaugeSegment[] {
+  if (!(max > min)) return []
+  const span = max - min
+  const toFraction = (value: number) => Math.min(1, Math.max(0, (value - min) / span))
+  const ordered = [...(bands ?? [])].sort((a, b) => {
+    if (a.upTo === null) return 1
+    if (b.upTo === null) return -1
+    return a.upTo - b.upTo
+  })
+  const segments: GaugeSegment[] = []
+  let from = 0
+  for (const band of ordered) {
+    const upTo = band.upTo === null ? max : Math.min(max, band.upTo)
+    const to = toFraction(upTo)
+    if (to > from) {
+      segments.push({ from, to, upTo, tone: band.tone })
+      from = to
+    }
+    if (from >= 1) break
+  }
+  if (from < 1) segments.push({ from, to: 1, upTo: max, tone: 'neutral' })
+  return segments
+}
+
 // ---------- Period shift (metric comparison) ----------
 
 export type IsoRange = { from: string; to: string }

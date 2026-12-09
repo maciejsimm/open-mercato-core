@@ -313,6 +313,8 @@
   "reports.dashboards.detail.tiles.saveToRender": "이 타일을 표시하려면 대시보드를 저장하세요.",
   "reports.dashboards.detail.tiles.title": "타일 제목",
   "reports.dashboards.detail.tiles.untitled": "제목 없는 타일",
+  "reports.dashboards.gauge.aboveMax": "눈금 최댓값 초과",
+  "reports.dashboards.gauge.belowMin": "눈금 최솟값 미만",
   "reports.dashboards.list.actions.delete": "삭제",
   "reports.dashboards.list.actions.move": "이동…",
   "reports.dashboards.list.actions.new": "새 대시보드",

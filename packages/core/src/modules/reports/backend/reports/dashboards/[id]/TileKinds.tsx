@@ -4,7 +4,7 @@ import * as React from 'react'
 import Link from 'next/link'
 import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { parseMarkdown, type MarkdownInline } from '../../../../lib/markdown'
-import type { DashboardTone } from '../../../../lib/dashboard-tiles'
+import type { DashboardTone, GaugeSegment } from '../../../../lib/dashboard-tiles'
 
 export type MetricView = {
   value: number | null
@@ -18,7 +18,7 @@ export type MetricView = {
   ratio: number | null
 }
 
-export type GaugeView = { value: number | null; min: number; max: number; fraction: number; tone: DashboardTone }
+export type GaugeView = { value: number | null; min: number; max: number; fraction: number; tone: DashboardTone; segments?: GaugeSegment[] }
 
 const TONE_TEXT: Record<DashboardTone, string> = {
   success: 'text-status-success-text',
@@ -129,29 +129,84 @@ export function MetricTileView({ metric, onDrill }: { metric: MetricView; onDril
 }
 
 /** Half-circle gauge; the arc length encodes `fraction`, the tone colours it. */
+// Dial geometry in the SVG's own units: a half circle over the centre point.
+const GAUGE_CX = 50
+const GAUGE_CY = 48
+const GAUGE_R = 36
+const GAUGE_STROKE = 11
+/** Gap between bands, as a fraction of the dial. */
+const GAUGE_BAND_GAP = 0.006
+
+/** Point on the dial at `fraction` (0 = left end, 1 = right end) and `radius`. */
+function dialPoint(fraction: number, radius: number): { x: number; y: number } {
+  const angle = Math.PI * (1 - fraction)
+  return { x: GAUGE_CX + radius * Math.cos(angle), y: GAUGE_CY - radius * Math.sin(angle) }
+}
+
+function dialArc(from: number, to: number): string {
+  const start = dialPoint(from, GAUGE_R)
+  const end = dialPoint(to, GAUGE_R)
+  return `M${start.x.toFixed(2)} ${start.y.toFixed(2)} A${GAUGE_R} ${GAUGE_R} 0 0 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`
+}
+
+/**
+ * Gauge in the style of a CRM dashboard dial: the arc split into its coloured
+ * bands, a needle at the value (pinned to the end when the value is out of
+ * range), the band limits around the arc and the value under it.
+ */
 export function GaugeTileView({ gauge }: { gauge: GaugeView }) {
+  const t = useT()
   const format = useNumberFormat()
-  const radius = 40
-  const circumference = Math.PI * radius
+  const compact = React.useCallback((value: number) => format(value, { notation: 'compact', maximumFractionDigits: 1 }), [format])
+  const segments = gauge.segments?.length ? gauge.segments : [{ from: 0, to: 1, upTo: gauge.max, tone: 'neutral' as DashboardTone }]
+  const needle = gauge.value === null ? null : dialPoint(gauge.fraction, GAUGE_R - GAUGE_STROKE / 2 - 2)
+  const needleBase = gauge.value === null ? null : {
+    left: dialPoint(gauge.fraction - 0.5, 2.2),
+    right: dialPoint(gauge.fraction + 0.5, 2.2),
+  }
+  const outOfRange = gauge.value !== null && (gauge.value > gauge.max || gauge.value < gauge.min)
+  const limits = segments.slice(0, -1).map((segment) => ({ fraction: segment.to, value: segment.upTo }))
   return (
     <div className="flex h-full flex-col items-center justify-center gap-1">
-      <svg viewBox="0 0 100 56" className="w-full max-w-56" role="img" aria-label={format(gauge.value)}>
-        <path d="M10 50 A40 40 0 0 1 90 50" fill="none" stroke="currentColor" strokeWidth="10" className="text-muted" strokeLinecap="round" />
-        <path
-          d="M10 50 A40 40 0 0 1 90 50"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="10"
-          strokeLinecap="round"
-          className={TONE_ICON[gauge.tone]}
-          strokeDasharray={`${circumference * gauge.fraction} ${circumference}`}
-        />
+      <svg viewBox="0 0 100 60" className="w-full max-w-64" role="img" aria-label={format(gauge.value)}>
+        {segments.map((segment, index) => (
+          <path
+            key={index}
+            d={dialArc(segment.from + (index > 0 ? GAUGE_BAND_GAP / 2 : 0), segment.to - (index < segments.length - 1 ? GAUGE_BAND_GAP / 2 : 0))}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={GAUGE_STROKE}
+            className={segment.tone === 'neutral' ? 'text-muted' : TONE_ICON[segment.tone]}
+          />
+        ))}
+        {limits.map((limit, index) => {
+          const point = dialPoint(limit.fraction, GAUGE_R + GAUGE_STROKE / 2 + 4)
+          return (
+            <text key={index} x={point.x} y={point.y} textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground" style={{ fontSize: 4.2 }}>
+              {compact(limit.value)}
+            </text>
+          )
+        })}
+        {needle && needleBase ? (
+          <g className="text-foreground" data-testid="reports-gauge-needle">
+            <polygon
+              points={`${needle.x.toFixed(2)},${needle.y.toFixed(2)} ${needleBase.left.x.toFixed(2)},${needleBase.left.y.toFixed(2)} ${needleBase.right.x.toFixed(2)},${needleBase.right.y.toFixed(2)}`}
+              fill="currentColor"
+            />
+            <circle cx={GAUGE_CX} cy={GAUGE_CY} r={3.2} fill="currentColor" />
+          </g>
+        ) : null}
+        <text x={GAUGE_CX - GAUGE_R} y={GAUGE_CY + 8} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 4.2 }}>{compact(gauge.min)}</text>
+        <text x={GAUGE_CX + GAUGE_R} y={GAUGE_CY + 8} textAnchor="middle" className="fill-muted-foreground" style={{ fontSize: 4.2 }}>{compact(gauge.max)}</text>
       </svg>
-      <span className={`text-2xl font-semibold ${TONE_TEXT[gauge.tone]}`}>{format(gauge.value)}</span>
-      <span className="flex w-full max-w-56 justify-between text-xs text-muted-foreground">
-        <span>{format(gauge.min)}</span>
-        <span>{format(gauge.max)}</span>
-      </span>
+      <span className={`text-2xl font-semibold tabular-nums ${TONE_TEXT[gauge.tone]}`}>{format(gauge.value)}</span>
+      {outOfRange ? (
+        <span className="text-xs text-muted-foreground">
+          {gauge.value !== null && gauge.value > gauge.max
+            ? t('reports.dashboards.gauge.aboveMax', 'Above the dial maximum')
+            : t('reports.dashboards.gauge.belowMin', 'Below the dial minimum')}
+        </span>
+      ) : null}
     </div>
   )
 }

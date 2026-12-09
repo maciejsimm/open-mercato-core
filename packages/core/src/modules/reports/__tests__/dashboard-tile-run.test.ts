@@ -185,7 +185,18 @@ describe('runDashboardTile', () => {
     const runner = jest.fn(async () => ok([{ revenue: 75 }]))
     const tile = { id: 'tile_g', kind: 'gauge', reportId: REPORT_ID, x: 0, y: 0, w: 3, h: 3, mode: 'inline', gauge: { measure: 'revenue', min: 50, max: 100, bands: [{ upTo: 60, tone: 'error' }, { upTo: 80, tone: 'warning' }] } } as DashboardTileInput
     const result = await runDashboardTile(tile, context(runner))
-    expect(result.gauge).toEqual({ value: 75, min: 50, max: 100, fraction: 0.5, tone: 'warning' })
+    expect(result.gauge).toEqual({
+      value: 75,
+      min: 50,
+      max: 100,
+      fraction: 0.5,
+      tone: 'warning',
+      segments: [
+        { from: 0, to: 0.2, upTo: 60, tone: 'error' },
+        { from: 0.2, to: 0.6, upTo: 80, tone: 'warning' },
+        { from: 0.6, to: 1, upTo: 100, tone: 'neutral' },
+      ],
+    })
   })
 
   it('reports an unknown measure as a tile error', async () => {
