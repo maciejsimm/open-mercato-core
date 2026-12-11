@@ -257,13 +257,13 @@ test.describe('TC-REPORTS-033: reports AI tools', () => {
     const hosts = (await tool<{ hosts: Array<{ spotId: string }> }>('reports.list_record_embeds', {})).body.result!.hosts
     const spot = hosts.find((host) => host.spotId.startsWith('detail:customers.company'))!.spotId
     const title = `TC033 embed ${ctx.source}`
-    const embed = await mcpCall('reports.create_record_embed', { hostSpotId: spot, artifactType: 'report', artifactId: ctx.reportId, title, placement: 'tab', size: 'compact' }, ctx.admin)
+    const embed = await mcpCall('reports.create_record_embed', { hostSpotId: spot, artifactType: 'report', artifactId: ctx.reportId, title, placement: 'bottom', size: 'compact' }, ctx.admin)
     expect(embed.isError, embed.text).toBe(false)
     const embedId = embed.data!.embedId as string
     cleanup.push({ path: '/api/reports/embeds', id: embedId })
     const embeds = await apiRequest(ctx.request, 'GET', `/api/reports/embeds?spot=${encodeURIComponent(spot)}&pageSize=100`, { token: ctx.admin })
     const stored = ((await embeds.json()) as { items: Array<{ id: string; displayTitle: string | null; placement: string; size: string }> }).items.find((item) => item.id === embedId)
-    expect(stored).toEqual(expect.objectContaining({ displayTitle: title, placement: 'tab', size: 'compact' }))
+    expect(stored).toEqual(expect.objectContaining({ displayTitle: title, placement: 'bottom', size: 'compact' }))
 
     const alertName = `TC033 alert ${ctx.source}`
     const alert = await mcpCall('reports.create_alert', {

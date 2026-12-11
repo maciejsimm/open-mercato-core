@@ -408,14 +408,19 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     dashboardId = page.url().split('/').pop()!
     await expect(page.getByRole('heading', { level: 1, name: dashboardName })).toBeVisible()
 
+    // The filter first (dashboard settings dialog), so every tile settings dialog can map it.
+    await page.getByTestId('dashboard-settings-open').click()
+    const dashboardSettings = page.getByTestId('dashboard-settings-dialog')
+    await expect(dashboardSettings).toBeVisible()
+    await dashboardSettings.getByRole('button', { name: 'Add filter' }).click()
+    await dashboardSettings.getByRole('textbox', { name: 'Label', exact: true }).first().fill('Deal status')
+    await pickOption(page, dashboardSettings.getByRole('combobox', { name: 'Values from dataset' }).first(), 'Deals')
+    await pickOption(page, dashboardSettings.getByRole('combobox', { name: 'Field', exact: true }).first(), 'Status')
+    await dashboardSettings.getByTestId('dashboard-settings-save').click()
+    await expect(dashboardSettings).toBeHidden({ timeout: 30_000 })
+
     await page.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'Tile kind' })).toBeVisible()
-
-    // The filter first, so every tile settings dialog can map it.
-    await page.getByRole('button', { name: 'Add filter' }).click()
-    await page.getByRole('textbox', { name: 'Label', exact: true }).first().fill('Deal status')
-    await pickOption(page, page.getByRole('combobox', { name: 'Values from dataset' }).first(), 'Deals')
-    await pickOption(page, page.getByRole('combobox', { name: 'Field', exact: true }).first(), 'Status')
 
     const settingsDialog = page.getByRole('dialog').filter({ hasText: 'Tile settings' })
     const mapStatus = async (tileId: string) => {
@@ -797,7 +802,7 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     expect(stored.enabled).toBe(false)
 
     const repPage = await newPageAs(browser, rep, '/backend')
-    const rendered = repPage.waitForResponse((res) => res.url().includes('/api/reports/embeds/render') && res.url().includes('after-header'), { timeout: 60_000 })
+    const rendered = repPage.waitForResponse((res) => res.url().includes('/api/reports/embeds/render') && res.url().includes('placement=bottom'), { timeout: 60_000 })
     await repPage.goto(`/backend/customers/deals/${dealIds.d1}`)
     const renderBody = (await (await rendered).json()) as { embeds?: Array<{ id: string }> }
     expect((renderBody.embeds ?? []).map((embed) => embed.id)).not.toContain(embedId)

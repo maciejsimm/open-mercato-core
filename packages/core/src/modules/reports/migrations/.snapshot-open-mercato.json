@@ -642,7 +642,7 @@
           "length": null,
           "precision": null,
           "scale": null,
-          "default": "'after-header'",
+          "default": "'bottom'",
           "comment": null,
           "collation": null,
           "enumItems": [],

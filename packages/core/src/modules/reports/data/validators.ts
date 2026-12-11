@@ -1075,7 +1075,7 @@ const embedParamBindingSchema = z.union([
  */
 const embedSpotSchema = z.string().min(1).max(200)
 
-export const embedPlacementSchema = z.enum(['after-header', 'tab', 'sidebar'])
+export const embedPlacementSchema = z.enum(['bottom'])
 export const embedSizeSchema = z.enum(['compact', 'normal', 'tall'])
 
 export const embedCreateSchema = z.object({

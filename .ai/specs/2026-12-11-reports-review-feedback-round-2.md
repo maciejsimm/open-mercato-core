@@ -410,7 +410,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 | P1 Builder polish | Done | 2026-12-11 | Items 1–6 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-032, 036, 039 (updated) and 041–044 (new) pass |
 | P2a Funnel and stack by | Done | 2026-12-11 | P2.1–P2.3 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-045 and 046 pass |
 | P2b Grouped details | Done (unit-verified) | 2026-12-11 | P2.4–P2.7 implemented with unit tests. TC-REPORTS-047 / 048 written and TC-REPORTS-009 / 032 / 035 / 038 updated; integration run pending |
-| P3 Dashboards, embeds, home | Not Started | — | |
+| P3 Dashboards, embeds, home | Done (unit-verified) | 2026-12-11 | P3.1–P3.5 implemented with unit tests. TC-REPORTS-049–052 written and TC-REPORTS-006 / 014 / 022 / 023 / 024 / 031 / 033 updated (TC-REPORTS-038 still needs the P3 update: filters in the settings dialog, render URL `placement=bottom`); integration run pending |
 | P4a AI agent | Not Started | — | |
 | P4b Starter content | Not Started | — | |
 
@@ -442,6 +442,16 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] Unit tests: `group-details-sql.test.ts` (tuple join, NULL, granularity, date / datetime compare, scope), `group-details-run.test.ts` (innermost groups only, RBAC-hidden rows, hidden Details fields incl. joins and formulas, `hideDetails` shim), `group-details-export.test.ts` (CSV / JSON / XML / Markdown / XLSX merges incl. streaming split / PDF), `authoring-ui-results.test.tsx` (Details rows, toggle, `?details=1`), `schedule-execute.test.ts` (`exportDetails`).
 - [ ] Integration: TC-REPORTS-047, TC-REPORTS-048 and the updated TC-REPORTS-009 / 032 / 035 / 038 — written, not yet run.
 
+### Phase P3 — Detailed Progress
+
+- [x] P3.1 `DashboardSettingsDialog.tsx`: name, description, dashboard parameters, filters, auto-refresh and run-as, opened by the gear "Dashboard settings" icon button in the header (`dashboard-settings-open`). Saves through `useGuardedMutation` with `buildOptimisticLockHeader(updatedAt)`; a 409 goes to `surfaceRecordConflict` (refresh reloads the dashboard). `Cmd/Ctrl+Enter` saves, `Escape` cancels. The edit sidebar keeps only "Add tile". The composer Save sends layout + filters (mappings) with the lock header; `updatedAt` / `version` are re-read after each save.
+- [x] P3.2 "N tiles" subtitle removed (the description shows when set); "As of" line kept.
+- [x] P3.3 Resize: `useElementSize.ts` (rounded sizes, sub-pixel changes ignored, one update per animation frame); the page breakpoint is measured on the page wrapper; `DashboardGrid` commits move / resize on drop (`dragTargetRect`, `commitDrag`), draws a dashed placeholder with a `w × h` badge, freezes drag metrics at drag start and memoizes tile content per committed rect. `TileBody` fits content (`chart` / `scale`: no scroll; `scroll`: vertical only); compact tables with `TruncatedCell`; headline values scale with `valueTextClassForHeight`; chart tiles have a 3 × 3 minimum (`CHART_TILE_MIN_SIZE`).
+- [x] P3.4 Placement enum `['bottom']` (validators, render route, AI tools, commands, entity default), `Migration20261211130000` (rows → `bottom`, default `'bottom'`, `reports:embed` reindex) + snapshot. `defineReportEmbedHosts` requires `bottom`; hosts declare `placements: { bottom: … }` (customers footers, sales `…:details`, catalog form). The six core pages are byte-identical to `main`. `record-embed-tab` / `record-embed-sidebar` widgets deleted; the host widget renders one "Analytics" section (1 column, 2 from `xl`; dashboards and tall reports full width) with "Customise analytics" (ghost button) for managers, a one-line empty state for managers without embeds, nothing for other users. Configurator placement picker removed.
+- [x] P3.5 "Report" widget description removed. New `reports.dashboard.dashboard` "Report dashboard" widget (`defaultSize: 'lg'`, settings list dashboards only via `ReportWidgetSettingsForm` `lockedType`). `EmbeddedDashboard` lays tiles out with the dashboard's own breakpoint layout picked by the measured width (`embeddedDashboardLayout`, `embeddedBreakpointForWidth`); `EmbedCard` loads the dashboard layout itself when no render payload provides it.
+- [x] Unit tests: `dashboard-grid.test.ts` (drag target, commit, min size, breakpoints, value text), `dashboard-element-width.test.tsx` (rAF batching, sub-pixel), `dashboard-grid-editor.test.tsx` (content memo, min size), `embed-placement-migration.test.ts`, `embed-spots.test.ts`, `embed-analytics-section.test.tsx`, `record-page-embeds.test.ts` (embedded layout), `embed-render-reload.test.tsx`, `ai-tools.test.ts`.
+- [ ] Integration: TC-REPORTS-049–052 and the updated TC-REPORTS-006 / 014 / 022 / 023 / 024 / 031 / 033 — written, not yet run. TC-REPORTS-038 still adds its dashboard filter in the edit sidebar and waits for an `after-header` render URL; it needs the same P3 update.
+
 ### As-built notes (deviations)
 
 - **Order field is a column name.** `orderSource.orderField` (and `valueField` / `where` keys) name SQL columns, because the QueryEngine selects columns: pipeline stages use `position`, not the ORM property `order`.
@@ -469,6 +479,13 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - **P2b: the `records: true` run option stays.** Only the per-row "Show records" UI is removed; API callers (TC-REPORTS-010 / 035 / 038) keep it.
 - **P2b: `yarn generate` not run.** No auto-discovered file was added; the entity change is a new column on an existing entity.
 
+- **P3: flicker root cause (from the code).** `DashboardGrid` re-placed every tile on each pointer move (`placeTile` on the live preview), so every tile's content, including Recharts `ResponsiveContainer`, re-rendered per move. Pushed-down tiles grew the page, which toggled the page scrollbar; that changed the `ResizeObserver` width of the grid and of the page-level width hook, so `colWidth` (and the cell delta from `pixelDeltaToCells`, and in view mode the lg / md breakpoint) changed mid-drag and the tiles snapped back and forth. The fix keeps tiles at their committed rects while dragging, freezes the drag metrics at drag start, rounds / batches size observations, measures the breakpoint on the page wrapper and memoizes tile content.
+- **P3: only chart tiles get the 3 × 3 minimum** (report tiles with a chart definition not in summary mode); a move never enlarges a tile below the minimum. Pie and scatter charts keep their fixed intrinsic heights from the ui package; inside a chart tile they are clipped and centered.
+- **P3: tall report embeds also span both columns** of the Analytics section, like dashboards.
+- **P3: embedded breakpoints** for the home widget and record-page dashboards are new thresholds (`md` from 480 px, `lg` from 960 px of widget width), not the page breakpoints. Record pages keep 36 px rows; the home widget uses 56 px rows.
+- **P3: the home "Report" widget with a dashboard** now also renders the tile grid (layout and tile report names read through `/api/reports/dashboards` and `/api/reports/reports`), instead of the whole-dashboard run.
+- **P3: embeds keep the host identity key.** Stored `hostSpotId` values (`detail:<entity>:after-header`) are unchanged; only `placement` moves to `bottom`. The render route rejects a retired placement with 400.
+
 ## Changelog
 
 - 2026-12-11: skeleton with feedback inventory and open questions.
@@ -478,3 +495,4 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - 2026-12-11: Phase P2a implemented (funnel chart, Stack by); unit tests green, TC-REPORTS-045 / 046 written, pending run.
 - 2026-12-11: P1 and P2a integration specs run on the ephemeral env: TC-REPORTS-032, 036, 039, 041–046 pass (three test-side fixes in 043 / 044, no product changes). P1 marked Done.
 - 2026-12-11: Phase P2b implemented (grouped Details, `subtotalsOnly`, exports and schedules with details); unit tests green, TC-REPORTS-047 / 048 written, pending run.
+- 2026-12-11: Phase P3 implemented (dashboard settings dialog, resize fix and tile fit, embeds at the bottom, "Report dashboard" home widget); unit tests green, TC-REPORTS-049–052 written and seven existing specs updated (TC-REPORTS-038 pending), pending run.

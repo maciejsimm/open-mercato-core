@@ -208,16 +208,16 @@ describe('reports AI tools', () => {
 
   it('list_record_embeds returns hosts and embeds in one summary', async () => {
     const run = jest.fn()
-      .mockResolvedValueOnce({ success: true, statusCode: 200, data: { items: [{ spotId: 'detail:customers.company:after-header', hostEntityId: 'customers.company', label: 'Company', placements: { 'after-header': 'a', tab: 'b' }, fields: [{ path: 'company.id', label: 'Company ID', kind: 'id' }], allowsCustomFields: true }] } })
-      .mockResolvedValueOnce({ success: true, statusCode: 200, data: { total: 1, items: [{ id: 'e1', hostSpotId: 'detail:customers.company:after-header', hostEntityId: 'customers.company', artifactType: 'report', artifactId: REPORT_ID, paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } }, placement: 'tab', size: 'compact' }] } })
+      .mockResolvedValueOnce({ success: true, statusCode: 200, data: { items: [{ spotId: 'detail:customers.company:after-header', hostEntityId: 'customers.company', label: 'Company', placements: { bottom: 'detail:customers.company:footer' }, fields: [{ path: 'company.id', label: 'Company ID', kind: 'id' }], allowsCustomFields: true }] } })
+      .mockResolvedValueOnce({ success: true, statusCode: 200, data: { total: 1, items: [{ id: 'e1', hostSpotId: 'detail:customers.company:after-header', hostEntityId: 'customers.company', artifactType: 'report', artifactId: REPORT_ID, paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } }, placement: 'bottom', size: 'compact' }] } })
     setReportsAiRunnerFactory(() => ({ run }))
     const result = (await tool('reports.list_record_embeds').handler({ spot: 'detail:customers.company:after-header' }, ctx)) as Record<string, unknown>
     expect(run).toHaveBeenNthCalledWith(1, { method: 'GET', path: '/reports/embeds/hosts' })
     expect(run).toHaveBeenNthCalledWith(2, { method: 'GET', path: '/reports/embeds', query: { pageSize: '100', spot: 'detail:customers.company:after-header' } })
     expect(result).toMatchObject({
-      hosts: [{ spotId: 'detail:customers.company:after-header', placements: ['after-header', 'tab'], allowsCustomFields: true }],
+      hosts: [{ spotId: 'detail:customers.company:after-header', placements: ['bottom'], allowsCustomFields: true }],
       total: 1,
-      embeds: [{ id: 'e1', placement: 'tab', size: 'compact', collapsed: false, enabled: true, visibility: null }],
+      embeds: [{ id: 'e1', placement: 'bottom', size: 'compact', collapsed: false, enabled: true, visibility: null }],
     })
   })
 
@@ -228,7 +228,7 @@ describe('reports AI tools', () => {
       artifactType: 'report',
       artifactId: REPORT_ID,
       paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } },
-      placement: 'sidebar',
+      placement: 'bottom',
       requiredFeatures: ['sales.view'],
     }, ctx)
     expect(run).toHaveBeenCalledWith({
@@ -240,7 +240,7 @@ describe('reports AI tools', () => {
         artifactId: REPORT_ID,
         paramBindings: { companyId: { source: 'record-field', recordField: 'company.id' } },
         displayTitle: null,
-        placement: 'sidebar',
+        placement: 'bottom',
         size: 'normal',
         visibility: { requiredFeatures: ['sales.view'] },
       },
