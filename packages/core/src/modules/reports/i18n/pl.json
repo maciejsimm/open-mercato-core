@@ -1,4 +1,13 @@
 {
+  "reports.ai.builder.fields.dataset": "Zbiór danych",
+  "reports.ai.builder.fields.definition": "Definicja",
+  "reports.ai.builder.fields.description": "Opis",
+  "reports.ai.builder.fields.folder": "Folder",
+  "reports.ai.builder.fields.name": "Nazwa",
+  "reports.ai.builder.fields.newTile": "Nowy kafelek",
+  "reports.ai.builder.fields.parameters": "Parametry",
+  "reports.ai.builder.fields.tiles": "Kafelki",
+  "reports.ai.builder.fields.type": "Typ",
   "reports.authoring.add": "Dodaj",
   "reports.authoring.bucket.addGroup": "Dodaj grupę",
   "reports.authoring.bucket.addRange": "Dodaj zakres",

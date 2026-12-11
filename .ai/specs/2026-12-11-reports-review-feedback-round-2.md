@@ -368,6 +368,10 @@ Removed keys for the computed tab and tab/sidebar placements are deleted from ev
 
 Integration tests are self-contained: each creates its own reports, dashboards, embeds and records through the API and deletes them in teardown. TC-REPORTS-053 is the exception: it asserts the seed of a fresh init and creates nothing.
 
+### QA notes
+
+- **P4a manual check (AI chat, needs an AI provider key).** As a user with `reports.view` + `reports.author`, open the AI launcher (Cmd/Ctrl+L), pick "Report Builder" and ask "Build a report of open deals grouped by pipeline stage with the deal count and total value". Expect: `reports.list_datasets` → `reports.describe_dataset` → `reports.preview_report` (preview rows shown as a table, issues fixed without operator help) → a question whether to save → a pending-action card whose diff lists Name, Folder ("My Reports"), Dataset (label), Type and the one-line Definition summary. Confirm: the report exists at the returned `/backend/reports/<id>` link. Then ask "Add it to a new dashboard called QA Board" (card shows the tile at (0, 0) 6×4; confirm; the dashboard opens with the tile). Then ask to rename the report, edit the report in the builder before confirming the card, and confirm: the action fails with "changed by someone else", nothing is saved, and the agent re-reads the report before proposing again. A user with only `reports.view` does not see the agent.
+
 ## Risks & Impact Review
 
 | Risk | Severity | Area | Mitigation | Residual |
@@ -411,7 +415,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 | P2a Funnel and stack by | Done | 2026-12-11 | P2.1–P2.3 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-045 and 046 pass |
 | P2b Grouped details | Done (unit-verified) | 2026-12-11 | P2.4–P2.7 implemented with unit tests. TC-REPORTS-047 / 048 written and TC-REPORTS-009 / 032 / 035 / 038 updated; integration run pending |
 | P3 Dashboards, embeds, home | Done (unit-verified) | 2026-12-11 | P3.1–P3.5 implemented with unit tests. TC-REPORTS-049–052 written and TC-REPORTS-006 / 014 / 022 / 023 / 024 / 031 / 033 updated (TC-REPORTS-038 still needs the P3 update: filters in the settings dialog, render URL `placement=bottom`); integration run pending |
-| P4a AI agent | Not Started | — | |
+| P4a AI agent | Done (unit-verified) | 2026-12-11 | P4.1–P4.2 implemented with unit tests; manual AI-chat check listed in QA notes, not yet run |
 | P4b Starter content | Not Started | — | |
 
 ### Phase P1 — Detailed Progress
@@ -452,6 +456,14 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] Unit tests: `dashboard-grid.test.ts` (drag target, commit, min size, breakpoints, value text), `dashboard-element-width.test.tsx` (rAF batching, sub-pixel), `dashboard-grid-editor.test.tsx` (content memo, min size), `embed-placement-migration.test.ts`, `embed-spots.test.ts`, `embed-analytics-section.test.tsx`, `record-page-embeds.test.ts` (embedded layout), `embed-render-reload.test.tsx`, `ai-tools.test.ts`.
 - [ ] Integration: TC-REPORTS-049–052 and the updated TC-REPORTS-006 / 014 / 022 / 023 / 024 / 031 / 033 — written, not yet run. TC-REPORTS-038 still adds its dashboard filter in the edit sidebar and waits for an `after-header` render URL; it needs the same P3 update.
 
+### Phase P4a — Detailed Progress
+
+- [x] P4.1 Tools in `lib/ai-builder-tools.ts`, appended to `aiTools` in `ai-tools.ts`: `reports.list_datasets` (translated labels, `q` filter), `reports.list_reports` (folder names, permission, `updatedAt`, link; `reportId` adds definition and parameters), `reports.preview_report` (`POST /api/reports/preview`, `limit: 50`; zod and save-time issues returned as `path: message` lines), and the mutations `reports.create_report`, `reports.update_report` (`updatedAt` required, optimistic lock), `reports.create_dashboard` (optional initial tiles), `reports.add_dashboard_tile` (report / metric / text tile at `findFreeSlot` of the 12-column grid). Reads need `reports.view`; preview and the mutations need `reports.view` + `reports.author`, checked wildcard-aware (`authorizeFeatures`) in every handler and approval preview. Mutations are `isMutation: true` with a `loadBeforeRecord` that validates and returns the card diff (definition summary from `summarizeDefinition`; field labels `reports.ai.builder.fields.*` in en / pl / de / es / ko).
+- [x] Shared tool runtime moved to `lib/ai-tool-runtime.ts` (context and definition types, API runner seam, `failure`, `capRows`, `requireToolFeatures`, `approvedRecordVersion`, `withToolContext`); `ai-tools.ts` re-exports the public names. `reports.list_dashboards` now returns `updatedAt`; `reports.describe_dataset` marks enum fields with a defined order (`definedOrder: true`).
+- [x] P4.2 `ai-agents.ts`: `reports.report_builder` (structured `PromptTemplate`: role, scope, data, tools, mutation policy, response style; `mutationPolicy: 'confirm-required'`, `readOnly: false`, `requiredFeatures: ['reports.view', 'reports.author']`; allowed tools = the seven new tools + `reports.describe_dataset`, `reports.run_report`, `reports.list_dashboards`, `meta.describe_agent`). The DATA section embeds the definition TypeScript shape (`REPORT_DEFINITION_TYPES`, also in the tool input descriptions) and the landed features: flat list, grouped with Details `fields` / `subtotalsOnly` / totals / Other, week granularity, pivot, chart incl. `funnel` and `chart.seriesField`, summary, filters / `filterLogic` / relative dates / cross filters, buckets and formulas, `sort` `dir: 'defined'`. `yarn generate` lists the agent in `ai-agents.generated.ts`.
+- [x] Unit tests: `__tests__/ai-builder-tools.test.ts` (ACL incl. `reports.author` for preview and mutations, wildcard and super-admin grants, tool bound into preview contexts, folder access and default folder, invalid definitions refused before the card, save-time issues, approval payloads, lock on the read version and conflict on a 409, tile placement 2 × 2 and first free slot, summary and issue formatting), `__tests__/ai-agents.test.ts` (allowed tools exist, mutation tools whitelisted, features declared, prompt sections and documented features), `__tests__/ai-tools.test.ts` (tool inventory).
+- [ ] Manual AI-chat check (QA notes) — not run (needs a provider key and a running app).
+
 ### As-built notes (deviations)
 
 - **Order field is a column name.** `orderSource.orderField` (and `valueField` / `where` keys) name SQL columns, because the QueryEngine selects columns: pipeline stages use `position`, not the ORM property `order`.
@@ -486,6 +498,14 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - **P3: the home "Report" widget with a dashboard** now also renders the tile grid (layout and tile report names read through `/api/reports/dashboards` and `/api/reports/reports`), instead of the whole-dashboard run.
 - **P3: embeds keep the host identity key.** Stored `hostSpotId` values (`detail:<entity>:after-header`) are unchanged; only `placement` moves to `bottom`. The render route rejects a retired placement with 400.
 
+- **P4a: tools write through the CRUD routes.** Like the existing reports tools, the mutations call `POST` / `PUT /api/reports/reports` and `/api/reports/dashboards` in-process (AI API runner), which run the `reports.report.create` / `update` and `reports.dashboard.create` / `update` commands with the route's mutation guards and optimistic-lock header (`expectedUpdatedAt` = the version approved on the card, else the `updatedAt` the model passed).
+- **P4a: definitions are validated twice before a card.** The AI API runner drops the message of route errors shaped `{ error: { code, message } }` (the preview route's shape) and reports only "Request failed", so the tools first run the request zod schema and the commands' save-time check (`assertDefinitionSavable`, live ACL via `resolveAccessForUser`) in-process and return those issues; remaining preview route failures get a status-based hint. Changing the runner's error normalization is a shared ai-assistant change and was left out.
+- **P4a: `loadBeforeRecord` gets the tool bound.** The pending-action preview and the confirm-time recheck call `loadBeforeRecord` without `ctx.tool`, which the AI API runner dereferences; `withToolContext` binds the definition when it is missing. This also fixes the approval preview of the existing `reports.cancel_execution`.
+- **P4a: create cards target the folder.** `reports.create_report` / `reports.create_dashboard` previews use the target folder as the record (`entityType: 'reports.folder'`, no version).
+- **P4a: the lock is the version the model read.** `update_report` (required `updatedAt`) and `add_dashboard_tile` (optional `updatedAt`, else the version at preview) store that version as the pending action's record version and send it as the write's optimistic-lock header, so a report or dashboard changed since it was read fails the confirmed write with `optimistic_lock_conflict` (409 from the CRUD guard → a tool error telling the model to re-read). `loadBeforeRecord` deliberately does not throw on a version mismatch: the confirm route runs it again in its recheck inside a generic catch, where a throw would answer 500 instead of a conflict. The cost: a model that proposes from a stale read gets a card that fails on confirm, not an immediate refusal.
+- **P4a: default folder and tile sizes.** Without `folderId` the tools save into the caller's own "My Reports" root. Report tiles default to 6 × 4 (four make the 2 × 2 grid of the P4b seed), metric tiles 3 × 2, text tiles 4 × 2; tile ids follow the composer (`tile_<n>`).
+- **P4a: no agent i18n keys.** `AiAgentDefinition` has no label keys (label, description and suggestions are plain strings, as in the customers agents); only the approval-card field labels are translated.
+
 ## Changelog
 
 - 2026-12-11: skeleton with feedback inventory and open questions.
@@ -496,3 +516,4 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - 2026-12-11: P1 and P2a integration specs run on the ephemeral env: TC-REPORTS-032, 036, 039, 041–046 pass (three test-side fixes in 043 / 044, no product changes). P1 marked Done.
 - 2026-12-11: Phase P2b implemented (grouped Details, `subtotalsOnly`, exports and schedules with details); unit tests green, TC-REPORTS-047 / 048 written, pending run.
 - 2026-12-11: Phase P3 implemented (dashboard settings dialog, resize fix and tile fit, embeds at the bottom, "Report dashboard" home widget); unit tests green, TC-REPORTS-049–052 written and seven existing specs updated (TC-REPORTS-038 pending), pending run.
+- 2026-12-11: Phase P4a implemented (`reports.report_builder` agent; list / preview / create / update / dashboard tools behind the approval card); unit tests green, manual AI-chat check listed in QA notes.

@@ -1,4 +1,13 @@
 {
+  "reports.ai.builder.fields.dataset": "Datensatz",
+  "reports.ai.builder.fields.definition": "Definition",
+  "reports.ai.builder.fields.description": "Beschreibung",
+  "reports.ai.builder.fields.folder": "Ordner",
+  "reports.ai.builder.fields.name": "Name",
+  "reports.ai.builder.fields.newTile": "Neue Kachel",
+  "reports.ai.builder.fields.parameters": "Parameter",
+  "reports.ai.builder.fields.tiles": "Kacheln",
+  "reports.ai.builder.fields.type": "Typ",
   "reports.authoring.add": "Hinzufügen",
   "reports.authoring.bucket.addGroup": "Gruppe hinzufügen",
   "reports.authoring.bucket.addRange": "Bereich hinzufügen",

@@ -1,4 +1,13 @@
 {
+  "reports.ai.builder.fields.dataset": "데이터셋",
+  "reports.ai.builder.fields.definition": "정의",
+  "reports.ai.builder.fields.description": "설명",
+  "reports.ai.builder.fields.folder": "폴더",
+  "reports.ai.builder.fields.name": "이름",
+  "reports.ai.builder.fields.newTile": "새 타일",
+  "reports.ai.builder.fields.parameters": "매개변수",
+  "reports.ai.builder.fields.tiles": "타일",
+  "reports.ai.builder.fields.type": "유형",
   "reports.authoring.add": "추가",
   "reports.authoring.bucket.addGroup": "그룹 추가",
   "reports.authoring.bucket.addRange": "범위 추가",

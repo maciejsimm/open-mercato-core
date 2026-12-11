@@ -1,4 +1,13 @@
 {
+  "reports.ai.builder.fields.dataset": "Dataset",
+  "reports.ai.builder.fields.definition": "Definition",
+  "reports.ai.builder.fields.description": "Description",
+  "reports.ai.builder.fields.folder": "Folder",
+  "reports.ai.builder.fields.name": "Name",
+  "reports.ai.builder.fields.newTile": "New tile",
+  "reports.ai.builder.fields.parameters": "Parameters",
+  "reports.ai.builder.fields.tiles": "Tiles",
+  "reports.ai.builder.fields.type": "Type",
   "reports.authoring.add": "Add",
   "reports.authoring.bucket.addGroup": "Add group",
   "reports.authoring.bucket.addRange": "Add range",

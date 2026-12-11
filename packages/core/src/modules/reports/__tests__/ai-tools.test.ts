@@ -50,11 +50,26 @@ describe('reports AI tools', () => {
       'reports.describe_dataset',
       'reports.list_snapshots',
       'reports.create_alert',
+      'reports.list_datasets',
+      'reports.list_reports',
+      'reports.preview_report',
+      'reports.create_report',
+      'reports.update_report',
+      'reports.create_dashboard',
+      'reports.add_dashboard_tile',
     ])
     expect(tool('reports.export_report').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(tool('reports.export_dashboard').requiredFeatures).toEqual(['reports.view', 'reports.export'])
     expect(aiTools.every((entry) => entry.requiredFeatures?.includes('reports.view'))).toBe(true)
-    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual(['reports.cancel_execution', 'reports.create_record_embed', 'reports.create_alert'])
+    expect(aiTools.filter((entry) => entry.isMutation).map((entry) => entry.name)).toEqual([
+      'reports.cancel_execution',
+      'reports.create_record_embed',
+      'reports.create_alert',
+      'reports.create_report',
+      'reports.update_report',
+      'reports.create_dashboard',
+      'reports.add_dashboard_tile',
+    ])
     expect(tool('reports.create_record_embed').requiredFeatures).toEqual(['reports.view', 'reports.embed.manage'])
     expect(tool('reports.cancel_execution').loadBeforeRecord).toBeDefined()
   })

@@ -1,4 +1,13 @@
 {
+  "reports.ai.builder.fields.dataset": "Conjunto de datos",
+  "reports.ai.builder.fields.definition": "Definición",
+  "reports.ai.builder.fields.description": "Descripción",
+  "reports.ai.builder.fields.folder": "Carpeta",
+  "reports.ai.builder.fields.name": "Nombre",
+  "reports.ai.builder.fields.newTile": "Nuevo mosaico",
+  "reports.ai.builder.fields.parameters": "Parámetros",
+  "reports.ai.builder.fields.tiles": "Mosaicos",
+  "reports.ai.builder.fields.type": "Tipo",
   "reports.authoring.add": "Añadir",
   "reports.authoring.bucket.addGroup": "Añadir grupo",
   "reports.authoring.bucket.addRange": "Añadir rango",
