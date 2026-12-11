@@ -416,7 +416,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 | P2b Grouped details | Done (unit-verified) | 2026-12-11 | P2.4–P2.7 implemented with unit tests. TC-REPORTS-047 / 048 written and TC-REPORTS-009 / 032 / 035 / 038 updated; integration run pending |
 | P3 Dashboards, embeds, home | Done (unit-verified) | 2026-12-11 | P3.1–P3.5 implemented with unit tests. TC-REPORTS-049–052 written and TC-REPORTS-006 / 014 / 022 / 023 / 024 / 031 / 033 updated (TC-REPORTS-038 still needs the P3 update: filters in the settings dialog, render URL `placement=bottom`); integration run pending |
 | P4a AI agent | Done (unit-verified) | 2026-12-11 | P4.1–P4.2 implemented with unit tests; manual AI-chat check listed in QA notes, not yet run |
-| P4b Starter content | Not Started | — | |
+| P4b Starter content | Done (unit-verified) | 2026-12-11 | P4.3 implemented with unit tests. TC-REPORTS-053 written; integration run pending |
 
 ### Phase P1 — Detailed Progress
 
@@ -464,6 +464,17 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] Unit tests: `__tests__/ai-builder-tools.test.ts` (ACL incl. `reports.author` for preview and mutations, wildcard and super-admin grants, tool bound into preview contexts, folder access and default folder, invalid definitions refused before the card, save-time issues, approval payloads, lock on the read version and conflict on a 409, tile placement 2 × 2 and first free slot, summary and issue formatting), `__tests__/ai-agents.test.ts` (allowed tools exist, mutation tools whitelisted, features declared, prompt sections and documented features), `__tests__/ai-tools.test.ts` (tool inventory).
 - [ ] Manual AI-chat check (QA notes) — not run (needs a provider key and a running app).
 
+### Phase P4b — Detailed Progress
+
+- [x] P4.3 `seedExamples` in `setup.ts` (ensures the public root, resolves the translator with `resolveTranslations()`, then calls `seedReportExamples` in `lib/seed-examples.ts`):
+  - Re-run guard: any non-deleted report or dashboard in the organization skips everything (`hasReportsContent`).
+  - Dataset availability: only examples whose dataset is registered (`listAllDatasets`) and visible to the owner are created; none → skip.
+  - Owner: `resolveSeedOwner` reads the organization's users through the QueryEngine (`E.auth.user`, oldest first) and picks the first one for whom `rbacService.userHasAllFeatures(['reports.admin'])` holds (admin role grant, or a super admin through `isSuperAdmin`); none → `info` log and skip.
+  - Writes go through `commandBus.execute` with a seed command context (`auth.sub` = owner, `systemActor: true`): `reports.folder.create` (public "Examples" under the public root), `reports.report.create` per example, `reports.dashboard.create` ("Company Dashboard", 2 × 2 grid of 6 × 4 report tiles in creation order). A failing report is logged (`warn` + `reportError`) and the rest, including the dashboard, still seed.
+  - Names, descriptions, the folder name and the measure aliases (column headers) come from `reports.examples.*` in en / pl / de / es / ko.
+- [x] Unit tests: `__tests__/seed-examples.test.ts` (4 reports + dashboard created as the first admin with the seed context; every report input passes `reportCreateSchema` and `assertDefinitionSavable` against the real customers / sales dataset declarations, also with translated aliases; dashboard input passes `dashboardCreateSchema` with the 2 × 2 layout; skips on existing reports, on an existing dashboard, without datasets (all or per dataset), without an owner, without the public root; idempotent second call; one failing report).
+- [ ] Integration: TC-REPORTS-053 (Examples folder holds the four reports and the Company Dashboard, every report runs, the dashboard run returns four `ok` tiles; creates nothing; skips when the app was initialized with `--no-examples`) — written, not yet run.
+
 ### As-built notes (deviations)
 
 - **Order field is a column name.** `orderSource.orderField` (and `valueField` / `where` keys) name SQL columns, because the QueryEngine selects columns: pipeline stages use `position`, not the ORM property `order`.
@@ -506,6 +517,14 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - **P4a: default folder and tile sizes.** Without `folderId` the tools save into the caller's own "My Reports" root. Report tiles default to 6 × 4 (four make the 2 × 2 grid of the P4b seed), metric tiles 3 × 2, text tiles 4 × 2; tile ids follow the composer (`tile_<n>`).
 - **P4a: no agent i18n keys.** `AiAgentDefinition` has no label keys (label, description and suggestions are plain strings, as in the customers agents); only the approval-card field labels are translated.
 
+- **P4b: "open" deals are `open` and `in_progress`.** The default `deal_status` dictionary has `open`, `in_progress`, `win`, `lost` and `closed`; the customers demo deals use `open` and `in_progress` for live deals, so both pipeline reports filter `status in (open, in_progress)` instead of `status = open`.
+- **P4b: Top customers groups by `customer_entity_id`.** `customers.entities.display_name` is encrypted by default, and the SQL path refuses to group by encrypted fields (`field_not_aggregatable`). The fk `customer_entity_id` joins `customer_entity` with `labelField: display_name`, so the result shows customer names through the fk label lookup. Orders without a customer are filtered out (`is_not_null`).
+- **P4b: owner by feature, not role name.** "First user holding admin or superadmin" is resolved as the oldest organization user whose live ACL grants `reports.admin` (admin role default, or super admin via `isSuperAdmin`), because role names are mutable (lesson: determine super-admin via `isSuperAdmin`) and creating a public folder requires `reports.admin` anyway. Users are read through the QueryEngine and `rbacService`; `lib/access.ts` (pre-existing) is reused for the owner's dataset visibility.
+- **P4b: "Weekly orders" covers the current week and the 11 before** (`relative_date` `within`, `start_of_week`, offset −11 weeks), i.e. 12 week buckets.
+- **P4b: chart tiles are `inline` report tiles.** A report tile whose report is a chart renders the chart (the "chart tile" of P3); `inline` keeps the tile title, which `chart-only` hides.
+- **P4b: measure aliases are translated labels** (e.g. "Total value"), because an author alias is the column header; the formula keeps the identifier alias `weighted_value` with a translated `label`.
+- **P4b: locale.** `resolveTranslations()` outside a request uses the forced app locale (`OM_FORCE_LOCALE`) or the default locale, like the staff module seed; there is no per-tenant locale setting to read.
+
 ## Changelog
 
 - 2026-12-11: skeleton with feedback inventory and open questions.
@@ -517,3 +536,4 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - 2026-12-11: Phase P2b implemented (grouped Details, `subtotalsOnly`, exports and schedules with details); unit tests green, TC-REPORTS-047 / 048 written, pending run.
 - 2026-12-11: Phase P3 implemented (dashboard settings dialog, resize fix and tile fit, embeds at the bottom, "Report dashboard" home widget); unit tests green, TC-REPORTS-049–052 written and seven existing specs updated (TC-REPORTS-038 pending), pending run.
 - 2026-12-11: Phase P4a implemented (`reports.report_builder` agent; list / preview / create / update / dashboard tools behind the approval card); unit tests green, manual AI-chat check listed in QA notes.
+- 2026-12-11: Phase P4b implemented (starter "Examples" folder with four reports and the Company Dashboard seeded by `seedExamples`); unit tests green, TC-REPORTS-053 written, pending run.
