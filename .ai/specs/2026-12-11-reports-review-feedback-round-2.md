@@ -407,8 +407,8 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 
 | Phase | Status | Date | Notes |
 |-------|--------|------|-------|
-| P1 Builder polish | In progress (code + unit tests done; integration specs not yet run) | 2026-12-11 | Items 1–6 implemented with unit tests; TC-REPORTS-041..044 written but unverified: the ephemeral build failed (ENOTEMPTY on `apps/mercato/.mercato/next/dev`, held by a running dev server) |
-| P2a Funnel and stack by | Done (unit-verified; integration tests written, pending run) | 2026-12-11 | P2.1–P2.3 implemented with unit tests; TC-REPORTS-045 / 046 written, not run (ephemeral env blocked by the running dev server) |
+| P1 Builder polish | Done | 2026-12-11 | Items 1–6 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-032, 036, 039 (updated) and 041–044 (new) pass |
+| P2a Funnel and stack by | Done | 2026-12-11 | P2.1–P2.3 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-045 and 046 pass |
 | P2b Grouped details | Not Started | — | |
 | P3 Dashboards, embeds, home | Not Started | — | |
 | P4a AI agent | Not Started | — | |
@@ -422,6 +422,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] P1.4 Defined enum order: DSL `orderSource` (`value` / `foreignKey`), `Sort.dir: 'defined'`, per-run org-scoped resolution (`lib/enum-order.ts`), SQL rank `_o<i>` in `lib/sql/build.ts`, sort editor "Defined order". Customers `deal.pipeline_stage` uses `foreignKey` → `customers:customer_pipeline_stage.position`. Dataset invalidation also matches the order-source entity.
 - [x] P1.5 Duplicate: commands `reports.report.duplicate` / `reports.dashboard.duplicate` (undo deletes the copy), routes `POST /api/reports/reports/{id}/duplicate` and `POST /api/reports/dashboards/{id}/duplicate`, `components/DuplicateDialog.tsx`, "Save as…" in the builder header (sends the draft), Duplicate row actions on both lists and on the dashboard header.
 - [x] P1.6 Week label `W49 (30.11–06.12)` / `W49 2025 (…)` (`reports.format.week` / `reports.format.weekWithYear`).
+- [x] Integration (2026-12-11, `yarn mercato test:integration` against the ephemeral env): TC-REPORTS-032, 036, 039, 041, 042, 043, 044 pass. No product bugs found; three test assumptions were corrected: TC-REPORTS-043 "Save as…" waited for a `?view=configure` URL the builder was already on (now waits for a different report id); TC-REPORTS-044 created a grouped report with no measures (the API requires one; it now starts with a count measure and checks the three picked ones); its money-formula preview sorted by the encrypted deal `title`, which the SQL path refuses (`field_not_aggregatable`), so it sorts by `value_amount`.
 
 ### Phase P2a — Detailed Progress
 
@@ -429,7 +430,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] P2.2 Funnel in reports: `chartTypeSchema` `funnel` (exactly one `yField`), plan kind `funnel` with `pctOfFirst` / `pctOfPrevious` (`funnelPercentages`, `buildFunnelData` in `lib/chart-spec.ts`), `ReportChart` (and so `CompactReportChart`, dashboard tiles, home widget), PDF SVG (`funnelSvg`: centered bars of decreasing width, step labels with value and percentages), builder chart type "Funnel".
 - [x] P2.3 Stack by: `chart.seriesField` (validator: bar / line / area, a `groupBy` key other than X, one `yField`), long → wide pivot (`buildSeriesPivotData`), `CHART_SERIES_MAX = 12` with a localized "Other" series, series labels via `formatReportValue`, builder "Stack by" select (group keys + other fields, which are added to Group by) and the hint; `reconcileChartDefinition`, `limitChartYFields` and `syncChartYFields` drop an invalid Stack by and keep one Y field.
 - [x] Unit tests: `__tests__/chart-funnel-stack-by.test.ts` (funnel percentages, order, cap, Other, labels, PDF funnel SVG, reconcile, validator), `__tests__/chart-series-order-execute.test.ts` (defined order in the run meta), `__tests__/report-chart-funnel.test.tsx` (localized step labels, `de` locale).
-- [ ] TC-REPORTS-045 (funnel on the report page and as a dashboard tile, PDF export) and TC-REPORTS-046 (orders by week stacked by status, builder select and hint): written, not yet run.
+- [x] TC-REPORTS-045 (funnel on the report page and as a dashboard tile, PDF export) and TC-REPORTS-046 (orders by week stacked by status, builder select and hint): pass on the first run (2026-12-11, ephemeral env).
 
 ### As-built notes (deviations)
 
@@ -457,3 +458,4 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - 2026-12-11: scope-cohesion review applied. P2 and P4 split into P2a / P2b and P4a / P4b with stated dependencies. Measure picker keeps `min` / `max` for dates. `orderSource` gains a foreignKey form (deals store dictionary values), org scoping and a cache tag. "Save as…" sends the draft definition. The detail query matches NULL keys and hydrates through the QueryEngine. The embed host `spotId` stays as the identity key. `preview_report` requires `reports.author`. The seed re-run guard no longer uses the folder name.
 - 2026-12-11: Phase P1 implemented (Implementation Status, P1 progress and as-built notes added).
 - 2026-12-11: Phase P2a implemented (funnel chart, Stack by); unit tests green, TC-REPORTS-045 / 046 written, pending run.
+- 2026-12-11: P1 and P2a integration specs run on the ephemeral env: TC-REPORTS-032, 036, 039, 041–046 pass (three test-side fixes in 043 / 044, no product changes). P1 marked Done.
