@@ -263,6 +263,10 @@ export class ReportSchedule {
   @Property({ name: 'run_as', type: 'text', default: 'recipient' })
   runAs: 'recipient' | 'owner' = 'recipient'
 
+  /** Grouped reports: deliver the files with each group's Details rows. */
+  @Property({ name: 'export_details', type: 'boolean', default: false })
+  exportDetails: boolean = false
+
   @Property({ type: 'boolean', default: true })
   enabled: boolean = true
 

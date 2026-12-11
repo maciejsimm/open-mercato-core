@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { normalizeGroupByEntries } from '../lib/definition-migrate'
+import { normalizeStoredDefinition } from '../lib/definition-migrate'
 import { measureAlias, type FilterExpr } from '@open-mercato/shared/modules/reports/dsl'
 import { embedVisibilitySchema } from '../lib/embed-visibility'
 import { isValidCadence, isValidTimeZone } from '../lib/schedule-cadence'
@@ -513,7 +513,7 @@ const groupedDefinitionSchema = z
     rollup: z.boolean().optional(),
     showSubtotals: z.boolean().optional(),
     showGrandTotal: z.boolean().optional(),
-    hideDetails: z.boolean().optional(),
+    subtotalsOnly: z.boolean().optional(),
     having: havingSchema.optional(),
     otherBucket: z.boolean().optional(),
     summaryFormulas: summaryFormulasSchema,
@@ -625,7 +625,7 @@ const summaryDefinitionSchema = z
   .superRefine((def, ctx) => authoringIssues(def, ctx))
 
 export const reportDefinitionSchema = z.preprocess(
-  normalizeGroupByEntries,
+  normalizeStoredDefinition,
   z.discriminatedUnion('type', [
     flatListDefinitionSchema,
     groupedDefinitionSchema,
@@ -725,6 +725,8 @@ export const reportRunSchema = z.object({
    * (aggregated reports only; keyset paged like any flat list).
    */
   records: z.boolean().optional(),
+  /** Grouped reports: also return the Details rows of every returned group (`details`). */
+  details: z.boolean().optional(),
   /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
   timeZone: requestTimeZoneSchema.optional(),
 })
@@ -755,6 +757,8 @@ export const reportPreviewSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   /** Flat lists: keyset cursor of the next preview page. */
   cursor: z.string().min(1).max(4096).optional(),
+  /** Grouped reports: also return the Details rows of every returned group (`details`). */
+  details: z.boolean().optional(),
   /** Report timezone for date buckets, relative dates and `TODAY()` (default UTC). */
   timeZone: requestTimeZoneSchema.optional(),
 })
@@ -1199,6 +1203,8 @@ export const scheduleCreateSchema = z.object({
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
   runAs: scheduleRunAsSchema.optional(),
+  /** Grouped reports: attach the files with the Details rows under each group. */
+  exportDetails: z.boolean().optional(),
   condition: alertConditionSchema.nullable().optional(),
 })
 export type ScheduleCreateInput = z.infer<typeof scheduleCreateSchema>
@@ -1213,6 +1219,8 @@ export const scheduleUpdateSchema = z.object({
   formats: scheduleFormatsSchema.optional(),
   enabled: z.boolean().optional(),
   runAs: scheduleRunAsSchema.optional(),
+  /** Grouped reports: attach the files with the Details rows under each group. */
+  exportDetails: z.boolean().optional(),
   condition: alertConditionSchema.nullable().optional(),
 })
 export type ScheduleUpdateInput = z.infer<typeof scheduleUpdateSchema>

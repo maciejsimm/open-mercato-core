@@ -729,7 +729,7 @@ const describeDatasetTool: ReportsAiToolDefinition<DescribeDatasetInput> = {
   name: 'reports.describe_dataset',
   displayName: 'Describe a report dataset',
   description:
-    'Describes a reports dataset for authoring: its fields (only those the caller may see), its many-to-one joins (use `<joinId>.<field>` as a column, group key or filter field), its one-to-many relations (use as `crossFilters: [{ relation, with, filters }]` — "with / without related records"), and the functions formulas may call. Report definitions also accept `filterLogic` (e.g. `1 AND (2 OR 3)` over the 1-based filter positions), `relative_date` filters, `buckets`, row `formulas` (fields only) and `summaryFormulas` (measure aliases only), `showSubtotals` / `showGrandTotal` / `hideDetails` and `conditionalFormats`.',
+    'Describes a reports dataset for authoring: its fields (only those the caller may see), its many-to-one joins (use `<joinId>.<field>` as a column, group key or filter field), its one-to-many relations (use as `crossFilters: [{ relation, with, filters }]` — "with / without related records"), and the functions formulas may call. Report definitions also accept `filterLogic` (e.g. `1 AND (2 OR 3)` over the 1-based filter positions), `relative_date` filters, `buckets`, row `formulas` (fields only) and `summaryFormulas` (measure aliases only), `showSubtotals` / `showGrandTotal` / `subtotalsOnly`, grouped `fields` (Details: the records listed under each group with `details: true` on run / preview / export) and `conditionalFormats`.',
   inputSchema: describeDatasetInput as z.ZodType<DescribeDatasetInput>,
   requiredFeatures: ['reports.view', 'reports.author'],
   tags: ['read', 'reports'],

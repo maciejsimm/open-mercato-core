@@ -14,6 +14,7 @@ import {
   type Sort,
 } from '@open-mercato/shared/modules/reports/dsl'
 import { describeField, resolveFieldKind } from './columns'
+import { subtotalsOnlyOf } from './definition-migrate'
 import { rowFormulaCurrency } from './formula-currency'
 import { hasOrGroup, logicalFilters } from './filter-logic'
 import {
@@ -235,7 +236,7 @@ export function effectiveRollup(definition: GroupedDefinition): boolean {
 
 /**
  * Which ROLLUP rows a grouped report returns: subtotals (`_level > 0`), the
- * grand total (`_level = -1`) and, unless `hideDetails` with 2+ group keys,
+ * grand total (`_level = -1`) and, unless `subtotalsOnly` with 2+ group keys,
  * the innermost groups (`_level = 0`). Without the explicit flags, `rollup`
  * keeps every row (legacy behaviour).
  */
@@ -244,12 +245,12 @@ export function applyRollupVisibility(rows: Record<string, unknown>[], definitio
   const explicit = definition.showSubtotals !== undefined || definition.showGrandTotal !== undefined
   const showSubtotals = explicit ? definition.showSubtotals === true : true
   const showGrandTotal = explicit ? definition.showGrandTotal === true : true
-  const hideDetails = definition.hideDetails === true && definition.groupBy.length >= 2
+  const subtotalsOnly = subtotalsOnlyOf(definition) && definition.groupBy.length >= 2
   return rows.filter((row) => {
     const level = typeof row._level === 'number' ? row._level : 0
     if (level === -1) return showGrandTotal
     if (level > 0) return showSubtotals
-    return !hideDetails
+    return !subtotalsOnly
   })
 }
 

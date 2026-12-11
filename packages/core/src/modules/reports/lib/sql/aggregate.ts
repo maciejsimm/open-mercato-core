@@ -49,8 +49,10 @@ import {
   type DetailPlan,
   type PlanCondition,
   type PlanCrossFilter,
+  type PlanDimension,
   type PlanDimensionOrder,
   type SourcePlan,
+  DETAIL_GROUP_COLUMN,
   isDateGranularity,
   isSafeIdentifier,
   planHasOtherRow,
@@ -896,6 +898,22 @@ async function resolveCrossFilter(
   }
 }
 
+/** A group key: groupable, granularity on dates only, guarded like any dimension. */
+function resolveDimension(ctx: FieldContext, dataset: Dataset, dimension: AggregateDimension): PlanDimension {
+  const field = resolveDatasetField(ctx, dimension.field)
+  const declared = field.source === 'join' ? undefined : datasetField(dataset, dimension.field)
+  if (declared?.groupable === false) throw new FieldNotAggregatableError([dimension.field], 'field is not groupable')
+  if (dimension.granularity !== undefined) {
+    if (!isDateGranularity(dimension.granularity)) throw new UnsupportedFilterError(`Unknown granularity '${String(dimension.granularity)}'`)
+    const temporal = field.kind === 'date' || field.kind === 'datetime' ||
+      (field.source === 'cf' && (field.valueKind === 'date' || field.valueKind === 'datetime'))
+    if (!temporal) throw new FieldNotAggregatableError([dimension.field], 'granularity applies to date fields only')
+  }
+  ctx.guarded.push({ field, use: 'dimension' })
+  const order = dimension.granularity ? undefined : resolveDimensionOrder(ctx, dimension.order)
+  return { field, granularity: dimension.granularity, alias: dimension.alias, ...(order ? { order } : {}) }
+}
+
 async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Promise<PreparedAggregate> {
   if (!req.tenantId) throw new Error('[internal] runAggregate: tenantId is required')
   if (!req.organizationId) throw new Error('[internal] runAggregate: organizationId is required')
@@ -905,20 +923,7 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
   assertRowSafe(req.dataset.entityType)
   const ctx = createFieldContext(em, req)
 
-  const dimensions = req.dimensions.map((dimension) => {
-    const field = resolveDatasetField(ctx, dimension.field)
-    const declared = field.source === 'join' ? undefined : datasetField(req.dataset, dimension.field)
-    if (declared?.groupable === false) throw new FieldNotAggregatableError([dimension.field], 'field is not groupable')
-    if (dimension.granularity !== undefined) {
-      if (!isDateGranularity(dimension.granularity)) throw new UnsupportedFilterError(`Unknown granularity '${String(dimension.granularity)}'`)
-      const temporal = field.kind === 'date' || field.kind === 'datetime' ||
-        (field.source === 'cf' && (field.valueKind === 'date' || field.valueKind === 'datetime'))
-      if (!temporal) throw new FieldNotAggregatableError([dimension.field], 'granularity applies to date fields only')
-    }
-    ctx.guarded.push({ field, use: 'dimension' })
-    const order = dimension.granularity ? undefined : resolveDimensionOrder(ctx, dimension.order)
-    return { field, granularity: dimension.granularity, alias: dimension.alias, ...(order ? { order } : {}) }
-  })
+  const dimensions = req.dimensions.map((dimension) => resolveDimension(ctx, req.dataset, dimension))
   const measures = req.measures.map((measure) => {
     const wantsField = measure.fn !== 'count' && typeof measure.field === 'string' && measure.field.length > 0 && measure.field !== '*'
     const field = wantsField ? resolveDatasetField(ctx, measure.field as string) : undefined
@@ -1309,6 +1314,89 @@ export async function runDetail(deps: AggregateDeps, req: DetailRequest): Promis
     out.total = Number(counted[0]?.n ?? 0)
   }
   return out
+}
+
+// ---------------------------------------------------------------------------
+// Grouped Details: the rows behind the groups an aggregate returned
+// ---------------------------------------------------------------------------
+
+/** Most rows one grouped-details statement returns (exports read up to their row cap in one statement). */
+export const GROUP_DETAIL_STATEMENT_MAX = 100_000
+
+export type GroupDetailRequest = SourceRequest &
+  Pick<AggregateRequest, 'joinedDatasets' | 'computed' | 'timezone' | 'timeoutMs' | 'signal'> & {
+    /** The aggregate's group keys (field, granularity), in group-key order. */
+    dimensions: Pick<AggregateDimension, 'field' | 'granularity' | 'alias'>[]
+    /** Group-key values per returned group, in result order (`tuples[i][k]` for key `k`). */
+    tuples: unknown[][]
+    /** Computed / joined columns read in SQL (base fields are read through the QueryEngine). */
+    columns: string[]
+    /** Order inside a group (after the group order). */
+    sort: { field: string; dir: 'asc' | 'desc' }[]
+    /** Rows to return; one more is read to flag truncation. */
+    maxRows: number
+  }
+
+export type GroupDetailResponse = {
+  /** `group`: index of the row's group in `tuples`. */
+  rows: { id: string; group: number; values: Record<string, unknown> }[]
+  truncated: boolean
+  deferredJoinColumns?: DeferredJoinColumn[]
+}
+
+async function prepareGroupDetailPlan(deps: AggregateDeps, req: GroupDetailRequest): Promise<{ plan: DetailPlan; deferred: DeferredJoinColumn[] }> {
+  if (!req.tenantId) throw new Error('[internal] runGroupDetail: tenantId is required')
+  if (!req.organizationId) throw new Error('[internal] runGroupDetail: organizationId is required')
+  assertRowSafe(req.dataset.entityType)
+  const ctx = createFieldContext(deps.em, req)
+  const dimensions = req.dimensions.map((dimension) => resolveDimension(ctx, req.dataset, { field: dimension.field, alias: dimension.alias, ...(dimension.granularity ? { granularity: dimension.granularity } : {}) }))
+  const { columns, deferred } = await resolveDetailColumns(deps, ctx, req)
+  const sort = req.sort.map((entry) => {
+    const field = resolveDatasetField(ctx, entry.field)
+    ctx.guarded.push({ field, use: 'range_filter' })
+    return { field, dir: entry.dir }
+  })
+  const queryFields = Array.from(new Set([...req.dimensions.map((dimension) => dimension.field), ...req.columns, ...req.sort.map((entry) => entry.field)]))
+  const source = await prepareSource(deps, req, ctx, queryFields)
+  await assertNoEncryptedUse(deps, kyselyOf(deps.em), ctx, req.tenantId, ctx.guarded)
+  const maxRows = Math.min(GROUP_DETAIL_STATEMENT_MAX, Math.max(1, Math.floor(req.maxRows)))
+  const plan: DetailPlan = {
+    ...finalizeSource(source, ctx),
+    columns,
+    sort,
+    limit: maxRows + 1,
+    offset: 0,
+    groups: { dimensions, tuples: req.tuples, timezone: ctx.timezone },
+  }
+  return { plan, deferred }
+}
+
+/**
+ * The record rows behind the groups a grouped aggregate returned, in one
+ * statement: same FROM / joins / filters / cross filters / row-level RBAC
+ * and group-key bucket SQL as the aggregate, restricted to the returned
+ * group-key tuples (bound arrays, `IS NOT DISTINCT FROM`, so blank groups
+ * match) and ordered by group, then `sort`, then id. Returns row ids with
+ * the computed / joined columns; the caller hydrates base fields by id.
+ */
+export async function runGroupDetail(deps: AggregateDeps, req: GroupDetailRequest): Promise<GroupDetailResponse> {
+  if (!req.tuples.length || !req.dimensions.length) return { rows: [], truncated: false }
+  const { plan, deferred } = await prepareGroupDetailPlan(deps, req)
+  const raw = await executeGuarded(kyselyOf(deps.em), buildDetailStatement(plan), req.timeoutMs, req.signal)
+  const kept = plan.limit - 1
+  const rows = raw.slice(0, kept).map((row) => ({
+    id: String(row[DETAIL_ID_COLUMN]),
+    group: Number(row[DETAIL_GROUP_COLUMN]) - 1,
+    values: Object.fromEntries(plan.columns.map((column, index) => [column.alias, normalizeDetailValue(row[detailColumnName(index)], column.field)])),
+  }))
+  const out: GroupDetailResponse = { rows, truncated: raw.length > kept }
+  if (deferred.length) out.deferredJoinColumns = deferred
+  return out
+}
+
+/** Test seam: assemble the grouped-details plan without executing it. */
+export async function prepareGroupDetailStatementPlan(deps: AggregateDeps, req: GroupDetailRequest): Promise<DetailPlan> {
+  return (await prepareGroupDetailPlan(deps, req)).plan
 }
 
 /** Test seam: assemble the detail plan without executing it. */

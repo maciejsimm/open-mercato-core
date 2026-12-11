@@ -61,6 +61,7 @@ export function buildPreviewRequestBody(
   definition: BuilderDefinition,
   parameters: readonly BuilderParameter[],
   limit = 10,
+  details = false,
 ): string {
   return JSON.stringify({
     datasetId,
@@ -69,6 +70,7 @@ export function buildPreviewRequestBody(
     parameters: previewParameters(definition.filters, parameters),
     limit,
     timeZone: browserTimeZone(),
+    ...(details ? { details: true } : {}),
   })
 }
 

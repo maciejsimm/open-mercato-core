@@ -151,13 +151,13 @@ P2a = funnel and stack by. P2b = grouped details.
   - When on, each group row is followed by its detail rows. Detail cells sit under the Details columns, and group key cells on detail rows are empty.
   - Detail rows are visually indented and carry record links (`lib/record-links.ts`).
   - The per-row "Show records" column (`ResultView.tsx:333-476`) and its drill wiring in `page.tsx` are removed. Chart point drill and metric drill stay.
-- **Execution.** `POST /api/reports/reports/{id}/run` and `POST /api/reports/preview` accept `details: boolean`. With `details`, the executor runs a second, keyset-paged detail query:
+- **Execution.** `POST /api/reports/reports/{id}/run` and `POST /api/reports/preview` accept `details: boolean`. With `details`, the executor runs a second, bounded detail query (one statement, `limit cap + 1`):
   - Same `FROM` / joins / filters / cross filters / parameters as the aggregate.
   - `SELECT` the bucketed group-key expressions (same granularity SQL) plus the Details fields.
-  - Restricted to the group-key tuples the aggregate returned: a join against a bound `VALUES` list using `IS NOT DISTINCT FROM` per key, so blank (NULL) groups get their details too. At most the group cap; tuples are bound parameters.
-  - Ordered by the group order, then the report `sort`.
+  - Restricted to the group-key tuples the aggregate returned: an inner join against `unnest($k0::<type>[], …) WITH ORDINALITY` (one bound array per group key) using `IS NOT DISTINCT FROM` per key, so blank (NULL) groups get their details too. At most the group cap; tuples are bound parameters.
+  - Ordered by the group order, then the dataset `defaultSort` (plain fields), then the record id.
   - Field ACL and encryption follow the `flat_list` path. SQL returns record ids, group keys and non-base columns; base and encrypted fields are hydrated through the QueryEngine by id, which decrypts (`lib/execute.ts:1259-1371`). Field ACL applies through `lib/field-redact.ts`.
-  - The response gains `details: { rows, truncated }`. Interactive runs cap detail rows at `OM_REPORTS_DETAIL_ROWS_MAX` (default 2 000, shown with `TruncationNotice`); exports use the export row limits.
+  - The response gains `details: { rows, truncated, cap, fields, columns, hiddenFields? }` (`rows[]._group` = index into `rows`, `rows[].id` = record id). Interactive runs cap detail rows at `OM_REPORTS_DETAIL_ROWS_MAX` (default 2 000, shown with `TruncationNotice`); exports use the export row limits.
   - The "Other" group and rollup subtotal rows have no detail rows.
   - Async and materialized runs include details only when asked. Materialized grouped results are aggregate-only, so a details run reads live data and shows the existing tier badge.
 - **Export.** `POST /api/reports/reports/{id}/export` accepts `details: boolean` (default false). The export dialog shows "Aggregated / With details" when the report has Details fields. Column layout: group keys | detail fields | measures.
@@ -298,7 +298,7 @@ No new entities. Every new user-editable surface reuses existing entities that a
 |-------|--------|
 | `POST /api/reports/reports/{id}/duplicate` | New. Body `{ name: string(1..200), folderId: uuid }`. 201 `{ id }`. 403 when the source is not viewable or the folder not editable. OpenAPI documented. |
 | `POST /api/reports/dashboards/{id}/duplicate` | New, same shape. |
-| `POST /api/reports/reports/{id}/run`, `POST /api/reports/preview` | Body gains `details?: boolean`. Response gains `details?: { rows: Row[]; truncated: boolean }` (grouped only; ignored for other types). |
+| `POST /api/reports/reports/{id}/run`, `POST /api/reports/preview` | Body gains `details?: boolean`. Response gains `details?: { rows: Row[]; truncated: boolean; cap: number; fields: string[]; columns: ReportColumnDescriptor[]; hiddenFields?: string[] }` (grouped reports with Details fields only; ignored for other types). |
 | `POST /api/reports/reports/{id}/export` | Body gains `details?: boolean`. |
 | `POST/PUT /api/reports/schedules` | Body gains `exportDetails?: boolean`. |
 | `POST/PUT /api/reports/embeds` | `placement` accepts only `'bottom'` (optional, defaulted). |
@@ -409,7 +409,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 |-------|--------|------|-------|
 | P1 Builder polish | Done | 2026-12-11 | Items 1–6 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-032, 036, 039 (updated) and 041–044 (new) pass |
 | P2a Funnel and stack by | Done | 2026-12-11 | P2.1–P2.3 implemented with unit tests. Integration (ephemeral env, 2026-12-11): TC-REPORTS-045 and 046 pass |
-| P2b Grouped details | Not Started | — | |
+| P2b Grouped details | Done (unit-verified) | 2026-12-11 | P2.4–P2.7 implemented with unit tests. TC-REPORTS-047 / 048 written and TC-REPORTS-009 / 032 / 035 / 038 updated; integration run pending |
 | P3 Dashboards, embeds, home | Not Started | — | |
 | P4a AI agent | Not Started | — | |
 | P4b Starter content | Not Started | — | |
@@ -432,6 +432,16 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] Unit tests: `__tests__/chart-funnel-stack-by.test.ts` (funnel percentages, order, cap, Other, labels, PDF funnel SVG, reconcile, validator), `__tests__/chart-series-order-execute.test.ts` (defined order in the run meta), `__tests__/report-chart-funnel.test.tsx` (localized step labels, `de` locale).
 - [x] TC-REPORTS-045 (funnel on the report page and as a dashboard tile, PDF export) and TC-REPORTS-046 (orders by week stacked by status, builder select and hint): pass on the first run (2026-12-11, ephemeral env).
 
+### Phase P2b — Detailed Progress
+
+- [x] P2.4 Details zone in `GroupedCanvas` (`definition.fields`; dataset, join and row-formula fields; computed chips keep the edit action). `hideDetails` → `subtotalsOnly` in the shared DSL, validators, `applyRollupVisibility`, `GroupedTotalsOptions` ("Subtotals only") and the authoring helpers; `migrateLegacyDefinitionKeys` / `normalizeStoredDefinition` / `subtotalsOnlyOf` in `lib/definition-migrate.ts` read the old key.
+- [x] P2.5 Detail query: `buildDetailStatement` group restriction (`DetailGroupRestriction`, `groupKeyParameter`) in `lib/sql/build.ts`, `runGroupDetail` in `lib/sql/aggregate.ts`, orchestration in `lib/group-details.ts` (`runGroupDetails`, QueryEngine hydration in chunks of 500, `readDetailRowsMax`, `remapDetailGroups`). `executeReport` takes `details: { maxRows }` and resolves FK / enum labels of the detail rows; result cache key includes it. Run and preview accept `details` (run skips the materialized read when it is set).
+- [x] Field ACL: restricted Details fields are hidden (`hiddenDetailFields`, `withoutDetailFields`, `redactHiddenDetailFields` in `lib/field-redact.ts`; `redactDetailFieldsForRun` checks join targets). Runtime ACL pre-checks (export route, export file access, download route, dashboard run-as) use the redacted definition; save-time checks stay strict.
+- [x] P2.6 Result UI: "Show details" switch (edit preview and run view) kept in `?details=1`; `ResultTable` lists Details rows under each group (group keys | Details | measures, indented, record links, empty group / measure cells); `DetailsTruncationNotice`; hidden-field note. The per-row "Show records" column, `showRecordsDrill` and the records drill wiring in `page.tsx` are removed (the `records: true` run option stays in the API).
+- [x] P2.7 Export: `details` on `POST /export` (sync and queued, `ExportBuildJob.details`), "Aggregated / With details" in the Export menu. `expandResultWithDetails` lays rows out for every writer: XLSX `<mergeCells>` (one-shot and streaming, top-aligned cells), CSV / Markdown blanks, JSON / XML `rowType`, PDF indented rows (HTML class and pdf-lib fallback). Schedules: `exportDetails` (`reports_schedules.export_details`, `Migration20261211120000`, snapshot), API list / create / update, the schedule form checkbox, worker delivery.
+- [x] Unit tests: `group-details-sql.test.ts` (tuple join, NULL, granularity, date / datetime compare, scope), `group-details-run.test.ts` (innermost groups only, RBAC-hidden rows, hidden Details fields incl. joins and formulas, `hideDetails` shim), `group-details-export.test.ts` (CSV / JSON / XML / Markdown / XLSX merges incl. streaming split / PDF), `authoring-ui-results.test.tsx` (Details rows, toggle, `?details=1`), `schedule-execute.test.ts` (`exportDetails`).
+- [ ] Integration: TC-REPORTS-047, TC-REPORTS-048 and the updated TC-REPORTS-009 / 032 / 035 / 038 — written, not yet run.
+
 ### As-built notes (deviations)
 
 - **Order field is a column name.** `orderSource.orderField` (and `valueField` / `where` keys) name SQL columns, because the QueryEngine selects columns: pipeline stages use `position`, not the ORM property `order`.
@@ -451,6 +461,14 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - **P2a: funnel percentages are ratios** (1 = 100%), formatted with `Intl.NumberFormat(locale, { style: 'percent' })`; the first step shows no "% of previous".
 - **P2a: TC-REPORTS-045 funnels deals by probability** (10 / 50 / 90 → 4 / 2 / 1) so the step order and percentages are deterministic without seeding pipeline stages; TC-REPORTS-046 creates its own two order statuses.
 
+- **P2b: `unnest` arrays instead of a `VALUES` list.** One bound array per group key (`text[]`, `date[]`, `timestamptz[]`) keeps the parameter count constant whatever the group count. Keys compare as text (bucket labels, custom fields, plain values), `::date` (kind `date`) or `date_trunc('milliseconds', ::timestamptz)` (kind `datetime`). A `timestamptz` column declared kind `date` compares by its server-zone day.
+- **P2b: one bounded statement, not keyset pages.** The detail query reads `cap + 1` rows in one statement; paging would re-run the tuple join per page. Detail rows are not paged in the UI; past the cap the result says so (`DetailsTruncationNotice`) and exports read up to the export row limit.
+- **P2b: within-group order is the dataset default sort, then id.** A grouped report's `sort` addresses group keys and measures, which are constant inside a group.
+- **P2b: restricted Details fields are hidden, not refused.** A Details column never feeds the aggregate, so the run continues without it and lists it in `details.hiddenFields`. A file exported with details stores the definition it was built from; downloads re-check those columns strictly.
+- **P2b: what gets no details.** Snapshot datasets, async-escalated runs and embeds / dashboard tiles return the aggregate only. A details run never reads a materialized result; it uses the result cache with a details-aware key.
+- **P2b: the `records: true` run option stays.** Only the per-row "Show records" UI is removed; API callers (TC-REPORTS-010 / 035 / 038) keep it.
+- **P2b: `yarn generate` not run.** No auto-discovered file was added; the entity change is a new column on an existing entity.
+
 ## Changelog
 
 - 2026-12-11: skeleton with feedback inventory and open questions.
@@ -459,3 +477,4 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - 2026-12-11: Phase P1 implemented (Implementation Status, P1 progress and as-built notes added).
 - 2026-12-11: Phase P2a implemented (funnel chart, Stack by); unit tests green, TC-REPORTS-045 / 046 written, pending run.
 - 2026-12-11: P1 and P2a integration specs run on the ephemeral env: TC-REPORTS-032, 036, 039, 041–046 pass (three test-side fixes in 043 / 044, no product changes). P1 marked Done.
+- 2026-12-11: Phase P2b implemented (grouped Details, `subtotalsOnly`, exports and schedules with details); unit tests green, TC-REPORTS-047 / 048 written, pending run.

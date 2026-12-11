@@ -525,8 +525,8 @@ export type ReportDefinition = ReportAuthoring & (
       showSubtotals?: boolean
       /** Grand total row (ROLLUP). Overrides `rollup` when set. */
       showGrandTotal?: boolean
-      /** With 2+ group keys: return only subtotal / total rows (innermost groups hidden). */
-      hideDetails?: boolean
+      /** With 2+ group keys: return only subtotal / total rows (innermost groups hidden). Stored as `hideDetails` before; mapped on read. */
+      subtotalsOnly?: boolean
       summaryFormulas?: FormulaDef[]
       measures: MeasureExpr[]
       filters: FilterExpr[]

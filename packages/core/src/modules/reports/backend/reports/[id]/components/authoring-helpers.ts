@@ -4,7 +4,6 @@ import type {
   ConditionalFormat,
   ConditionalFormatRule,
   CrossFilter,
-  DateGranularity,
   FilterExpr,
   FormulaDef,
   FormulaKind,
@@ -15,7 +14,7 @@ import type {
 import type { BuilderDefinition, BuilderFilter } from '../../../../lib/definition-migrate'
 import { FilterLogicError, parseFilterLogic } from '../../../../lib/filter-logic'
 import { CONDITIONAL_FORMAT_MAX_RULES, CONDITIONAL_FORMAT_TONES } from '../../../../lib/conditional-format'
-import { drillFiltersForRow, type DrillFilter } from '../../../../lib/drill'
+import type { DrillFilter } from '../../../../lib/drill'
 import {
   RELATIVE_DATE_ANCHORS,
   RELATIVE_DATE_MAX_OFFSET,
@@ -31,7 +30,7 @@ export type AuthoringFilter = BuilderFilter | RelativeDateFilter
 export type AuthoringExtras = ReportAuthoring & {
   showSubtotals?: boolean
   showGrandTotal?: boolean
-  hideDetails?: boolean
+  subtotalsOnly?: boolean
   summaryFormulas?: FormulaDef[]
 }
 
@@ -91,7 +90,8 @@ export function parseAuthoringExtras(raw: Record<string, unknown>, type: string)
   if (type === 'grouped') {
     if (typeof raw.showSubtotals === 'boolean') out.showSubtotals = raw.showSubtotals
     if (typeof raw.showGrandTotal === 'boolean') out.showGrandTotal = raw.showGrandTotal
-    if (typeof raw.hideDetails === 'boolean') out.hideDetails = raw.hideDetails
+    const subtotalsOnly = typeof raw.subtotalsOnly === 'boolean' ? raw.subtotalsOnly : raw.hideDetails
+    if (typeof subtotalsOnly === 'boolean') out.subtotalsOnly = subtotalsOnly
   }
   return out
 }
@@ -101,7 +101,7 @@ export function parseAuthoringFilters(raw: unknown): AuthoringFilter[] {
   return Array.isArray(raw) ? raw.filter((entry): entry is AuthoringFilter => isRecord(entry) && typeof entry.kind === 'string') : []
 }
 
-const GROUPED_ONLY_KEYS = ['showSubtotals', 'showGrandTotal', 'hideDetails'] as const
+const GROUPED_ONLY_KEYS = ['showSubtotals', 'showGrandTotal', 'subtotalsOnly'] as const
 
 /**
  * After a type switch the slot migration rebuilds the definition; carry the
@@ -576,33 +576,39 @@ export function isRowCollapsed(
   return false
 }
 
-/**
- * "Show records" drill for a grouped result row: detail rows drill on every
- * group key, subtotal rows on their key prefix; the grand total and the
- * "Other" bucket have no records of their own.
- */
-export function showRecordsDrill(
-  row: Record<string, unknown>,
-  groupKeys: readonly string[],
-  granularity?: Partial<Record<string, DateGranularity>>,
-): DrillFilter[] | null {
-  return drillFiltersForRow(row, groupKeys, granularity)
-}
-
-/** Body of `POST /api/reports/reports/:id/run` (drill, "Show records" and paging). */
+/** Body of `POST /api/reports/reports/:id/run` (drill, grouped Details rows and paging). */
 export function buildRunRequestBody(args: {
   mode: 'sync' | 'async'
   params: Record<string, unknown>
   drill?: readonly DrillFilter[]
-  records?: boolean
+  details?: boolean
   cursor?: string | null
 }): Record<string, unknown> {
   const body: Record<string, unknown> = { mode: args.mode, tier: 'run', timeZone: browserTimeZone() }
   if (args.cursor) body.cursor = args.cursor
   body.params = args.params
   if (args.drill && args.drill.length) body.drill = [...args.drill]
-  if (args.records) body.records = true
+  if (args.details) body.details = true
   return body
+}
+
+/** Whether a definition can show grouped Details rows (a grouped report with Details fields). */
+export function hasGroupDetails(definition: { type: string; fields?: readonly string[] } | null | undefined): boolean {
+  return definition?.type === 'grouped' && Array.isArray(definition.fields) && definition.fields.length > 0
+}
+
+/** `?details=1` of the report URL: the result shows the grouped Details rows. */
+export function readDetailsParam(search: string): boolean {
+  return new URLSearchParams(search).get('details') === '1'
+}
+
+/** The report URL with `?details=1` set or removed (other query parameters kept). */
+export function withDetailsParam(pathname: string, search: string, details: boolean): string {
+  const params = new URLSearchParams(search)
+  if (details) params.set('details', '1')
+  else params.delete('details')
+  const query = params.toString()
+  return query ? `${pathname}?${query}` : pathname
 }
 
 /** Label for a builder field row: author label (computed / joined) or the translated label key. */

@@ -273,6 +273,32 @@ export function normalizeGroupByEntries(raw: unknown): unknown {
   return next
 }
 
+/**
+ * Stored-definition upgrade: grouped reports saved `hideDetails` for "show
+ * only subtotal and total rows". The key is `subtotalsOnly` now (Details is
+ * the grouped report's record columns); the old key is mapped on read and
+ * dropped. An explicit `subtotalsOnly` wins. Unknown input passes through.
+ */
+export function migrateLegacyDefinitionKeys(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
+  const def = raw as Record<string, unknown>
+  if (!('hideDetails' in def)) return raw
+  const { hideDetails, ...rest } = def
+  if (rest.subtotalsOnly === undefined && typeof hideDetails === 'boolean') rest.subtotalsOnly = hideDetails
+  return rest
+}
+
+/** Stored-definition read shim: group-key entries and legacy keys, in one pass. */
+export function normalizeStoredDefinition(raw: unknown): unknown {
+  return migrateLegacyDefinitionKeys(normalizeGroupByEntries(raw))
+}
+
+/** `subtotalsOnly` of a grouped definition, reading the legacy `hideDetails` key too. */
+export function subtotalsOnlyOf(definition: object): boolean {
+  const migrated = migrateLegacyDefinitionKeys(definition) as { subtotalsOnly?: unknown }
+  return migrated.subtotalsOnly === true
+}
+
 function migrateSlots(prev: BuilderDefinition, nextType: ReportType): MigrationResult {
   const slots = extractSlots(prev)
   const common: BuilderCommon = {

@@ -2582,6 +2582,23 @@
           "enumItems": [],
           "mappedType": "boolean"
         },
+        "export_details": {
+          "name": "export_details",
+          "type": "boolean",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": false,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": "false",
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "boolean"
+        },
         "failure_count": {
           "name": "failure_count",
           "type": "int",

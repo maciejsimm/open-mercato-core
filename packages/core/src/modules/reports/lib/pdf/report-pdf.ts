@@ -12,6 +12,7 @@ import { buildChartRenderPlan, chartPaletteFor, formatChartRenderPlan, type Char
 import { describeField } from '../columns'
 import type { ExecutionResult } from '../execute'
 import { humanizeHeader, pickExportColumns, rollupGroupKeys } from '../export'
+import { expandResultWithDetails, isDetailExportRow } from '../group-details'
 import { columnHeaderLabel, findColumn, formatReportValue, NULL_DISPLAY, rollupCellLabel, type FormatContext } from '../format'
 import { renderChartSvg } from './chart-svg'
 import { parameterDisplayLabel } from '../parameter-labels'
@@ -192,7 +193,10 @@ export function buildPdfTable(input: {
   total?: number
   maxColumns?: number
 }): PdfTable {
-  const { result, translate } = input
+  const { translate } = input
+  // A result run with details prints each group's Details rows under it.
+  const result = expandResultWithDetails(input.definition, input.result)
+  const expanded = result !== input.result
   const allKeys = pickExportColumns(input.definition, result).map((column) => column.field)
   const keys = input.maxColumns && allKeys.length > input.maxColumns ? allKeys.slice(0, input.maxColumns) : allKeys
   const columns = keys.map((key) => findColumn(result.meta.columns, key))
@@ -207,9 +211,10 @@ export function buildPdfTable(input: {
       const level = typeof row._level === 'number' ? row._level : 0
       return {
         emphasis: level !== 0 || row._other === true,
+        ...(isDetailExportRow(row) ? { detail: true } : {}),
         ...(toned ? { tones: keys.map((key) => cellTone(formats.get(key), readFieldValue(row, key))) } : {}),
         cells: keys.map((key, i) =>
-          rollupCellLabel(row, groupKeys, key, translate) ?? formatReportValue(readFieldValue(row, key), columns[i], {
+          (expanded && readFieldValue(row, key) === undefined ? '' : null) ?? rollupCellLabel(row, groupKeys, key, translate) ?? formatReportValue(readFieldValue(row, key), columns[i], {
             locale: input.locale,
             timeZone: input.timeZone,
             translate,
@@ -220,7 +225,7 @@ export function buildPdfTable(input: {
       }
     }),
     shown: rows.length,
-    total: Math.max(input.total ?? result.total, rows.length),
+    total: expanded ? result.rows.length : Math.max(input.total ?? result.total, rows.length),
   }
 }
 

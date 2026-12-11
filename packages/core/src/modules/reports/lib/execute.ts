@@ -41,6 +41,7 @@ import { logicalFilters } from './filter-logic'
 import { assertEncryptedFiltersSupported } from './encrypted-filters'
 import { isSnapshotDatasetId } from './snapshots'
 import { listSnapshotRows, readSnapshotDatasetRows, runSnapshotAggregate } from './snapshot-query'
+import { detailFieldsOf, redactDetailFieldsForRun, runGroupDetails, type GroupDetails } from './group-details'
 import { UnsupportedFilterError } from './query-translator'
 import { readTierConfig, type CostEstimate } from './tiers'
 import { DatasetNotAggregatableError, ReportTimeoutError } from './sql/errors'
@@ -122,6 +123,11 @@ export type ExecutionInput = {
   cursor?: string
   /** Flat-list page size (≤ 100). */
   pageSize?: number
+  /**
+   * Grouped reports: also read the Details rows of the returned groups, up
+   * to `maxRows` (`result.details`). Ignored for other report types.
+   */
+  details?: { maxRows: number }
 }
 
 export type ExecutionResult = {
@@ -155,6 +161,8 @@ export type ExecutionResult = {
     /** Flat lists: page size used. */
     pageSize?: number
   }
+  /** Grouped reports run with `details`: the record rows under each returned group. */
+  details?: GroupDetails
 }
 
 export type AsyncDispatch = {
@@ -893,9 +901,12 @@ export async function executeReport(
     tenantId: input.tenantId,
     organizationId: input.organizationId,
   }
+  const detailContext = out.details?.rows.length ? { ...labelContext, columns: out.details.columns, rows: out.details.rows } : null
   const fkLabels = {
     ...(await resolveFkLabels(queryEngine, labelContext)),
     ...(await resolveEnumLabels(queryEngine, labelContext)),
+    ...(detailContext ? await resolveFkLabels(queryEngine, detailContext) : {}),
+    ...(detailContext ? await resolveEnumLabels(queryEngine, detailContext) : {}),
   }
   return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
 }
@@ -999,8 +1010,12 @@ async function executeReportRows(
     return { ...out, meta: { ...out.meta, fields: input.definition.fields } }
   }
 
+  // Details fields the running user may not see are left out, not refused.
+  const redacted = await redactDetailFieldsForRun(input.definition, input.dataset, input.userFeatures)
+  if (redacted.hidden.length) input = { ...input, definition: redacted.definition }
   const profiler = createReportsProfiler(input.definition, input.dataset)
   const definition = input.definition
+  if (definition.type === 'flat_list') throw new Error('[internal] executeReportRows: flat lists run through executeFlatList')
   try {
     const joinedDatasets = await profiler.measure('field-acl', () => assertRunnable(input))
     const now = input.now ?? new Date()
@@ -1134,8 +1149,30 @@ async function executeReportRows(
     // (top N) or the preview adds (first rows) is the shape asked for, not a cut.
     const ownLimit = typeof shape.limit === 'number' && shape.limit > 0 ? shape.limit : undefined
     const truncated = aggregate.truncatedGroups && (ownLimit === undefined || ownLimit >= cap)
+    const details = definition.type === 'grouped' && input.details && !snapshotRun && detailFieldsOf(definition).length
+      ? await profiler.measure('sql.details', () => runGroupDetails(queryEngine, {
+        dataset: input.dataset,
+        definition,
+        joinedDatasets,
+        filters: boundFilters,
+        crossFilters,
+        dimensions: shape.dimensions,
+        groupRows: rows,
+        maxRows: (input.details as { maxRows: number }).maxRows,
+        hiddenFields: redacted.hidden,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: input.userId,
+        userFeatures: input.userFeatures,
+        timezone: input.timezone ?? 'UTC',
+        timeoutMs: input.timeoutMs ?? readAggregateTimeoutMs(),
+        signal: input.signal,
+        deps: input.aggregateDeps as AggregateDeps,
+      }))
+      : undefined
     profiler.end({ rows: rows.length, groups: aggregate.groupCount, truncated })
     return {
+      ...(details ? { details } : {}),
       mode: 'sync',
       rows,
       total: rows.length,
@@ -1189,6 +1226,8 @@ const DEFAULT_EXPLAIN_TIMEOUT_MS = 2_000
 export async function estimateReportCost(input: ExecutionInput): Promise<CostEstimate | null> {
   if (isSnapshotDatasetId(input.dataset.id)) return null
   const deps = requireAggregateDeps(input)
+  const redacted = await redactDetailFieldsForRun(input.definition, input.dataset, input.userFeatures)
+  if (redacted.hidden.length) input = { ...input, definition: redacted.definition }
   const { filters, computed, crossFilters, joinedDatasets } = await bindForSql(input)
   const shape =
     input.definition.type === 'flat_list'
