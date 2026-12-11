@@ -86,7 +86,16 @@ export type PlanCrossFilter = {
   filters: PlanFilter[]
 }
 
-export type PlanDimension = { field: ResolvedField; granularity?: DateGranularity; alias: string }
+/**
+ * Defined order of an enum group key (`orderSource`): `value` ranks the group
+ * value by its position in `values`; `foreignKey` ranks each group by the
+ * earliest position of its rows' fk (`field`) in `ids`. Lists are bound
+ * parameters; unknown values rank last.
+ */
+export type PlanDimensionOrder =
+  | { kind: 'value'; values: string[] }
+  | { kind: 'foreignKey'; field: ResolvedField; ids: string[] }
+export type PlanDimension = { field: ResolvedField; granularity?: DateGranularity; alias: string; order?: PlanDimensionOrder }
 export type PlanMeasure = { fn: AggregateFunction; field?: ResolvedField; alias: string }
 /**
  * `perRow`: the currency field is a group key, so detail rows are
@@ -95,7 +104,7 @@ export type PlanMeasure = { fn: AggregateFunction; field?: ResolvedField; alias:
  */
 export type PlanCurrencyCheck = { measureAlias: string; currency: ResolvedField; perRow?: boolean }
 export type PlanHaving = { alias: string; op: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'nin' | 'is_null' | 'is_not_null' | 'between'; value?: unknown }
-export type PlanSort = { alias: string; dir: 'asc' | 'desc' }
+export type PlanSort = { alias: string; dir: 'asc' | 'desc' | 'defined' }
 
 export type AggregatePlan = {
   baseTable: string
@@ -134,6 +143,8 @@ export const columnNames = {
   currencyMin: (index: number) => `_ccy${index}`,
   currencyCount: (index: number) => `_ccyn${index}`,
   grouping: (index: number) => `_g${index}`,
+  orderInput: (index: number) => `o${index}`,
+  orderRank: (index: number) => `_o${index}`,
   rowNumber: '_rn',
   detailRowNumber: '_drn',
   other: '_other',
@@ -411,6 +422,11 @@ function sourceCte(plan: AggregatePlan): RawBuilder<unknown> {
   plan.currencyChecks.forEach((check, index) => {
     projection.push(sql`${fieldExpression(check.currency)} as ${sql.id(columnNames.currency(index))}`)
   })
+  plan.dimensions.forEach((dimension, index) => {
+    if (dimension.order?.kind === 'foreignKey') {
+      projection.push(sql`${fieldExpression(dimension.order.field)} as ${sql.id(columnNames.orderInput(index))}`)
+    }
+  })
   if (projection.length === 0) projection.push(sql`1 as ${sql.id('_one')}`)
   const sample = typeof plan.sampleRows === 'number' && plan.sampleRows > 0 ? sql` limit ${Math.floor(plan.sampleRows)}` : sql``
   return sql`select ${sql.join(projection, sql`, `)} from ${fromClause(plan)} where ${whereClause(plan)}${sample}`
@@ -435,6 +451,10 @@ function groupedCte(plan: AggregatePlan): RawBuilder<unknown> {
   dimRefs.forEach((ref, index) => {
     const grouping = plan.rollup ? sql`grouping(${ref})` : sql`0`
     select.push(sql`${grouping} as ${sql.id(columnNames.grouping(index))}`)
+  })
+  plan.dimensions.forEach((dimension, index) => {
+    const rank = orderRankExpression(dimension, index)
+    if (rank) select.push(sql`${rank} as ${sql.id(columnNames.orderRank(index))}`)
   })
   let groupBy: RawBuilder<unknown> = sql``
   if (dimRefs.length > 0) {
@@ -485,17 +505,31 @@ function havingPredicate(plan: AggregatePlan, having: PlanHaving): RawBuilder<bo
   }
 }
 
-function direction(dir: 'asc' | 'desc'): RawBuilder<unknown> {
+function direction(dir: 'asc' | 'desc' | 'defined'): RawBuilder<unknown> {
   return sql.raw(dir === 'desc' ? 'desc nulls last' : 'asc nulls last')
 }
 
+/** Defined order of a group key: its rank (values outside the order last), then the value. */
+function definedOrderTerms(index: number): RawBuilder<unknown>[] {
+  return [
+    sql`${sql.ref(columnNames.orderRank(index))} asc nulls last`,
+    sql`${sql.ref(columnNames.dimension(index))} asc nulls last`,
+  ]
+}
+
+/**
+ * ORDER BY of the ranked groups. Explicit sorts come first (`defined` sorts
+ * an ordered group key by its rank); the remaining group keys follow in
+ * their defined order when they have one, else ascending.
+ */
 function orderTerms(plan: AggregatePlan): RawBuilder<unknown>[] {
   const terms: RawBuilder<unknown>[] = []
   if (plan.rollup) {
     plan.dimensions.forEach((dimension, index) => {
       const userSort = plan.sort.find((s) => s.alias === dimension.alias)
       terms.push(sql`${sql.ref(columnNames.grouping(index))} asc`)
-      terms.push(sql`${sql.ref(columnNames.dimension(index))} ${direction(userSort?.dir ?? 'asc')}`)
+      if (dimension.order && (!userSort || userSort.dir === 'defined')) terms.push(...definedOrderTerms(index))
+      else terms.push(sql`${sql.ref(columnNames.dimension(index))} ${direction(userSort?.dir ?? 'asc')}`)
     })
     return terms
   }
@@ -504,14 +538,31 @@ function orderTerms(plan: AggregatePlan): RawBuilder<unknown>[] {
     const column = aliasColumn(plan, entry.alias)
     if (!column || used.has(column)) continue
     used.add(column)
+    const dimensionIndex = plan.dimensions.findIndex((dimension) => dimension.alias === entry.alias)
+    if (entry.dir === 'defined' && dimensionIndex >= 0 && plan.dimensions[dimensionIndex].order) {
+      terms.push(...definedOrderTerms(dimensionIndex))
+      continue
+    }
     terms.push(sql`${sql.ref(column)} ${direction(entry.dir)}`)
   }
-  plan.dimensions.forEach((_, index) => {
+  plan.dimensions.forEach((dimension, index) => {
     const column = columnNames.dimension(index)
-    if (!used.has(column)) terms.push(sql`${sql.ref(column)} asc nulls last`)
+    if (used.has(column)) return
+    if (dimension.order) terms.push(...definedOrderTerms(index))
+    else terms.push(sql`${sql.ref(column)} asc nulls last`)
   })
   if (terms.length === 0) terms.push(sql`1`)
   return terms
+}
+
+/** `_o<i>` rank of an ordered group key inside the `grouped` CTE. */
+function orderRankExpression(dimension: PlanDimension, index: number): RawBuilder<unknown> | null {
+  const order = dimension.order
+  if (!order) return null
+  if (order.kind === 'value') {
+    return sql`array_position(${order.values}::text[], (${sql.ref(columnNames.dimension(index))})::text)`
+  }
+  return sql`min(array_position(${order.ids}::text[], (${sql.ref(columnNames.orderInput(index))})::text))`
 }
 
 function outputColumns(plan: AggregatePlan): string[] {
@@ -523,6 +574,9 @@ function outputColumns(plan: AggregatePlan): string[] {
     columns.push(columnNames.currencyCount(index))
   })
   plan.dimensions.forEach((_, index) => columns.push(columnNames.grouping(index)))
+  plan.dimensions.forEach((dimension, index) => {
+    if (dimension.order) columns.push(columnNames.orderRank(index))
+  })
   return columns
 }
 
@@ -544,6 +598,9 @@ function otherSelect(plan: AggregatePlan): RawBuilder<unknown> {
     select.push(sql`max(${sql.ref(columnNames.currencyCount(index))}) as ${sql.id(columnNames.currencyCount(index))}`)
   })
   plan.dimensions.forEach((_, index) => select.push(sql`0 as ${sql.id(columnNames.grouping(index))}`))
+  plan.dimensions.forEach((dimension, index) => {
+    if (dimension.order) select.push(sql`null::int as ${sql.id(columnNames.orderRank(index))}`)
+  })
   select.push(sql`${OTHER_ROW_NUMBER}::bigint as ${sql.id(columnNames.rowNumber)}`)
   select.push(sql`true as ${sql.id(columnNames.other)}`)
   return sql`select ${sql.join(select, sql`, `)} from ${sql.ref('ranked')} where ${sql.ref(columnNames.rowNumber)} > ${plan.limit} having count(*) > 0`

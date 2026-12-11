@@ -241,8 +241,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     })
     await login(page, 'admin')
     await openBuilder(page, id)
-    await page.getByRole('tab', { name: /Computed fields/ }).click()
-    const panel = page.getByTestId('reports-computed-panel')
+    const panel = page.getByTestId('reports-computed-section')
 
     // Escape cancels without adding anything.
     await page.getByTestId('reports-add-bucket').click()

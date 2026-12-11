@@ -30,6 +30,7 @@ import { ReportResultView, readRunMeta } from '../../../../widgets/injection/rec
 import { ParameterValueInput, parameterLabel } from '../../../../widgets/injection/record-embed-host/ParameterValueInput'
 import { TooHeavyNotice } from '../../../../widgets/RunTierStatus'
 import { useReportsFeatures } from '../../../../widgets/useReportsFeatures'
+import { DuplicateDialog } from '../../../../components/DuplicateDialog'
 import {
   dashboardFiltersSchema,
   dashboardLayoutSchema,
@@ -175,6 +176,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
   const dashboardId = params?.id ?? ''
 
   const [dashboard, setDashboard] = React.useState<DashboardDetail | null>(null)
+  const [duplicateOpen, setDuplicateOpen] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [viewMode, setViewMode] = React.useState<ViewMode>('view')
@@ -812,6 +814,12 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
                       <span>{t('reports.dashboards.detail.actions.exportPdf', 'Export PDF')}</span>
                     </Button>
                   ) : null}
+                  {features.canAuthor && !editing ? (
+                    <Button type="button" variant="outline" onClick={() => setDuplicateOpen(true)} data-testid="dashboard-duplicate">
+                      <Copy className="size-4" aria-hidden />
+                      <span>{t('reports.dashboards.detail.actions.duplicate', 'Duplicate')}</span>
+                    </Button>
+                  ) : null}
                   {canEdit && !editing ? (
                     <Button type="button" variant="outline" onClick={() => setViewMode('edit')}>
                       <Pencil className="size-4" aria-hidden />
@@ -838,6 +846,15 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
             )}
           />
 
+          {duplicateOpen ? (
+            <DuplicateDialog
+              open
+              onOpenChange={setDuplicateOpen}
+              kind="dashboard"
+              source={{ id: dashboard.id, name: dashboard.name, folderId: dashboard.folderId }}
+              onDuplicated={(id) => router.push(`/backend/reports/dashboards/${id}`)}
+            />
+          ) : null}
           {runAs.mode === 'specified_user' ? (
             <div className="flex flex-wrap items-center gap-3 rounded-md border border-status-info-border bg-status-info-bg px-4 py-2 text-sm text-status-info-text" data-testid="dashboard-run-as-banner">
               <span>

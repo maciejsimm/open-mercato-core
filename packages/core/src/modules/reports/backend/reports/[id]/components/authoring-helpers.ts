@@ -8,6 +8,7 @@ import type {
   FilterExpr,
   FormulaDef,
   FormulaKind,
+  MeasureExpr,
   RelativeDateFilter,
   ReportAuthoring,
 } from '@open-mercato/shared/modules/reports/dsl'
@@ -248,10 +249,45 @@ export function replaceAliasReferences(definition: AuthoringDefinition, alias: s
   swap('rows')
   swap('cols')
   if (Array.isArray(next.sort)) {
-    const sort = next.sort as Array<{ field: string; dir: 'asc' | 'desc' }>
+    const sort = next.sort as Array<{ field: string; dir: string }>
     next.sort = replacement === null
       ? sort.filter((entry) => entry.field !== alias)
       : sort.map((entry) => (entry.field === alias ? { ...entry, field: replacement } : entry))
+  }
+  if (Array.isArray(next.measures)) {
+    const measures = next.measures as MeasureExpr[]
+    next.measures = replacement === null
+      ? measures.filter((measure) => measure.field !== alias)
+      : measures.map((measure) => (measure.field === alias ? { ...measure, field: replacement } : measure))
+  }
+  const pivotValue = next.value as MeasureExpr | null | undefined
+  if (pivotValue && pivotValue.field === alias) next.value = replacement === null ? null : { ...pivotValue, field: replacement }
+  const chart = next.chart as { xField?: string } | undefined
+  if (chart && chart.xField === alias) next.chart = { ...chart, xField: replacement ?? '' }
+  if (Array.isArray(next.filters)) {
+    const filters = next.filters as AuthoringFilter[]
+    if (replacement === null) {
+      const kept = filters.filter((filter) => filter.field !== alias)
+      if (kept.length !== filters.length) {
+        next.filters = kept
+        delete next.filterLogic
+      }
+    } else {
+      next.filters = filters.map((filter) => (filter.field === alias ? { ...filter, field: replacement } : filter))
+    }
+  }
+  if (replacement !== null && Array.isArray(next.buckets)) {
+    next.buckets = (next.buckets as BucketDef[]).map((bucket) => (bucket.field === alias ? { ...bucket, field: replacement } : bucket))
+  }
+  for (const key of ['columnFormats', 'granularity'] as const) {
+    const map = next[key] as Record<string, unknown> | undefined
+    if (!map || !(alias in map)) continue
+    const copy = { ...map }
+    const entry = copy[alias]
+    delete copy[alias]
+    if (replacement !== null) copy[replacement] = entry
+    if (Object.keys(copy).length) next[key] = copy
+    else delete next[key]
   }
   if (Array.isArray(next.conditionalFormats)) {
     const formats = (next.conditionalFormats as ConditionalFormat[])
@@ -261,6 +297,45 @@ export function replaceAliasReferences(definition: AuthoringDefinition, alias: s
     else delete next.conditionalFormats
   }
   return next as AuthoringDefinition
+}
+
+/**
+ * Places of the report that use a computed field (zones, measures, chart
+ * axis, sort, filters, conditional formats, buckets built on it). Deleting
+ * a field with references asks for confirmation, then strips them.
+ */
+export function computedFieldReferenceCount(definition: AuthoringDefinition, alias: string): number {
+  const record = definition as unknown as Record<string, unknown>
+  let count = 0
+  for (const key of ['fields', 'groupBy', 'rows', 'cols']) {
+    const list = record[key]
+    if (Array.isArray(list)) count += (list as string[]).filter((entry) => entry === alias).length
+  }
+  const countWhere = <T>(list: unknown, match: (entry: T) => boolean) => (Array.isArray(list) ? (list as T[]).filter(match).length : 0)
+  count += countWhere<{ field: string }>(record.sort, (entry) => entry.field === alias)
+  count += countWhere<MeasureExpr>(record.measures, (measure) => measure.field === alias)
+  count += countWhere<AuthoringFilter>(record.filters, (filter) => filter.field === alias)
+  count += countWhere<ConditionalFormat>(record.conditionalFormats, (entry) => entry.column === alias)
+  count += countWhere<BucketDef>(record.buckets, (bucket) => bucket.field === alias)
+  const pivotValue = record.value as MeasureExpr | null | undefined
+  if (pivotValue?.field === alias) count += 1
+  const chart = record.chart as { xField?: string } | undefined
+  if (chart?.xField === alias && !(Array.isArray(record.groupBy) && (record.groupBy as string[]).includes(alias))) count += 1
+  return count
+}
+
+/** Remove a computed field and every reference to it (buckets built on a removed formula go too). */
+export function removeComputedField(
+  definition: AuthoringDefinition,
+  kind: 'buckets' | 'formulas' | 'summaryFormulas',
+  alias: string,
+): AuthoringDefinition {
+  const list = (definition[kind] ?? []) as Array<{ alias: string }>
+  let next = withExtra(definition, kind, list.filter((item) => item.alias !== alias) as never)
+  next = replaceAliasReferences(next, alias, null)
+  const dependents = (next.buckets ?? []).filter((bucket) => bucket.field === alias).map((bucket) => bucket.alias)
+  for (const dependent of dependents) next = removeComputedField(next, 'buckets', dependent)
+  return next
 }
 
 export type BucketDraft = {

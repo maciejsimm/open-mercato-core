@@ -32,6 +32,7 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { findEntityIdsBySearchTokens } from '@open-mercato/shared/lib/search/tokenLookup'
 import { splitFilterExprs, translateFilterExprs, translateFilterTree, UnsupportedFilterError, type FilterCondition } from '../query-translator'
 import { datasetIdentifierResolver, FormulaError, validateFormula, type FormulaValueType } from '../formula'
+import { rowFormulaCurrency } from '../formula-currency'
 import { compileBucketSql, compileFormulaSql } from './formula-sql'
 import {
   booleanExpression,
@@ -48,6 +49,7 @@ import {
   type DetailPlan,
   type PlanCondition,
   type PlanCrossFilter,
+  type PlanDimensionOrder,
   type SourcePlan,
   isDateGranularity,
   isSafeIdentifier,
@@ -77,6 +79,18 @@ export type AggregateDimension = {
   /** Date / datetime fields only. */
   granularity?: DateGranularity
   alias: string
+  /** Defined order of an enum group key (resolved `orderSource`); groups sort by it unless sorted explicitly. */
+  order?: AggregateDimensionOrder
+}
+
+export type AggregateDimensionOrder =
+  | { kind: 'value'; values: string[] }
+  /** `field`: the dataset fk whose ids `ids` lists in order. */
+  | { kind: 'foreignKey'; field: string; ids: string[] }
+
+/** Row key carrying a group's defined-order rank (1-based, null when unranked); the executor strips it. */
+export function groupOrderRankKey(alias: string): string {
+  return `__order_rank:${alias}`
 }
 
 export type AggregateMeasure = { fn: AggregateFunction; field?: string; alias: string }
@@ -110,7 +124,7 @@ export type AggregateRequest = {
   rollup?: boolean
   /** Literal filters on measure / dimension aliases. */
   having?: FilterExpr[]
-  sort?: { alias: string; dir: 'asc' | 'desc' }[]
+  sort?: { alias: string; dir: 'asc' | 'desc' | 'defined' }[]
   /** Groups returned; capped by `OM_REPORTS_MAX_GROUPS`. */
   limit?: number
   /** Additive measures only (`count`, `sum`); others are `null` in the Other row. */
@@ -678,6 +692,24 @@ function validateTimezone(timezone: string): string {
   }
 }
 
+function resolveDimensionOrder(ctx: FieldContext, order: AggregateDimensionOrder | undefined): PlanDimensionOrder | undefined {
+  if (!order) return undefined
+  if (order.kind === 'value') return order.values.length ? { kind: 'value', values: order.values.map(String) } : undefined
+  if (!order.ids.length) return undefined
+  const field = resolveDatasetField(ctx, order.field)
+  ctx.guarded.push({ field, use: 'dimension' })
+  return { kind: 'foreignKey', field, ids: order.ids.map(String) }
+}
+
+/** Per-row currency column a money row formula inherits from the money fields it reads. */
+function formulaCurrencyField(ctx: FieldContext, field: ResolvedField | undefined): string | undefined {
+  if (!field || field.source !== 'expr') return undefined
+  const formula = ctx.computed.formulas?.find((entry) => entry.alias === field.ref)
+  if (!formula) return undefined
+  const money = rowFormulaCurrency(formula, ctx.dataset, ctx.joinedDatasets)
+  return money.status === 'single' ? money.currency.currencyField : undefined
+}
+
 function measureNeedsCurrency(field: ResolvedField | undefined, fn: AggregateFunction): boolean {
   if (!field || field.kind !== 'money') return false
   return fn === 'sum' || fn === 'avg' || fn === 'min' || fn === 'max'
@@ -884,7 +916,8 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
       if (!temporal) throw new FieldNotAggregatableError([dimension.field], 'granularity applies to date fields only')
     }
     ctx.guarded.push({ field, use: 'dimension' })
-    return { field, granularity: dimension.granularity, alias: dimension.alias }
+    const order = dimension.granularity ? undefined : resolveDimensionOrder(ctx, dimension.order)
+    return { field, granularity: dimension.granularity, alias: dimension.alias, ...(order ? { order } : {}) }
   })
   const measures = req.measures.map((measure) => {
     const wantsField = measure.fn !== 'count' && typeof measure.field === 'string' && measure.field.length > 0 && measure.field !== '*'
@@ -903,7 +936,7 @@ async function prepareAggregate(deps: AggregateDeps, req: AggregateRequest): Pro
     if (measure.field?.kind === 'money') moneyAliases.add(measure.alias)
     if (!measureNeedsCurrency(measure.field, measure.fn)) continue
     const declared = measure.field && measure.field.source === 'base' ? datasetField(req.dataset, measure.field.ref) : undefined
-    const currencyField = declared?.currencyField
+    const currencyField = declared?.currencyField ?? formulaCurrencyField(ctx, measure.field)
     if (!currencyField) continue
     // A currency group key keeps detail rows single-currency; ROLLUP totals
     // still add currencies, so they are checked row by row.
@@ -1099,6 +1132,9 @@ export function mapAggregateRows(raw: Record<string, unknown>[], prepared: Prepa
       out[measure.alias] = normalizeMeasureValue(row[columnNames.measure(index)], measure.alias, prepared)
     })
     if (plan.rollup) out._level = levelOf(row, plan.dimensions.length)
+    plan.dimensions.forEach((dimension, index) => {
+      if (dimension.order) out[groupOrderRankKey(dimension.alias)] = isOther ? null : toNumberOrNull(row[columnNames.orderRank(index)])
+    })
     return out
   }
 

@@ -89,7 +89,13 @@ export type FilterExpr =
   | RelativeDateFilter
   | { kind: 'group'; op: 'and' | 'or'; children: FilterExpr[] }
 
-export type Sort = { field: string; dir: 'asc' | 'desc' }
+/**
+ * `defined` sorts an enum field in its defined order (`orderSource`, else
+ * the static `options` order), values outside the order last, alphabetically.
+ * On fields without a defined order it sorts ascending.
+ */
+export type SortDirection = 'asc' | 'desc' | 'defined'
+export type Sort = { field: string; dir: SortDirection }
 
 export type MeasureExpr = {
   field: string
@@ -139,7 +145,26 @@ export type DatasetEnumField = DatasetFieldBase & {
    * matching `where` whose `valueField` equals the cell value show their `labelField`.
    */
   labelSource?: { entityType: string; valueField: string; labelField: string; where?: Record<string, string> }
+  /**
+   * Defined order of the enum values, read at run time in the run's tenant /
+   * organization scope. Group keys of this field sort in this order unless
+   * the report sorts explicitly. Precedence: `orderSource`, then `options`.
+   */
+  orderSource?: EnumOrderSource
 }
+
+/**
+ * Where an enum's defined order comes from.
+ * - `value`: rows of `entityType` (matching `where`) whose `valueField` equals
+ *   the enum value carry the position in `orderField` (mirrors `labelSource`).
+ * - `foreignKey`: the dataset row has a sibling fk `field` to `entityType`,
+ *   ordered by `orderField`. Use it when the enum value itself has no order
+ *   row (e.g. deals store a dictionary value next to a pipeline stage id).
+ * `valueField`, `orderField` and `where` keys are column names of the entity.
+ */
+export type EnumOrderSource =
+  | { kind: 'value'; entityType: string; valueField: string; orderField: string; where?: Record<string, string> }
+  | { kind: 'foreignKey'; field: string; entityType: string; orderField: string }
 
 export type DatasetFkField = DatasetFieldBase & {
   kind: 'fk'
@@ -269,6 +294,19 @@ export function defineDataset(spec: Dataset): Dataset {
   if (!spec.moduleId) throw new Error(`defineDataset(${spec.id}): moduleId is required`)
   if (!spec.entityType) throw new Error(`defineDataset(${spec.id}): entityType is required`)
   if (!spec.fields?.length) throw new Error(`defineDataset(${spec.id}): at least one field is required`)
+  for (const field of spec.fields) {
+    const orderSource = field.kind === 'enum' ? (field as DatasetEnumField).orderSource : undefined
+    if (!orderSource) continue
+    if (!orderSource.entityType || !orderSource.orderField) {
+      throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs entityType and orderField`)
+    }
+    if (orderSource.kind === 'value' && !orderSource.valueField) {
+      throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs valueField`)
+    }
+    if (orderSource.kind === 'foreignKey' && !spec.fields.some((entry) => entry.key === orderSource.field)) {
+      throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' references unknown field '${orderSource.field}'`)
+    }
+  }
   if (!spec.fields.some((field) => field.encrypted === true)) return spec
   return {
     ...spec,

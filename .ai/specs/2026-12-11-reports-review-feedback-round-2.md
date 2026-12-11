@@ -402,8 +402,42 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 | i18n: no hard-coded strings | Pass |
 | Integration coverage for every new API path and key UI path | Pass (TC-REPORTS-041..053) |
 
+
+## Implementation Status
+
+| Phase | Status | Date | Notes |
+|-------|--------|------|-------|
+| P1 Builder polish | In progress (code + unit tests done; integration specs not yet run) | 2026-12-11 | Items 1–6 implemented with unit tests; TC-REPORTS-041..044 written but unverified: the ephemeral build failed (ENOTEMPTY on `apps/mercato/.mercato/next/dev`, held by a running dev server) |
+| P2a Funnel and stack by | Not Started | — | |
+| P2b Grouped details | Not Started | — | |
+| P3 Dashboards, embeds, home | Not Started | — | |
+| P4a AI agent | Not Started | — | |
+| P4b Starter content | Not Started | — | |
+
+### Phase P1 — Detailed Progress
+
+- [x] P1.1 Measure picker: Numbers / Dates / collapsed Count only (`measureFieldGroup`, `measureAggregationOptions`, `defaultMeasureAggregation` in `lib/authoring.ts`). Default aggregation per group; the aggregation select offers only what the field allows; validator test for `sum` / `avg` on non-numeric fields (`__tests__/measure-picker.test.ts`).
+- [x] P1.2 Computed fields: "Computed fields" tab and `ComputedFieldsPanel.tsx` deleted. A "Computed" section tops the field palette (`components/ComputedPalette.tsx`): +Bucket / +Formula / +Summary formula, edit and delete icon buttons, draggable buckets and formulas. Computed chips and measure rows get a pencil. Deleting a referenced field confirms (`useConfirmDialog`) and strips every reference (`removeComputedField`, `computedFieldReferenceCount`).
+- [x] P1.3 Money formulas inherit currency (`lib/formula-currency.ts`): row formulas (descriptor `currency` / `currencyField`, flat-list companion column, aggregate currency checks) and summary formulas (from the resolved measure currencies). Formula dialog hint "Mixed currencies: shown without a symbol."
+- [x] P1.4 Defined enum order: DSL `orderSource` (`value` / `foreignKey`), `Sort.dir: 'defined'`, per-run org-scoped resolution (`lib/enum-order.ts`), SQL rank `_o<i>` in `lib/sql/build.ts`, sort editor "Defined order". Customers `deal.pipeline_stage` uses `foreignKey` → `customers:customer_pipeline_stage.position`. Dataset invalidation also matches the order-source entity.
+- [x] P1.5 Duplicate: commands `reports.report.duplicate` / `reports.dashboard.duplicate` (undo deletes the copy), routes `POST /api/reports/reports/{id}/duplicate` and `POST /api/reports/dashboards/{id}/duplicate`, `components/DuplicateDialog.tsx`, "Save as…" in the builder header (sends the draft), Duplicate row actions on both lists and on the dashboard header.
+- [x] P1.6 Week label `W49 (30.11–06.12)` / `W49 2025 (…)` (`reports.format.week` / `reports.format.weekWithYear`).
+
+### As-built notes (deviations)
+
+- **Order field is a column name.** `orderSource.orderField` (and `valueField` / `where` keys) name SQL columns, because the QueryEngine selects columns: pipeline stages use `position`, not the ORM property `order`.
+- **No cross-request cache of order lists.** The order list is read once per run (memoized within the run). Customers pipeline-stage commands emit no events, so a tag-invalidated cache would go stale on reorder. `datasetsAffectedByEvent` still matches the order-source entity, so a future stage event invalidates cached results; until then a cached run result (result cache TTL) can show the old order after a reorder. Preview is never cached.
+- **Static options also go to SQL.** Precedence is `orderSource`, then static `options`, then none; both orders rank groups in SQL, so Top N / limits keep the defined order. An explicit `asc` / `desc` now sorts A–Z / Z–A (the old "Option order" label was wrong once a sort was set); `defined` is the explicit defined-order choice. Flat lists treat `defined` as `asc`; the record-list tile sort schema stays `asc` / `desc`.
+- **Audit of other enums.** Customers `status`, `source`, `lifecycle_stage` etc. are dictionary values without a position column (`customer_dictionary_entries` has none), so no order source. Sales statuses carry `status_entry_id` → `dictionaries:dictionary_entry.position`, but that fk is not a dataset field and is not guaranteed to be set; left for a follow-up. Catalog enums have no order source.
+- **Range buckets are "Count only".** The server treats bucket values as text and rejects `sum` / `avg`, so buckets sit in Count only, not Numbers.
+- **Summary formulas moved into the palette** (non-draggable, with "+ Summary formula") because removing the tab would otherwise drop their UI.
+- **Palette delete is labelled "Delete {name}"** so it does not collide with the chip "Remove {name}".
+- **Duplicate reuses the create commands.** The duplicate commands check view on the source (403), then build a create input and run the create command (folder edit check, dataset ACL, tile checks). An invalid source or draft definition answers 400. Dashboards whose tiles reference reports the caller cannot view are refused (403), as on create. `cacheTtlSeconds` is not copied.
+- **The old list "Duplicate"** (client-side POST of "Copy of …") is replaced by the dialog; its default name is now "{name} (copy)".
+
 ## Changelog
 
 - 2026-12-11: skeleton with feedback inventory and open questions.
 - 2026-12-11: open questions answered (D-1..D-12); full design, phases and tests written.
 - 2026-12-11: scope-cohesion review applied. P2 and P4 split into P2a / P2b and P4a / P4b with stated dependencies. Measure picker keeps `min` / `max` for dates. `orderSource` gains a foreignKey form (deals store dictionary values), org scoping and a cache tag. "Save as…" sends the draft definition. The detail query matches NULL keys and hydrates through the QueryEngine. The embed host `spotId` stays as the identity key. `preview_report` requires `reports.author`. The seed re-run guard no longer uses the folder name.
+- 2026-12-11: Phase P1 implemented (Implementation Status, P1 progress and as-built notes added).

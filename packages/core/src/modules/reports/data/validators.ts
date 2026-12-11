@@ -93,6 +93,12 @@ const sortSchema = z.object({
   dir: z.enum(['asc', 'desc']),
 })
 
+/** Report sorts also accept `defined`: an enum group key in its defined order (`orderSource` / `options`). */
+const definitionSortSchema = z.object({
+  field: z.string().min(1),
+  dir: z.enum(['asc', 'desc', 'defined']),
+})
+
 const dateRangeTokenSchema = z.enum([
   'today',
   'yesterday',
@@ -390,7 +396,7 @@ const flatListDefinitionSchema = z
     fields: z.array(z.string().min(1)).min(1).max(100),
     filters: z.array(filterSchema).max(FILTER_LOGIC_MAX_FILTERS).default([]),
     columnFormats: columnFormatsSchema.optional(),
-    sort: z.array(sortSchema).default([]),
+    sort: z.array(definitionSortSchema).default([]),
     limit: z.number().int().min(1).max(100_000).optional(),
     ...authoringShape,
   })
@@ -476,7 +482,7 @@ const groupedDefinitionSchema = z
     measures: measuresListSchema,
     filters: z.array(filterSchema).default([]),
     columnFormats: columnFormatsSchema.optional(),
-    sort: z.array(sortSchema).default([]),
+    sort: z.array(definitionSortSchema).default([]),
     limit: z.number().int().min(1).max(100_000).optional(),
     granularity: granularitySchema.optional(),
     rollup: z.boolean().optional(),
@@ -648,6 +654,20 @@ export const reportMoveSchema = z.object({
   folderId: uuid(),
 })
 export type ReportMoveInput = z.infer<typeof reportMoveSchema>
+
+/**
+ * Duplicate ("Save as…") a report into a folder the caller can edit. A
+ * `definition` / `parameters` pair replaces the source's (the builder's
+ * unsaved draft) and is validated like a create.
+ */
+export const reportDuplicateBodySchema = z.object({
+  name: nameSchema,
+  folderId: uuid(),
+  definition: reportDefinitionSchema.optional(),
+  parameters: z.array(parameterDefSchema).optional(),
+})
+export const reportDuplicateSchema = reportDuplicateBodySchema.extend({ id: uuid() })
+export type ReportDuplicateInput = z.infer<typeof reportDuplicateSchema>
 
 // ---------- Run ----------
 
@@ -939,6 +959,14 @@ export const dashboardMoveSchema = z.object({
   folderId: uuid(),
 })
 export type DashboardMoveInput = z.infer<typeof dashboardMoveSchema>
+
+/** Duplicate a dashboard (layout, tiles, parameters, filters, auto-refresh) into a folder the caller can edit. */
+export const dashboardDuplicateBodySchema = z.object({
+  name: nameSchema,
+  folderId: uuid(),
+})
+export const dashboardDuplicateSchema = dashboardDuplicateBodySchema.extend({ id: uuid() })
+export type DashboardDuplicateInput = z.infer<typeof dashboardDuplicateSchema>
 
 export const dashboardFilterValuesSchema = z.record(z.string().min(1).max(80), z.unknown())
 
