@@ -89,7 +89,8 @@ test.describe('TC-REPORTS-052: report widgets on the home screen', () => {
     await login(page, 'admin')
     await page.goto('/backend')
     await page.getByRole('button', { name: 'Customize' }).click()
-    const addPanel = page.locator('div').filter({ has: page.getByText('Add a widget', { exact: true }) }).last()
+    // The "Add a widget" label's parent holds the buttons (a text locator in `has` also matches the label div itself).
+    const addPanel = page.getByText('Add a widget', { exact: true }).locator('..')
     await expect(addPanel.getByRole('button', { name: 'Report dashboard', exact: true })).toBeVisible({ timeout: 30_000 })
     await addPanel.getByRole('button', { name: 'Report dashboard', exact: true }).click()
     await addPanel.getByRole('button', { name: 'Report', exact: true }).click()

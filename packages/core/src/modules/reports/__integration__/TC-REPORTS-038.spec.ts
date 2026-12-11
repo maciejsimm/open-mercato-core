@@ -747,6 +747,9 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     const managerPipeline = sum(seed.filter((deal) => deal.owner === 'manager'))
     await openAs(page, rep, `/backend/customers/deals/${dealIds.d3}`)
     const card = embedCard(page, embedTitle)
+    await expect(card).toBeVisible({ timeout: 30_000 })
+    // The card sits in the Analytics section at the bottom of the page and runs when it scrolls into view.
+    await card.scrollIntoViewIfNeeded()
     await expect(card.getByTestId('reports-embed-compact')).toBeVisible({ timeout: 30_000 })
     const link = card.getByRole('link', { name: 'View report' })
     viewReportHref = (await link.getAttribute('href')) ?? ''
