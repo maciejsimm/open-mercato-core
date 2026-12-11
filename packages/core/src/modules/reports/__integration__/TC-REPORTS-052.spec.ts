@@ -108,9 +108,13 @@ test.describe('TC-REPORTS-052: report widgets on the home screen', () => {
     const dashboardCard = page.locator('div.group.rounded-lg').filter({ hasText: "Pick a report dashboard in this widget's settings." })
     await expect(dashboardCard).toBeVisible()
     await dashboardCard.getByRole('button', { name: 'Edit settings' }).click()
-    await expect(dashboardCard.locator('#reports-widget-artifact-type')).toHaveCount(0)
-    await expect(dashboardCard.locator('label[for="reports-widget-artifact"]')).toHaveText('Report dashboard')
-    await dashboardCard.locator('#reports-widget-artifact').click()
+    // In settings mode the empty-state text is gone, so the card is found by its settings form
+    // (only this widget is in settings mode).
+    const settingsCard = page.locator('div.group.rounded-lg').filter({ has: page.locator('label[for="reports-widget-artifact"]') })
+    await expect(settingsCard).toHaveCount(1)
+    await expect(settingsCard.locator('label[for="reports-widget-artifact"]')).toHaveText('Report dashboard')
+    await expect(page.locator('#reports-widget-artifact-type')).toHaveCount(0)
+    await settingsCard.locator('#reports-widget-artifact').click()
     await expect(page.getByRole('option', { name: `TC052 dashboard ${stamp}` })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole('option', { name: `TC052 report ${stamp}` })).toHaveCount(0)
     await page.keyboard.press('Escape')

@@ -1,12 +1,10 @@
-import path from 'node:path'
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
 import JSZip from 'jszip'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
-import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { createQueue } from '@open-mercato/queue'
+import { tickScheduleRunner } from './helpers/schedulerTicks'
 
 /**
  * TC-REPORTS-048: exports and schedules with grouped Details
@@ -21,36 +19,13 @@ import { createQueue } from '@open-mercato/queue'
  *     with details is delivered by the real runner and execute workers.
  *
  * The ephemeral app runs the queue workers but not the scheduler (`AUTO_SPAWN_SCHEDULER=false`), so the
- * test enqueues the runner tick the scheduler would send (`reports-schedule-runner`, `{ tenantId }`) into the
- * app's local queue and drains it. A scheduler running next to the app does no harm: the execute worker
- * claims each occurrence once.
+ * test sends the runner tick the scheduler would send (`helpers/schedulerTicks.ts`).
  */
 
 type FolderItem = { id: string; kind: string; ownedByViewer?: boolean }
 type ScheduleItem = { id: string; exportDetails?: boolean; name: string }
 
 const DELIVERY_TIMEOUT = 60_000
-const REPORTS_SCHEDULE_RUNNER_QUEUE = 'reports-schedule-runner'
-const REPORTS_SCHEDULE_EXECUTE_QUEUE = 'reports-schedule-execute'
-
-function appQueueBaseDir(): string {
-  const configured = process.env.QUEUE_BASE_DIR?.trim()
-  if (configured) return configured
-  const appRoot = process.env.OM_TEST_APP_ROOT?.trim() || path.resolve(process.cwd(), 'apps/mercato')
-  return path.resolve(appRoot, '.mercato/queue')
-}
-
-/** One runner tick, as the scheduler sends it: enqueue due schedules of the tenant, then run them. */
-async function tickScheduleRunner(tenantId: string): Promise<void> {
-  const queue = createQueue<Record<string, unknown>>(REPORTS_SCHEDULE_RUNNER_QUEUE, 'local', { baseDir: appQueueBaseDir() })
-  try {
-    await queue.enqueue({ tenantId })
-  } finally {
-    await queue.close()
-  }
-  await drainIntegrationQueue(REPORTS_SCHEDULE_RUNNER_QUEUE)
-  await drainIntegrationQueue(REPORTS_SCHEDULE_EXECUTE_QUEUE)
-}
 
 test.describe('TC-REPORTS-048: exports and schedules with details', () => {
   test.describe.configure({ timeout: 300_000, retries: 0 })
