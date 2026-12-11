@@ -1,9 +1,12 @@
+import path from 'node:path'
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
 import JSZip from 'jszip'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { deleteEntityByBody } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures'
 import { withClient } from '@open-mercato/core/modules/core/__integration__/helpers/dbFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { createQueue } from '@open-mercato/queue'
 
 /**
  * TC-REPORTS-048: exports and schedules with grouped Details
@@ -15,13 +18,39 @@ import { withClient } from '@open-mercato/core/modules/core/__integration__/help
  *     "Aggregated" stays one row per group.
  *  3. The report page's Export menu offers "Aggregated / With details" for a grouped report with Details.
  *  4. Schedules: `exportDetails` is stored, listed and edited (API and the schedule form), and a due schedule
- *     with details is delivered by the real scheduler tick.
+ *     with details is delivered by the real runner and execute workers.
+ *
+ * The ephemeral app runs the queue workers but not the scheduler (`AUTO_SPAWN_SCHEDULER=false`), so the
+ * test enqueues the runner tick the scheduler would send (`reports-schedule-runner`, `{ tenantId }`) into the
+ * app's local queue and drains it. A scheduler running next to the app does no harm: the execute worker
+ * claims each occurrence once.
  */
 
 type FolderItem = { id: string; kind: string; ownedByViewer?: boolean }
 type ScheduleItem = { id: string; exportDetails?: boolean; name: string }
 
-const TICK_TIMEOUT = 200_000
+const DELIVERY_TIMEOUT = 60_000
+const REPORTS_SCHEDULE_RUNNER_QUEUE = 'reports-schedule-runner'
+const REPORTS_SCHEDULE_EXECUTE_QUEUE = 'reports-schedule-execute'
+
+function appQueueBaseDir(): string {
+  const configured = process.env.QUEUE_BASE_DIR?.trim()
+  if (configured) return configured
+  const appRoot = process.env.OM_TEST_APP_ROOT?.trim() || path.resolve(process.cwd(), 'apps/mercato')
+  return path.resolve(appRoot, '.mercato/queue')
+}
+
+/** One runner tick, as the scheduler sends it: enqueue due schedules of the tenant, then run them. */
+async function tickScheduleRunner(tenantId: string): Promise<void> {
+  const queue = createQueue<Record<string, unknown>>(REPORTS_SCHEDULE_RUNNER_QUEUE, 'local', { baseDir: appQueueBaseDir() })
+  try {
+    await queue.enqueue({ tenantId })
+  } finally {
+    await queue.close()
+  }
+  await drainIntegrationQueue(REPORTS_SCHEDULE_RUNNER_QUEUE)
+  await drainIntegrationQueue(REPORTS_SCHEDULE_EXECUTE_QUEUE)
+}
 
 test.describe('TC-REPORTS-048: exports and schedules with details', () => {
   test.describe.configure({ timeout: 300_000, retries: 0 })
@@ -172,12 +201,13 @@ test.describe('TC-REPORTS-048: exports and schedules with details', () => {
     expect(updated.status(), await updated.text()).toBe(200)
     expect((await read()).exportDetails).toBe(true)
 
-    // Due now: the real scheduler tick runs it with details and records a completed delivery.
+    // Due now: a runner tick runs it with details and records a completed delivery.
     const since = new Date()
-    await withClient((client) => client.query(
-      `update reports_schedules set next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where id = $1`,
+    const due = await withClient((client) => client.query<{ tenant_id: string }>(
+      `update reports_schedules set next_run_at = date_trunc('milliseconds', now() - interval '1 minute') where id = $1 returning tenant_id`,
       [scheduleId],
     ))
+    await tickScheduleRunner(due.rows[0].tenant_id)
     await expect
       .poll(async () => withClient(async (client) => {
         const result = await client.query<{ status: string }>(
@@ -185,7 +215,7 @@ test.describe('TC-REPORTS-048: exports and schedules with details', () => {
           [scheduleId, new Date(since.getTime() - 1_000)],
         )
         return result.rows[0]?.status ?? null
-      }), { timeout: TICK_TIMEOUT, intervals: [3_000] })
+      }), { timeout: DELIVERY_TIMEOUT, intervals: [1_000, 2_000, 3_000] })
       .toBe('completed')
   })
 })

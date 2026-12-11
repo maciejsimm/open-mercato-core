@@ -74,11 +74,17 @@ async function pickOption(page: Page, combobox: Locator, option: string | RegExp
   }).toPass({ timeout: 30_000 })
 }
 
-/** A grouped row `status | n | v`: one row, the count in the 2nd cell and the value in the 3rd. */
-async function expectCells(row: Locator, count: number, value: number) {
+/**
+ * A grouped row `status | n | v`: one row, the count in the 2nd cell and the value in the 3rd. With
+ * "Show details" on, the Details columns sit between the group key and the measures and stay empty on
+ * the group row (`status | title | n | v`): pass `detailColumns` to skip them.
+ */
+async function expectCells(row: Locator, count: number, value: number, detailColumns = 0) {
   await expect(row).toHaveCount(1, { timeout: 30_000 })
-  await expect(row.locator('td').nth(1)).toHaveText(String(count))
-  await expect(row.locator('td').nth(2)).toHaveText(amount(value))
+  const cells = row.locator('td')
+  for (let index = 1; index <= detailColumns; index += 1) await expect(cells.nth(index)).toHaveText('')
+  await expect(cells.nth(1 + detailColumns)).toHaveText(String(count))
+  await expect(cells.nth(2 + detailColumns)).toHaveText(amount(value))
 }
 
 function encodeDrillParam(filters: unknown[]): string {
@@ -600,10 +606,11 @@ test.describe('TC-REPORTS-038: manager dashboard and sales rep record page', () 
     await openAs(page, manager, `/backend/reports/${reportIds.grouped}?drill=${openDrill()}&details=1`)
     await expect(page.getByTestId('reports-run-drill-notice')).toBeVisible({ timeout: 30_000 })
     const result = page.getByTestId('reports-result-row')
-    await expectCells(result, openDeals.length, sum(openDeals))
-    await expect(page.getByTestId('reports-show-records')).toHaveCount(0)
     const details = page.getByTestId('reports-result-detail-row')
     await expect(details).toHaveCount(openDeals.length, { timeout: 30_000 })
+    // `?details=1`: status | title (Details, empty on the group row) | n | v.
+    await expectCells(result, openDeals.length, sum(openDeals), 1)
+    await expect(page.getByTestId('reports-show-records')).toHaveCount(0)
     for (const deal of openDeals) await expect(details.filter({ hasText: `TC038 ${deal.key} open ${stamp}` })).toHaveCount(1)
     // Names, not ids: the Details rows show the deal title only.
     const shown = await page.locator('main table').first().innerText()

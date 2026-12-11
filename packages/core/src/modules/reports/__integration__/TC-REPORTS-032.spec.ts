@@ -330,7 +330,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
     await login(page, 'admin')
     await openBuilder(page, id)
     await page.getByRole('tab', { name: 'Totals' }).click()
-    await page.getByRole('switch', { name: 'Subtotals' }).click()
+    await page.getByRole('switch', { name: 'Subtotals', exact: true }).click()
     await save(page)
     expect((await read(request, id)).definition.showSubtotals).toBe(true)
 
@@ -356,7 +356,7 @@ test.describe('TC-REPORTS-032: report builder editors', () => {
 
     await page.getByRole('tab', { name: 'Configure', exact: true }).click()
     await page.getByRole('tab', { name: 'Totals' }).click()
-    await page.getByRole('switch', { name: 'Subtotals only' }).click()
+    await page.getByRole('switch', { name: 'Subtotals only', exact: true }).click()
     await save(page)
     await runInUi(page)
     await expect(resultRows(page, 'subtotal')).toHaveCount(3)
