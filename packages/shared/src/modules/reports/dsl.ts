@@ -408,6 +408,8 @@ export type ReportColumnDescriptor = {
   aggregation?: Aggregation
   /** Date bucket of a group-key column; values are `YYYY-MM-DD` bucket starts in the report timezone. */
   granularity?: DateGranularity
+  /** Values of an ordered enum group key in their defined order (chart "Stack by" series order). */
+  definedOrder?: string[]
 }
 
 // ---------- Report definition shape (shared between server + UI) ----------
@@ -476,7 +478,7 @@ export type ReportSummaryAuthoring = {
   summaryFormulas?: FormulaDef[]
 }
 
-export type ChartKind = 'bar' | 'line' | 'pie' | 'area' | 'donut' | 'scatter' | 'combo'
+export type ChartKind = 'bar' | 'line' | 'pie' | 'area' | 'donut' | 'scatter' | 'combo' | 'funnel'
 
 export type ChartSpec = {
   type: ChartKind
@@ -484,6 +486,11 @@ export type ChartSpec = {
   xField: string
   /** Measure aliases plotted as Y series. Must be produced by `measures[]` when declared. */
   yFields: string[]
+  /**
+   * Group key whose values break the single Y measure into series (bar / line /
+   * area only, "Stack by"). Must be a `groupBy` key other than `xField`.
+   */
+  seriesField?: string
   stacked?: boolean
   showLegend?: boolean
   /** Reserved for richer styling later (axis labels, palette overrides). */

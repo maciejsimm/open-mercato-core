@@ -238,14 +238,17 @@ export function buildChartSvg(input: {
 }): string {
   const { chart, result, translate } = input
   const ctx = { locale: input.locale, timeZone: input.timeZone, translate, fkLabels: result.meta.fkLabels }
-  const raw = buildChartRenderPlan(chart, result.rows, { groupBy: input.groupBy })
+  const seriesOrder = chart.seriesField ? findColumn(result.meta.columns, chart.seriesField)?.definedOrder : undefined
+  const raw = buildChartRenderPlan(chart, result.rows, { groupBy: input.groupBy, seriesOrder })
   const plan = formatChartRenderPlan(raw, result.rows, chart, {
     formatValue: (value, key, row) => formatReportValue(value, findColumn(result.meta.columns, key), { ...ctx, row }),
     seriesLabel: (key) => columnHeader(key, findColumn(result.meta.columns, key), translate),
+    otherSeriesLabel: translate('reports.chart.otherSeries', 'Other'),
   })
   const firstY = chart.yFields[0]
   const yColumn = firstY ? findColumn(result.meta.columns, firstY) : undefined
   const numberFormat = new Intl.NumberFormat(input.locale, { maximumFractionDigits: 2, notation: 'compact' })
+  const percentFormat = new Intl.NumberFormat(input.locale, { style: 'percent', maximumFractionDigits: 1 })
   return renderChartSvg(plan, {
     width: input.width,
     height: input.height,
@@ -256,6 +259,11 @@ export function buildChartSvg(input: {
       yColumn?.kind === 'money' && yColumn.currency
         ? formatReportValue(value, yColumn, ctx)
         : numberFormat.format(value),
+    formatPercent: (ratio) => (ratio === null ? '—' : percentFormat.format(ratio)),
+    funnelLabels: {
+      ofFirst: translate('reports.chart.funnel.ofFirst', 'of first'),
+      ofPrevious: translate('reports.chart.funnel.ofPrevious', 'of previous'),
+    },
   })
 }
 

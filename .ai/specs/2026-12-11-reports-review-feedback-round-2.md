@@ -408,7 +408,7 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 | Phase | Status | Date | Notes |
 |-------|--------|------|-------|
 | P1 Builder polish | In progress (code + unit tests done; integration specs not yet run) | 2026-12-11 | Items 1–6 implemented with unit tests; TC-REPORTS-041..044 written but unverified: the ephemeral build failed (ENOTEMPTY on `apps/mercato/.mercato/next/dev`, held by a running dev server) |
-| P2a Funnel and stack by | Not Started | — | |
+| P2a Funnel and stack by | Done (unit-verified; integration tests written, pending run) | 2026-12-11 | P2.1–P2.3 implemented with unit tests; TC-REPORTS-045 / 046 written, not run (ephemeral env blocked by the running dev server) |
 | P2b Grouped details | Not Started | — | |
 | P3 Dashboards, embeds, home | Not Started | — | |
 | P4a AI agent | Not Started | — | |
@@ -423,6 +423,14 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - [x] P1.5 Duplicate: commands `reports.report.duplicate` / `reports.dashboard.duplicate` (undo deletes the copy), routes `POST /api/reports/reports/{id}/duplicate` and `POST /api/reports/dashboards/{id}/duplicate`, `components/DuplicateDialog.tsx`, "Save as…" in the builder header (sends the draft), Duplicate row actions on both lists and on the dashboard header.
 - [x] P1.6 Week label `W49 (30.11–06.12)` / `W49 2025 (…)` (`reports.format.week` / `reports.format.weekWithYear`).
 
+### Phase P2a — Detailed Progress
+
+- [x] P2.1 `FunnelChart` (`packages/ui/src/backend/charts/FunnelChart.tsx`, lazy `FunnelChartImpl.tsx` on Recharts `Funnel`), exported from `charts/index.ts` with `computeFunnelSteps`. Unit test `charts/__tests__/FunnelChart.test.tsx` (steps, percentages, legend mode, empty state).
+- [x] P2.2 Funnel in reports: `chartTypeSchema` `funnel` (exactly one `yField`), plan kind `funnel` with `pctOfFirst` / `pctOfPrevious` (`funnelPercentages`, `buildFunnelData` in `lib/chart-spec.ts`), `ReportChart` (and so `CompactReportChart`, dashboard tiles, home widget), PDF SVG (`funnelSvg`: centered bars of decreasing width, step labels with value and percentages), builder chart type "Funnel".
+- [x] P2.3 Stack by: `chart.seriesField` (validator: bar / line / area, a `groupBy` key other than X, one `yField`), long → wide pivot (`buildSeriesPivotData`), `CHART_SERIES_MAX = 12` with a localized "Other" series, series labels via `formatReportValue`, builder "Stack by" select (group keys + other fields, which are added to Group by) and the hint; `reconcileChartDefinition`, `limitChartYFields` and `syncChartYFields` drop an invalid Stack by and keep one Y field.
+- [x] Unit tests: `__tests__/chart-funnel-stack-by.test.ts` (funnel percentages, order, cap, Other, labels, PDF funnel SVG, reconcile, validator), `__tests__/chart-series-order-execute.test.ts` (defined order in the run meta), `__tests__/report-chart-funnel.test.tsx` (localized step labels, `de` locale).
+- [ ] TC-REPORTS-045 (funnel on the report page and as a dashboard tile, PDF export) and TC-REPORTS-046 (orders by week stacked by status, builder select and hint): written, not yet run.
+
 ### As-built notes (deviations)
 
 - **Order field is a column name.** `orderSource.orderField` (and `valueField` / `where` keys) name SQL columns, because the QueryEngine selects columns: pipeline stages use `position`, not the ORM property `order`.
@@ -435,9 +443,17 @@ Integration tests are self-contained: each creates its own reports, dashboards, 
 - **Duplicate reuses the create commands.** The duplicate commands check view on the source (403), then build a create input and run the create command (folder edit check, dataset ACL, tile checks). An invalid source or draft definition answers 400. Dashboards whose tiles reference reports the caller cannot view are refused (403), as on create. `cacheTtlSeconds` is not copied.
 - **The old list "Duplicate"** (client-side POST of "Copy of …") is replaced by the dialog; its default name is now "{name} (copy)".
 
+- **P2a: defined series order travels in the run meta.** The executor sets `meta.columns[].definedOrder` (values of the Stack by field sorted by the run's enum ranks, `definedOrderValues` in `lib/enum-order.ts`) when the field has a defined order (`orderSource` or static options). `ReportColumnDescriptor.definedOrder` is a new optional field in the branch-added shared DSL. Without it, series sort by total descending.
+- **P2a: the cap counts "Other".** A Stack by chart draws at most 12 series in total: past 12 values, the 11 largest by total stay (shown in defined order when there is one) and the rest are summed into "Other". "Other" sums the values whatever the aggregation, as the spec states; for `avg` / `min` / `max` measures it is an approximation.
+- **P2a: pivoted series use synthetic keys** (`__series_<n>`, `__series_other`) in the raw plan; the display plan renames them to the formatted series labels. A missing week / status combination is null, not 0.
+- **P2a: funnel labels are an HTML column beside the Recharts funnel** (equal step heights, so rows line up) rather than Recharts `LabelList` text on the trapezoids: this keeps labels readable on narrow steps and testable. `showLegend` follows the builder checkbox default (on unless unchecked): with the legend on, step names move to a color legend and the step labels show value and percentages; with it off, names sit on the step labels. Below a 200 px plot (record-page compact embeds) the labels collapse to one line (name · value · % of first).
+- **P2a: funnel percentages are ratios** (1 = 100%), formatted with `Intl.NumberFormat(locale, { style: 'percent' })`; the first step shows no "% of previous".
+- **P2a: TC-REPORTS-045 funnels deals by probability** (10 / 50 / 90 → 4 / 2 / 1) so the step order and percentages are deterministic without seeding pipeline stages; TC-REPORTS-046 creates its own two order statuses.
+
 ## Changelog
 
 - 2026-12-11: skeleton with feedback inventory and open questions.
 - 2026-12-11: open questions answered (D-1..D-12); full design, phases and tests written.
 - 2026-12-11: scope-cohesion review applied. P2 and P4 split into P2a / P2b and P4a / P4b with stated dependencies. Measure picker keeps `min` / `max` for dates. `orderSource` gains a foreignKey form (deals store dictionary values), org scoping and a cache tag. "Save as…" sends the draft definition. The detail query matches NULL keys and hydrates through the QueryEngine. The embed host `spotId` stays as the identity key. `preview_report` requires `reports.author`. The seed re-run guard no longer uses the folder name.
 - 2026-12-11: Phase P1 implemented (Implementation Status, P1 progress and as-built notes added).
+- 2026-12-11: Phase P2a implemented (funnel chart, Stack by); unit tests green, TC-REPORTS-045 / 046 written, pending run.

@@ -150,3 +150,24 @@ export function rankLookupsFromRows(
   }
   return out
 }
+
+/**
+ * Distinct values of `key` in `rows`, in defined order (`rank` from the run's
+ * enum order); ties keep their first appearance. Chart "Stack by" series use it.
+ */
+export function definedOrderValues(
+  rows: readonly Record<string, unknown>[],
+  key: string,
+  rank: (value: unknown) => number,
+): string[] {
+  const seen = new Map<string, { rank: number; first: number }>()
+  for (const row of rows) {
+    const value = row[key]
+    if (value === null || value === undefined) continue
+    const text = String(value)
+    if (!seen.has(text)) seen.set(text, { rank: rank(value), first: seen.size })
+  }
+  return [...seen.entries()]
+    .sort(([, a], [, b]) => a.rank - b.rank || a.first - b.first)
+    .map(([text]) => text)
+}

@@ -46,7 +46,7 @@ import { readTierConfig, type CostEstimate } from './tiers'
 import { DatasetNotAggregatableError, ReportTimeoutError } from './sql/errors'
 import { isEncryptedLikeField } from '@open-mercato/shared/lib/query/engine'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
-import { rankLookupsFromRows, resolveEnumOrders } from './enum-order'
+import { definedOrderValues, rankLookupsFromRows, resolveEnumOrders } from './enum-order'
 import {
   groupOrderRankKey,
   readEncryptedFieldSet,
@@ -1121,6 +1121,10 @@ async function executeReportRows(
       }
       if (pivotHasOther && column.key === PIVOT_OTHER_COLUMN) column.labelKey = 'reports.pivot.otherColumn'
     }
+    const seriesField = definition.type === 'chart' ? definition.chart.seriesField : undefined
+    const seriesRank = seriesField ? enumOrder.get(seriesField) : undefined
+    const seriesColumn = seriesField ? columns.find((column) => column.key === seriesField) : undefined
+    if (seriesField && seriesRank && seriesColumn) seriesColumn.definedOrder = definedOrderValues(rows, seriesField, seriesRank)
     const mixedCurrencyColumns = applyCurrencyInfo(columns, aggregate.currencies, definitionGroupKeys(definition), pivotValueAlias)
     applySummaryFormulaCurrency(columns, summaryFormulas)
     const warnings = indexWarnings(definition, input.dataset)

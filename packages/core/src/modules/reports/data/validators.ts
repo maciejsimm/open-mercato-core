@@ -417,6 +417,7 @@ export const chartTypeSchema = z.enum([
   'area',
   'scatter',
   'combo',
+  'funnel',
 ])
 export type ChartTypeInput = z.infer<typeof chartTypeSchema>
 
@@ -425,6 +426,7 @@ export const chartSpecSchema = z
     type: chartTypeSchema,
     xField: z.string().min(1),
     yFields: z.array(z.string().min(1)).min(1).max(20),
+    seriesField: z.string().min(1).optional(),
     stacked: z.boolean().optional(),
     showLegend: z.boolean().optional(),
     xAxisLabel: z.string().trim().max(120).optional(),
@@ -439,12 +441,35 @@ export const chartSpecSchema = z
         message: `${spec.type} charts require exactly one yField`,
       })
     }
-    if (spec.type === 'scatter' && spec.yFields.length !== 1) {
+    if ((spec.type === 'scatter' || spec.type === 'funnel') && spec.yFields.length !== 1) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['yFields'],
-        message: 'scatter charts require exactly one yField',
+        message: `${spec.type} charts require exactly one yField`,
       })
+    }
+    if (spec.seriesField !== undefined) {
+      if (spec.type !== 'bar' && spec.type !== 'line' && spec.type !== 'area') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['seriesField'],
+          message: `chart.seriesField is only supported on bar, line and area charts, not ${spec.type}`,
+        })
+      }
+      if (spec.seriesField === spec.xField) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['seriesField'],
+          message: 'chart.seriesField must differ from chart.xField',
+        })
+      }
+      if (spec.yFields.length !== 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['yFields'],
+          message: 'a chart with seriesField requires exactly one yField',
+        })
+      }
     }
   })
 export type ChartSpecInput = z.infer<typeof chartSpecSchema>
@@ -564,6 +589,14 @@ const chartDefinitionSchema = z
         code: z.ZodIssueCode.custom,
         path: ['chart', 'xField'],
         message: `chart.xField '${xField}' must be one of the groupBy keys when groupBy is set`,
+      })
+    }
+    const seriesField = def.chart.seriesField
+    if (seriesField !== undefined && !(def.groupBy ?? []).includes(seriesField)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['chart', 'seriesField'],
+        message: `chart.seriesField '${seriesField}' must be one of the groupBy keys`,
       })
     }
     if (def.measures && def.measures.length > 0) {

@@ -295,7 +295,8 @@ function parseColumnFormats(raw: unknown): ColumnFormats | undefined {
 
 const CATEGORICAL_KINDS = new Set(['id', 'text', 'enum', 'boolean', 'fk', 'custom_field', 'date', 'datetime'])
 const ALL_AGGREGATIONS: Aggregation[] = ['count', 'count_distinct', 'sum', 'avg', 'min', 'max']
-const CHART_TYPES: ChartType[] = ['bar', 'line', 'pie', 'donut', 'area', 'scatter', 'combo']
+const CHART_TYPES: ChartType[] = ['bar', 'line', 'pie', 'donut', 'area', 'scatter', 'combo', 'funnel']
+const STACK_BY_CHART_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['bar', 'line', 'area'])
 
 function isFieldCategorical(field: DatasetFieldRow): boolean {
   return CATEGORICAL_KINDS.has(field.kind)
@@ -372,6 +373,7 @@ function parseDefinitionSlots(obj: Record<string, unknown>, fallbackType: Report
         type: chartType,
         xField: typeof rawChart.xField === 'string' ? rawChart.xField : '',
         yFields: asArray<string>(rawChart.yFields).filter((f) => typeof f === 'string'),
+        seriesField: typeof rawChart.seriesField === 'string' && rawChart.seriesField.length > 0 ? rawChart.seriesField : undefined,
         stacked: typeof rawChart.stacked === 'boolean' ? rawChart.stacked : undefined,
         showLegend: typeof rawChart.showLegend === 'boolean' ? rawChart.showLegend : undefined,
       },
@@ -3258,12 +3260,39 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
     ? categoricalFields.filter((f) => groupBySet.has(f.key))
     : categoricalFields
   const yFieldsSet = React.useMemo(() => new Set(definition.chart.yFields), [definition.chart.yFields])
-  const singleSeries = SINGLE_SERIES_CHART_KINDS.has(definition.chart.type)
+  const stackByAvailable = STACK_BY_CHART_TYPES.has(definition.chart.type)
+  const seriesField = stackByAvailable ? definition.chart.seriesField : undefined
+  const singleSeries = SINGLE_SERIES_CHART_KINDS.has(definition.chart.type) || Boolean(seriesField)
+  const stackByGroupKeys = definition.groupBy.filter((key) => key !== definition.chart.xField)
+  const stackByOtherFields = categoricalFields.filter((f) => f.key !== definition.chart.xField && !groupBySet.has(f.key))
+  const stackByHintKey = stackByAvailable && !seriesField && definition.groupBy.length >= 2 ? stackByGroupKeys[0] : undefined
+  const fieldLabelOf = (key: string): string => {
+    const field = fieldByKey.get(key)
+    return field ? resultFieldLabel(field, t) : key
+  }
 
   const updateChart = (patch: Partial<ChartSpec>) => onChange({
     ...definition,
     chart: { ...definition.chart, ...patch },
   })
+
+  const updateSeriesField = (value: string) => {
+    if (!value) {
+      const chart = { ...definition.chart }
+      delete chart.seriesField
+      onChange({ ...definition, chart })
+      return
+    }
+    const groupBy = definition.groupBy.length > 0
+      ? [...definition.groupBy]
+      : definition.chart.xField ? [definition.chart.xField] : []
+    if (!groupBy.includes(value)) groupBy.push(value)
+    onChange({
+      ...definition,
+      groupBy,
+      chart: { ...definition.chart, seriesField: value, yFields: definition.chart.yFields.slice(0, 1) },
+    })
+  }
 
   return (
     <div className="space-y-3">
@@ -3304,6 +3333,34 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
                 : null}
             </select>
           </label>
+          {stackByAvailable ? (
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.chart.stackBy', 'Stack by')}</span>
+              <select
+                value={seriesField ?? ''}
+                onChange={(e) => updateSeriesField(e.target.value)}
+                disabled={!canEdit || !definition.chart.xField}
+                className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                data-testid="reports-chart-stack-by"
+              >
+                <option value="">{t('reports.detail.chart.stackByNone', 'None')}</option>
+                {stackByGroupKeys.length > 0 ? (
+                  <optgroup label={t('reports.detail.chart.stackByGroupKeys', 'Group keys')}>
+                    {stackByGroupKeys.map((key) => (
+                      <option key={key} value={key}>{fieldLabelOf(key)} ({key})</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+                {stackByOtherFields.length > 0 ? (
+                  <optgroup label={t('reports.detail.chart.stackByOtherFields', 'Other fields (added to Group by)')}>
+                    {stackByOtherFields.map((f) => (
+                      <option key={f.key} value={f.key}>{resultFieldLabel(f, t)} ({f.key})</option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </select>
+            </label>
+          ) : null}
           {definition.groupBy.length === 0 && definition.chart.xField ? (
             <GroupKeyGranularity
               definition={definition}
@@ -3315,9 +3372,18 @@ function ChartCanvas({ definition, fields, fieldByKey, canEdit, onChange, t }: C
             />
           ) : null}
         </div>
+        {stackByHintKey ? (
+          <p className="pt-2 text-xs text-muted-foreground" data-testid="reports-chart-stack-by-hint">
+            {t('reports.detail.chart.stackByHint', "Pick a 'Stack by' field to break bars down by {field}.", { field: fieldLabelOf(stackByHintKey) })}
+          </p>
+        ) : null}
         <div className="space-y-1 pt-2">
           <span className="text-xs font-medium text-muted-foreground">{t('reports.detail.chart.yFields', 'Y series')}</span>
-          {singleSeries && measureOptions.length > 1 ? (
+          {seriesField && measureOptions.length > 1 ? (
+            <p className="text-xs text-muted-foreground">
+              {t('reports.detail.chart.stackBySingleMeasureHint', 'A stacked-by chart plots one measure split by {field} — pick which measure to show.', { field: fieldLabelOf(seriesField) })}
+            </p>
+          ) : singleSeries && measureOptions.length > 1 ? (
             <p className="text-xs text-muted-foreground">
               {t('reports.detail.chart.singleSeriesHint', 'This chart type plots one series — pick which measure to show.')}
             </p>
