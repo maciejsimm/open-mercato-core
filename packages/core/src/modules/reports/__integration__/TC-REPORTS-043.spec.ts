@@ -89,7 +89,7 @@ test.describe('TC-REPORTS-043: duplicate in the UI', () => {
     await expect(dialog.getByRole('radio').first()).toBeVisible()
     await page.getByTestId('reports-duplicate-name').fill(`${REPORT} draft`)
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter')
-    await page.waitForURL(/\/backend\/reports\/[0-9a-f-]{36}\?view=configure$/)
+    await page.waitForURL((url) => /^\/backend\/reports\/[0-9a-f-]{36}$/.test(url.pathname) && !url.pathname.endsWith(reportId) && url.search === '?view=configure')
     const copyId = new URL(page.url()).pathname.split('/').pop()!
     expect(copyId).not.toBe(reportId)
     const reports = await findReports(request, REPORT)

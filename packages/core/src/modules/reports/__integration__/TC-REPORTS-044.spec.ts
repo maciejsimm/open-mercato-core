@@ -85,7 +85,14 @@ test.describe('TC-REPORTS-044: builder polish', () => {
   })
 
   test('measure picker groups fields and picks a default aggregation per group', async ({ page }) => {
-    const id = await create(page.request, 'measures', { type: 'grouped', fields: [], groupBy: ['status'], measures: [], filters: [SRC()], sort: [] })
+    const id = await create(page.request, 'measures', {
+      type: 'grouped',
+      fields: [],
+      groupBy: ['status'],
+      measures: [{ field: 'id', aggregation: 'count', alias: 'deals' }],
+      filters: [SRC()],
+      sort: [],
+    })
     await openBuilder(page, id)
     const measures = page.locator('[data-zone-id="measures"]')
     const pick = async (group: 'numbers' | 'dates' | 'count_only', key: string) => {
@@ -102,13 +109,13 @@ test.describe('TC-REPORTS-044: builder polish', () => {
     await pick('dates', 'expected_close_at')
     await pick('count_only', 'status')
     const selects = measures.locator('select')
-    await expect(selects).toHaveCount(3)
-    await expect(selects.nth(0)).toHaveValue('sum')
-    await expect(selects.nth(1)).toHaveValue('max')
-    await expect(selects.nth(2)).toHaveValue('count_distinct')
-    await expect(selects.nth(0).locator('option')).toHaveCount(5)
-    await expect(selects.nth(1).locator('option')).toHaveCount(3)
-    await expect(selects.nth(2).locator('option')).toHaveCount(2)
+    await expect(selects).toHaveCount(4)
+    await expect(selects.nth(1)).toHaveValue('sum')
+    await expect(selects.nth(2)).toHaveValue('max')
+    await expect(selects.nth(3)).toHaveValue('count_distinct')
+    await expect(selects.nth(1).locator('option')).toHaveCount(5)
+    await expect(selects.nth(2).locator('option')).toHaveCount(3)
+    await expect(selects.nth(3).locator('option')).toHaveCount(2)
     await save(page)
   })
 
@@ -156,7 +163,7 @@ test.describe('TC-REPORTS-044: builder polish', () => {
           type: 'flat_list',
           fields: ['title', 'weighted'],
           filters: [SRC()],
-          sort: [{ field: 'title', dir: 'asc' }],
+          sort: [{ field: 'value_amount', dir: 'asc' }],
           formulas: [{ alias: 'weighted', kind: 'money', expr: 'value_amount * probability / 100' }],
         },
       },
