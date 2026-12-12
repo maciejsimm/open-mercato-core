@@ -1,6 +1,7 @@
 import type { Dataset, DatasetEnumField, EnumOrderSource } from '@open-mercato/shared/modules/reports/dsl'
 import { SortDir, type QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { AggregateDimensionOrder } from './sql/aggregate'
+import { createDictionarySourceReader, type DictionarySourceReader } from './dictionary-source'
 
 /**
  * Defined order of enum group keys (spec 2026-12-11 #4). Precedence: the
@@ -45,9 +46,11 @@ export function hasDefinedOrder(field: { kind: string; orderSource?: unknown; op
   return Boolean(field.orderSource) || (Array.isArray(field.options) && field.options.length > 0)
 }
 
+type ColumnOrderSource = Exclude<EnumOrderSource, { kind: 'dictionary' }>
+
 async function readOrderedColumn(
   queryEngine: QueryEngine,
-  source: EnumOrderSource,
+  source: ColumnOrderSource,
   scope: EnumOrderScope,
 ): Promise<string[]> {
   const column = source.kind === 'value' ? source.valueField : 'id'
@@ -89,30 +92,40 @@ async function readOrderedColumn(
 /**
  * Defined order of every enum group key in `keys`, keyed by field. An
  * `orderSource` that cannot be read (entity hidden from the runner, lookup
- * failure) falls back to the static options, else to no order.
+ * failure) falls back to the static options, else to no order. A `dictionary`
+ * source reads through `dictionaries` (shared with the run's enum labels when
+ * the caller passes the same reader) and orders by value, like `value`.
  */
 export async function resolveEnumOrders(
   queryEngine: QueryEngine,
   dataset: Dataset,
   keys: readonly string[],
   scope: EnumOrderScope,
+  dictionaries?: DictionarySourceReader,
 ): Promise<Map<string, AggregateDimensionOrder>> {
   const out = new Map<string, AggregateDimensionOrder>()
   const memo = new Map<string, Promise<string[] | null>>()
+  let reader = dictionaries
   for (const key of new Set(keys)) {
     const field = enumFieldOf(dataset, key)
     if (!field) continue
     const source = field.orderSource
     if (source) {
-      const memoKey = JSON.stringify(source)
-      let pending = memo.get(memoKey)
-      if (!pending) {
-        pending = readOrderedColumn(queryEngine, source, scope).catch(() => null)
-        memo.set(memoKey, pending)
+      let list: string[] | null
+      if (source.kind === 'dictionary') {
+        reader ??= createDictionarySourceReader(queryEngine, scope)
+        list = await reader.orderedValues(source.dictionaryKey)
+      } else {
+        const memoKey = JSON.stringify(source)
+        let pending = memo.get(memoKey)
+        if (!pending) {
+          pending = readOrderedColumn(queryEngine, source, scope).catch(() => null)
+          memo.set(memoKey, pending)
+        }
+        list = await pending
       }
-      const list = await pending
       if (list && list.length) {
-        out.set(key, source.kind === 'value' ? { kind: 'value', values: list } : { kind: 'foreignKey', field: source.field, ids: list })
+        out.set(key, source.kind === 'foreignKey' ? { kind: 'foreignKey', field: source.field, ids: list } : { kind: 'value', values: list })
         continue
       }
     }

@@ -48,7 +48,7 @@ describe('formatReportValue', () => {
     expect(formatReportValue(false, { key: 'b', kind: 'boolean' }, { locale: 'de', translate })).toBe('Nein')
     const enumColumn = { key: 's', kind: 'enum' as const, options: [{ value: 'open', labelKey: 'x.open' }] }
     expect(formatReportValue('open', enumColumn, { locale: 'de', translate })).toBe('Offen')
-    expect(formatReportValue('closed', enumColumn, { locale: 'de', translate })).toBe('closed')
+    expect(formatReportValue('closed', enumColumn, { locale: 'de', translate })).toBe('Closed')
     expect(formatReportValue('uuid-1', { key: 'f', kind: 'fk' }, { locale: 'en', fkLabels: { 'uuid-1': 'Acme' } })).toBe('Acme')
     expect(formatReportValue('uuid-2', { key: 'f', kind: 'fk' }, { locale: 'en' })).toBe('uuid-2')
   })

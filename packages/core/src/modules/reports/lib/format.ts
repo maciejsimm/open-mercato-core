@@ -190,6 +190,19 @@ function formatDateTime(
   }
 }
 
+const LOWER_SNAKE_CASE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/
+
+/**
+ * Display text of an enum value with no label from any source (spec
+ * 2026-12-12 D-3): lower snake case reads as a sentence (`in_fulfillment` →
+ * `In fulfillment`); anything else (`USD`, `PL-01`, mixed case) is unchanged.
+ */
+export function humanizeEnumValue(raw: string): string {
+  if (!LOWER_SNAKE_CASE.test(raw)) return raw
+  const spaced = raw.replace(/_/g, ' ')
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1)
+}
+
 function enumLabel(value: unknown, column: ReportColumnDescriptor, ctx: FormatContext): string {
   const raw = String(value)
   // Dictionary labels resolved at run time (`resolveEnumLabels`), carried in `fkLabels`.
@@ -202,7 +215,7 @@ function enumLabel(value: unknown, column: ReportColumnDescriptor, ctx: FormatCo
       }
     }
   }
-  return raw
+  return humanizeEnumValue(raw)
 }
 
 function resolveCurrency(column: ReportColumnDescriptor, row: Record<string, unknown> | undefined): string | null {

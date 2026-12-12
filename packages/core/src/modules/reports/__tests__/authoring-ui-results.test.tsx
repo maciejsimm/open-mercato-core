@@ -166,6 +166,12 @@ describe('details helpers', () => {
     expect(buildRunRequestBody({ mode: 'async', params: { a: 1 }, drill: [] })).toEqual({ mode: 'async', tier: 'run', timeZone: expect.any(String), params: { a: 1 } })
   })
 
+  it('asks for a fresh result only when the Run button sets refresh', () => {
+    expect(buildRunRequestBody({ mode: 'sync', params: {}, refresh: true })).toMatchObject({ refresh: true })
+    expect(buildRunRequestBody({ mode: 'sync', params: {}, refresh: false })).not.toHaveProperty('refresh')
+    expect(buildRunRequestBody({ mode: 'sync', params: {} })).not.toHaveProperty('refresh')
+  })
+
   it('keeps "Show details" in the details URL parameter', () => {
     expect(readDetailsParam('?view=run&details=1')).toBe(true)
     expect(readDetailsParam('?details=0')).toBe(false)

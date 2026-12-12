@@ -11,8 +11,29 @@ jest.mock('../lib/access', () => ({
   })),
 }))
 
+jest.mock('../lib/execute', () => ({
+  ...jest.requireActual('../lib/execute'),
+  executeReport: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => mockTelemetry,
+}))
+
+const mockTelemetry = { reportError: jest.fn() }
+
 import { __setDatasetSource } from '../lib/datasets-registry'
-import { buildExampleReports, OPEN_DEAL_STATUSES, seedReportExamples, type SeedExamplesInput } from '../lib/seed-examples'
+import { executeReport } from '../lib/execute'
+import {
+  buildExampleDashboardLayout,
+  buildExampleReports,
+  computeExampleGaugeTarget,
+  EXAMPLE_GAUGE_FALLBACK_TARGET,
+  OPEN_DEAL_STATUSES,
+  roundUpToTwoSignificantDigits,
+  seedReportExamples,
+  type SeedExamplesInput,
+} from '../lib/seed-examples'
 import { dashboardCreateSchema, folderCreateSchema, reportCreateSchema } from '../data/validators'
 import { assertDefinitionSavable } from '../commands/shared'
 import { Report, ReportDashboard } from '../data/entities'
@@ -33,6 +54,16 @@ function useDatasets(list: readonly Dataset[]) {
 }
 
 const translate = (key: string, fallback: string) => fallback
+const executeReportMock = executeReport as jest.MockedFunction<typeof executeReport>
+
+function bookedRun(value: unknown) {
+  executeReportMock.mockImplementation(async () => ({
+    mode: 'sync',
+    rows: [{ 'Booked (net)': value }],
+    total: 1,
+    meta: { duration_ms: 1, truncated: false, cap: 1, columns: [] },
+  }) as unknown as Awaited<ReturnType<typeof executeReport>>)
+}
 
 type Call = { id: string; input: Record<string, unknown>; ctx: Record<string, unknown> }
 
@@ -70,16 +101,23 @@ function harness(options: { users?: string[]; admins?: string[]; existing?: { re
 }
 
 describe('reports seedExamples', () => {
-  beforeEach(() => useDatasets(allDatasets))
+  beforeEach(() => {
+    useDatasets(allDatasets)
+    executeReportMock.mockReset()
+    mockTelemetry.reportError.mockReset()
+    bookedRun('18734.00')
+  })
   afterAll(() => __setDatasetSource(null))
 
-  it('creates the Examples folder, four reports and the Company Dashboard as the first admin', async () => {
+  it('creates the Examples folder, six reports and the Company Dashboard as the first admin', async () => {
     const { input, calls, queryEngine } = harness()
     const result = await seedReportExamples(input)
 
     expect(result.status).toBe('seeded')
     expect(calls.map((call) => call.id)).toEqual([
       'reports.folder.create',
+      'reports.report.create',
+      'reports.report.create',
       'reports.report.create',
       'reports.report.create',
       'reports.report.create',
@@ -100,24 +138,64 @@ describe('reports seedExamples', () => {
       ['Sales pipeline funnel', 'chart', 'customers.deals'],
       ['Weekly orders by status', 'chart', 'sales.orders'],
       ['Top customers', 'grouped', 'sales.orders'],
+      ['Orders booked, last 30 days', 'summary', 'sales.orders'],
+      ['Sales qualified leads', 'summary', 'customers.deals'],
     ])
     for (const report of reports) {
       await expect(assertDefinitionSavable(report.datasetId, report.definition as ReportDefinition, new Set(['*']))).resolves.toBeUndefined()
     }
 
-    const dashboard = dashboardCreateSchema.parse(calls[5].input)
+    expect(executeReportMock).toHaveBeenCalledTimes(1)
+    const [, run] = executeReportMock.mock.calls[0]
+    expect(run).toMatchObject({ userId: ADMIN, tenantId: TENANT, organizationId: ORG, definition: reports[4].definition })
+    expect(run.dataset.id).toBe('sales.orders')
+    expect(run.aggregateDeps?.em).toBe(input.em)
+
+    const dashboard = dashboardCreateSchema.parse(calls[7].input)
     expect(dashboard.name).toBe('Company Dashboard')
-    const reportIds = result.status === 'seeded' ? Object.values(result.reportIds) : []
-    expect(dashboard.layout.tiles.map((tile) => [tile.kind, tile.reportId, tile.x, tile.y, tile.w, tile.h, tile.mode])).toEqual([
-      ['report', reportIds[0], 0, 0, 6, 4, 'inline'],
-      ['report', reportIds[1], 6, 0, 6, 4, 'inline'],
-      ['report', reportIds[2], 0, 4, 6, 4, 'inline'],
-      ['report', reportIds[3], 6, 4, 6, 4, 'inline'],
+    const ids = result.status === 'seeded' ? result.reportIds : {}
+    expect(dashboard.layout.tiles.map((tile) => [tile.id, tile.kind, tile.reportId, tile.x, tile.y, tile.w, tile.h])).toEqual([
+      ['tile_1', 'metric', ids.salesQualifiedLeads, 0, 0, 6, 3],
+      ['tile_2', 'gauge', ids.ordersBooked, 6, 0, 6, 3],
+      ['tile_3', 'report', ids.openPipeline, 0, 3, 6, 4],
+      ['tile_4', 'report', ids.pipelineFunnel, 6, 3, 6, 4],
+      ['tile_5', 'report', ids.weeklyOrders, 0, 7, 6, 4],
+      ['tile_6', 'report', ids.topCustomers, 6, 7, 6, 4],
     ])
+    expect(dashboard.layout.tiles[0].metric).toEqual({ measure: 'Sales qualified leads', comparison: 'none' })
+    expect(dashboard.layout.tiles[1].gauge).toEqual({
+      measure: 'Booked (net)',
+      min: 0,
+      max: 42000,
+      bands: [
+        { upTo: 14000, tone: 'error' },
+        { upTo: 28000, tone: 'warning' },
+        { upTo: null, tone: 'success' },
+      ],
+    })
+  })
+
+  it('falls back to the fixed gauge target when the run finds nothing', async () => {
+    bookedRun(null)
+    const { input, calls } = harness()
+    await seedReportExamples(input)
+    const dashboard = dashboardCreateSchema.parse(calls.find((call) => call.id === 'reports.dashboard.create')!.input)
+    expect(dashboard.layout.tiles.find((tile) => tile.kind === 'gauge')?.gauge?.max).toBe(EXAMPLE_GAUGE_FALLBACK_TARGET)
+    expect(mockTelemetry.reportError).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the fixed gauge target and reports the error when the run throws', async () => {
+    executeReportMock.mockRejectedValue(new Error('[internal] boom'))
+    const { input, calls } = harness()
+    const result = await seedReportExamples(input)
+    expect(result.status === 'seeded' ? Object.keys(result.reportIds) : []).toHaveLength(6)
+    const dashboard = dashboardCreateSchema.parse(calls.find((call) => call.id === 'reports.dashboard.create')!.input)
+    expect(dashboard.layout.tiles.find((tile) => tile.kind === 'gauge')?.gauge?.max).toBe(EXAMPLE_GAUGE_FALLBACK_TARGET)
+    expect(mockTelemetry.reportError).toHaveBeenCalledWith(expect.any(Error), { module: 'reports', code: 'reports.seed_example_failed' })
   })
 
   it('writes definitions with the planned shape', () => {
-    const [pipeline, funnel, weekly, top] = buildExampleReports(translate).map((example) => example.definition)
+    const [pipeline, funnel, weekly, top, booked, leads] = buildExampleReports(translate).map((example) => example.definition)
     expect(pipeline).toMatchObject({
       type: 'grouped',
       groupBy: ['pipeline_stage'],
@@ -138,6 +216,16 @@ describe('reports seedExamples', () => {
       chart: { type: 'bar', xField: 'placed_at', seriesField: 'status', stacked: true, yFields: ['Orders'] },
     })
     expect(top).toMatchObject({ type: 'grouped', groupBy: ['customer_entity_id'], sort: [{ field: 'Net revenue', dir: 'desc' }], limit: 10 })
+    expect(booked).toEqual({
+      type: 'summary',
+      measures: [{ field: 'grand_total_net_amount', aggregation: 'sum', alias: 'Booked (net)' }],
+      filters: [{ kind: 'relative_date', field: 'placed_at', op: 'within', anchor: 'today', offset: -30, unit: 'day' }],
+    })
+    expect(leads).toEqual({
+      type: 'summary',
+      measures: [{ field: 'id', aggregation: 'count', alias: 'Sales qualified leads' }],
+      filters: [{ kind: 'literal', field: 'pipeline_stage', op: 'eq', value: 'sales_qualified_lead' }],
+    })
   })
 
   it('uses the tenant-locale translations for names and column headers', async () => {
@@ -180,9 +268,10 @@ describe('reports seedExamples', () => {
     useDatasets(customerDatasets as Dataset[])
     const { input, calls } = harness()
     const result = await seedReportExamples(input)
-    expect(result.status === 'seeded' ? Object.keys(result.reportIds) : []).toEqual(['openPipeline', 'pipelineFunnel'])
+    expect(result.status === 'seeded' ? Object.keys(result.reportIds) : []).toEqual(['openPipeline', 'pipelineFunnel', 'salesQualifiedLeads'])
+    expect(executeReportMock).not.toHaveBeenCalled()
     const dashboard = dashboardCreateSchema.parse(calls.find((call) => call.id === 'reports.dashboard.create')!.input)
-    expect(dashboard.layout.tiles.map((tile) => [tile.x, tile.y])).toEqual([[0, 0], [6, 0]])
+    expect(dashboard.layout.tiles.map((tile) => [tile.kind, tile.x, tile.y])).toEqual([['metric', 0, 0], ['report', 0, 3], ['report', 6, 3]])
   })
 
   it('skips when no example dataset is registered', async () => {
@@ -214,8 +303,79 @@ describe('reports seedExamples', () => {
       return original(id, options)
     })
     const result = await seedReportExamples(input)
-    expect(result.status === 'seeded' ? Object.keys(result.reportIds) : []).toEqual(['openPipeline', 'weeklyOrders', 'topCustomers'])
+    expect(result.status === 'seeded' ? Object.keys(result.reportIds) : []).toEqual(['openPipeline', 'weeklyOrders', 'topCustomers', 'ordersBooked', 'salesQualifiedLeads'])
     const dashboard = dashboardCreateSchema.parse(calls.find((call) => call.id === 'reports.dashboard.create')!.input)
-    expect(dashboard.layout.tiles).toHaveLength(3)
+    expect(dashboard.layout.tiles).toHaveLength(5)
+  })
+})
+
+describe('reports seed gauge target', () => {
+  it.each([
+    [41631.11, 42000],
+    [42000, 42000],
+    [99.5, 100],
+    [1, 1],
+    [0.123, 0.13],
+    [1234567, 1300000],
+  ])('rounds %p up to two significant digits as %p', (value, expected) => {
+    expect(roundUpToTwoSignificantDigits(value)).toBe(expected)
+  })
+
+  it('targets the booked value at about 45%', () => {
+    expect(computeExampleGaugeTarget(18734)).toBe(42000)
+    expect(computeExampleGaugeTarget(4500)).toBe(10000)
+  })
+
+  it.each([[0], [-5], [null], [Number.NaN]])('falls back to the fixed target for %p', (value) => {
+    expect(computeExampleGaugeTarget(value)).toBe(EXAMPLE_GAUGE_FALLBACK_TARGET)
+  })
+})
+
+describe('reports example dashboard layout', () => {
+  const reports = [
+    { reportId: 'r1', mode: 'inline' as const },
+    { reportId: 'r2', mode: 'inline' as const },
+    { reportId: 'r3', mode: 'inline' as const },
+  ]
+  const positions = (input: Parameters<typeof buildExampleDashboardLayout>[0]) =>
+    buildExampleDashboardLayout(input).tiles.map((tile) => [tile.id, tile.kind, tile.reportId, tile.x, tile.y])
+
+  it('puts the metric and gauge above the report grid', () => {
+    expect(positions({ metric: { reportId: 'm', measure: 'Leads' }, gauge: { reportId: 'g', measure: 'Booked', target: 9000 }, reports })).toEqual([
+      ['tile_1', 'metric', 'm', 0, 0],
+      ['tile_2', 'gauge', 'g', 6, 0],
+      ['tile_3', 'report', 'r1', 0, 3],
+      ['tile_4', 'report', 'r2', 6, 3],
+      ['tile_5', 'report', 'r3', 0, 7],
+    ])
+  })
+
+  it('keeps the top row with only the gauge', () => {
+    const layout = buildExampleDashboardLayout({ gauge: { reportId: 'g', measure: 'Booked', target: 9000 }, reports: reports.slice(0, 1) })
+    expect(layout.tiles.map((tile) => [tile.id, tile.kind, tile.x, tile.y])).toEqual([
+      ['tile_1', 'gauge', 6, 0],
+      ['tile_2', 'report', 0, 3],
+    ])
+    expect(layout.tiles[0].gauge?.bands).toEqual([
+      { upTo: 3000, tone: 'error' },
+      { upTo: 6000, tone: 'warning' },
+      { upTo: null, tone: 'success' },
+    ])
+  })
+
+  it('keeps the top row with only the metric', () => {
+    expect(positions({ metric: { reportId: 'm', measure: 'Leads' }, reports: reports.slice(0, 2) })).toEqual([
+      ['tile_1', 'metric', 'm', 0, 0],
+      ['tile_2', 'report', 'r1', 0, 3],
+      ['tile_3', 'report', 'r2', 6, 3],
+    ])
+  })
+
+  it('starts the report grid at the top without a metric or gauge', () => {
+    expect(positions({ metric: null, gauge: null, reports })).toEqual([
+      ['tile_1', 'report', 'r1', 0, 0],
+      ['tile_2', 'report', 'r2', 6, 0],
+      ['tile_3', 'report', 'r3', 0, 4],
+    ])
   })
 })

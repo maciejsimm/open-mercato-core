@@ -141,10 +141,12 @@ export type DatasetEnumField = DatasetFieldBase & {
   /** Static enum options, when not backed by a dictionary. */
   options?: Array<string | number | { value: string | number; labelKey?: string }>
   /**
-   * Labels read at run time from an entity (e.g. a tenant dictionary): rows of `entityType`
-   * matching `where` whose `valueField` equals the cell value show their `labelField`.
+   * Labels read at run time in the run's tenant / organization scope.
+   * - No `kind`: rows of `entityType` matching `where` whose `valueField` equals
+   *   the cell value show their `labelField`.
+   * - `dictionary`: entries of the `dictionaries` module's dictionary `dictionaryKey`.
    */
-  labelSource?: { entityType: string; valueField: string; labelField: string; where?: Record<string, string> }
+  labelSource?: EnumLabelSource
   /**
    * Defined order of the enum values, read at run time in the run's tenant /
    * organization scope. Group keys of this field sort in this order unless
@@ -154,17 +156,28 @@ export type DatasetEnumField = DatasetFieldBase & {
 }
 
 /**
+ * Where an enum's display labels come from (see `DatasetEnumField.labelSource`).
+ * `where` keys are column names of `entityType`.
+ */
+export type EnumLabelSource =
+  | { kind?: undefined; entityType: string; valueField: string; labelField: string; where?: Record<string, string> }
+  | { kind: 'dictionary'; dictionaryKey: string }
+
+/**
  * Where an enum's defined order comes from.
  * - `value`: rows of `entityType` (matching `where`) whose `valueField` equals
  *   the enum value carry the position in `orderField` (mirrors `labelSource`).
  * - `foreignKey`: the dataset row has a sibling fk `field` to `entityType`,
  *   ordered by `orderField`. Use it when the enum value itself has no order
  *   row (e.g. deals store a dictionary value next to a pipeline stage id).
+ * - `dictionary`: entries of the `dictionaries` module's dictionary
+ *   `dictionaryKey`, by entry `position`, then `label`.
  * `valueField`, `orderField` and `where` keys are column names of the entity.
  */
 export type EnumOrderSource =
   | { kind: 'value'; entityType: string; valueField: string; orderField: string; where?: Record<string, string> }
   | { kind: 'foreignKey'; field: string; entityType: string; orderField: string }
+  | { kind: 'dictionary'; dictionaryKey: string }
 
 export type DatasetFkField = DatasetFieldBase & {
   kind: 'fk'
@@ -297,6 +310,10 @@ export function defineDataset(spec: Dataset): Dataset {
   for (const field of spec.fields) {
     const orderSource = field.kind === 'enum' ? (field as DatasetEnumField).orderSource : undefined
     if (!orderSource) continue
+    if (orderSource.kind === 'dictionary') {
+      if (!orderSource.dictionaryKey) throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs dictionaryKey`)
+      continue
+    }
     if (!orderSource.entityType || !orderSource.orderField) {
       throw new Error(`defineDataset(${spec.id}): orderSource of '${field.key}' needs entityType and orderField`)
     }

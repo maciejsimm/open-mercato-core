@@ -23,7 +23,7 @@ import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { ParameterDef, ReportDefinition } from '@open-mercato/shared/modules/reports/dsl'
-import { ArrowLeft, Copy, Eye, FileDown, FilterX, Pencil, Plus, RefreshCw, RotateCw, Save, Settings, Settings2, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Copy, Eye, FileDown, FilterX, PanelLeftClose, Pencil, Plus, RefreshCw, RotateCw, Save, Settings, Settings2, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { readParameterDefs } from '../../../../lib/embed-spots'
 import { findColumn, formatReportValue } from '../../../../lib/format'
 import { ReportResultView, readRunMeta } from '../../../../widgets/injection/record-embed-host/ReportResultView'
@@ -31,6 +31,8 @@ import { ParameterValueInput, parameterLabel } from '../../../../widgets/injecti
 import { TooHeavyNotice } from '../../../../widgets/RunTierStatus'
 import { useReportsFeatures } from '../../../../widgets/useReportsFeatures'
 import { DuplicateDialog } from '../../../../components/DuplicateDialog'
+import { CollapsedPanelRail } from '../../../../components/CollapsedPanelRail'
+import { readJsonFromLocalStorage, writeJsonToLocalStorage } from '@open-mercato/shared/lib/browser/safeLocalStorage'
 import {
   dashboardFiltersSchema,
   dashboardLayoutSchema,
@@ -106,6 +108,7 @@ const REPORT_KINDS = new Set<DashboardTileKind>(['report', 'metric', 'gauge'])
 const EMPTY_BINDINGS: TileBindings = {}
 const EMPTY_MAPPING: Record<string, string> = {}
 const DEFAULT_RUN_AS = '__run_as__'
+const EDIT_PANEL_STORAGE_KEY = 'om:reports:dashboard:edit-panel'
 
 function parseLayout(raw: unknown): DashboardLayout {
   const parsed = dashboardLayoutSchema.safeParse(raw ?? { tiles: [] })
@@ -202,6 +205,14 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
   const [bindingsTileId, setBindingsTileId] = React.useState<string | null>(null)
   const [settingsTileId, setSettingsTileId] = React.useState<string | null>(null)
   const [editBreakpoint, setEditBreakpoint] = React.useState<DashboardBreakpoint>('lg')
+  const [editPanelCollapsed, setEditPanelCollapsed] = React.useState(false)
+  React.useEffect(() => {
+    setEditPanelCollapsed(readJsonFromLocalStorage<boolean>(EDIT_PANEL_STORAGE_KEY, false) === true)
+  }, [])
+  const setEditPanelCollapsedPersisted = React.useCallback((next: boolean) => {
+    setEditPanelCollapsed(next)
+    writeJsonToLocalStorage(EDIT_PANEL_STORAGE_KEY, next)
+  }, [])
   const [pageRef, pageWidth] = useElementWidth<HTMLDivElement>()
 
   const applyDetail = React.useCallback((found: DashboardDetail) => {
@@ -955,11 +966,32 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
 
           <DashboardFiltersBar filters={savedFilters.filters} values={filterValues} onChange={updateFilterValue} />
 
-          <div className={editing ? 'grid gap-4 lg:grid-cols-4' : ''}>
-            {editing ? (
-              <aside className="space-y-4 rounded-md border border-border bg-card p-4 lg:col-span-1">
+          <div className={editing ? 'flex flex-col gap-4 lg:flex-row lg:items-start' : ''}>
+            {editing && editPanelCollapsed ? (
+              <CollapsedPanelRail
+                onExpand={() => setEditPanelCollapsedPersisted(false)}
+                label={t('reports.dashboards.detail.panel.expand', 'Show panel')}
+                testId="reports-dashboard-panel-expand"
+                railTestId="reports-dashboard-panel-rail"
+              />
+            ) : null}
+            {editing && !editPanelCollapsed ? (
+              <aside className="w-full shrink-0 space-y-4 rounded-md border border-border bg-card p-4 lg:w-72" data-testid="reports-dashboard-edit-panel">
                 <section className="space-y-2">
-                  <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.addTile', 'Add tile')}</h2>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-overline text-muted-foreground">{t('reports.dashboards.detail.sections.addTile', 'Add tile')}</h2>
+                    <IconButton
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setEditPanelCollapsedPersisted(true)}
+                      aria-label={t('reports.dashboards.detail.panel.collapse', 'Hide panel')}
+                      aria-expanded
+                      data-testid="reports-dashboard-panel-collapse"
+                    >
+                      <PanelLeftClose className="size-3.5" aria-hidden />
+                    </IconButton>
+                  </div>
                   <Select value={newTileKind} onValueChange={(value) => setNewTileKind(value as DashboardTileKind)}>
                     <SelectTrigger className="h-8" aria-label={t('reports.dashboard.tile.kindLabel', 'Tile kind')}><SelectValue /></SelectTrigger>
                     <SelectContent>
@@ -1013,7 +1045,7 @@ export default function DashboardPage({ params }: { params?: { id?: string } }) 
               </aside>
             ) : null}
 
-            <section className={editing ? 'space-y-3 lg:col-span-3' : ''}>
+            <section className={editing ? 'min-w-0 flex-1 space-y-3' : ''} data-testid="reports-dashboard-grid-section">
               {editing ? (
                 <div className="flex flex-wrap items-center gap-3">
                   <SegmentedControl value={editBreakpoint} onValueChange={(value) => setEditBreakpoint(value as DashboardBreakpoint)} aria-label={t('reports.dashboard.layout.breakpoint', 'Layout')}>

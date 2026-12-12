@@ -13,7 +13,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, PanelLeftClose, PanelLeftOpen, RefreshCw, CopyPlus } from 'lucide-react'
+import { ArrowLeft, Play, Save, Trash2, Plus, X, GripVertical, Download, Settings, PanelLeftClose, RefreshCw, CopyPlus } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { ReportChart } from '../../../widgets/ReportChart'
 import { decodeDrill, decodeDrillParams, type DrillFilter } from '../../../lib/drill'
@@ -100,6 +100,7 @@ import {
 } from './components/authoring-helpers'
 import { FilterLogicInput, FilterNumberBadge, RelativeDateEditor } from './components/FilterAuthoring'
 import { ComputedEditButton, ComputedPaletteSection } from './components/ComputedPalette'
+import { CollapsedPanelRail } from '../../../components/CollapsedPanelRail'
 import { DuplicateDialog } from '../../../components/DuplicateDialog'
 import { ComputedFieldEditorsProvider, useComputedFieldEditors, type ComputedKind } from './components/ComputedFieldEditors'
 import { CrossFiltersSection, type DatasetRelationOption, type RelationField } from './components/CrossFiltersSection'
@@ -1085,7 +1086,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
     flash(t('reports.tiers.cancelRequested', 'Cancelling the background run…'), 'info')
   }, [asyncExecutionId, t])
 
-  const executeRun = React.useCallback(async (mode: 'sync' | 'async') => {
+  const executeRun = React.useCallback(async (mode: 'sync' | 'async', options: { refresh?: boolean } = {}) => {
     if (!report) return
     setViewMode('run')
     setRunResult(null)
@@ -1104,7 +1105,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(buildRunRequestBody({ mode, params: buildRunParams(parameters, runParamValues), drill: drillRef.current, details: detailsRef.current })),
+          body: JSON.stringify(buildRunRequestBody({ mode, params: buildRunParams(parameters, runParamValues), drill: drillRef.current, details: detailsRef.current, refresh: options.refresh })),
         },
       )
       if (!call.ok) {
@@ -1191,7 +1192,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       })
       if (!confirmed) return
     }
-    await executeRun('sync')
+    await executeRun('sync', { refresh: true })
   }, [confirm, executeRun, isDirty, report, t])
 
   const handleRunInBackground = React.useCallback(async () => {
@@ -1203,7 +1204,7 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
       })
       if (!confirmed) return
     }
-    await executeRun('async')
+    await executeRun('async', { refresh: true })
   }, [confirm, executeRun, isDirty, report, t])
 
   const handleLoadMore = React.useCallback(async () => {
@@ -1547,7 +1548,12 @@ export default function ReportBuilderPage({ params }: { params?: { id?: string }
               >
               <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
                 {fieldsCollapsed ? (
-                  <CollapsedFieldsRail onExpand={() => setFieldsSidebarCollapsed(false)} t={t} />
+                  <CollapsedPanelRail
+                    onExpand={() => setFieldsSidebarCollapsed(false)}
+                    label={t('reports.detail.fields.expand', 'Show fields')}
+                    testId="reports-fields-expand"
+                    railTestId="reports-fields-rail"
+                  />
                 ) : (
                   <aside className="flex w-full shrink-0 flex-col gap-3 lg:w-60">
                     <div className="rounded-md border border-border bg-card p-3">
@@ -2076,7 +2082,6 @@ function FieldList({ fields, hiddenPaths, canEdit, isDraggingChip, onCollapse, t
         </p>
       ) : null}
       {canEdit ? <RemoveDropStrip active={isDraggingChip} t={t} /> : null}
-      <ComputedPaletteSection query={query} />
       {datasetOnly.length === 0 ? (
         <p className="px-1 text-sm text-muted-foreground">{t('reports.detail.fields.empty', 'No fields available for this dataset.')}</p>
       ) : visibleFields.length === 0 ? (
@@ -2103,6 +2108,7 @@ function FieldList({ fields, hiddenPaths, canEdit, isDraggingChip, onCollapse, t
           {t('reports.detail.fields.hiddenCount', '{count} hidden by ACL').replace('{count}', String(hiddenPaths.length))}
         </p>
       ) : null}
+      <ComputedPaletteSection query={query} />
     </section>
   )
 }
@@ -2169,24 +2175,6 @@ function DraggableFieldRow({ field, canEdit, t }: DraggableFieldRowProps) {
       </div>
       <div className={cn('truncate font-mono text-[10px] leading-tight text-muted-foreground', canEdit ? 'pl-4' : '')}>{field.key}</div>
     </li>
-  )
-}
-
-function CollapsedFieldsRail({ onExpand, t }: { onExpand: () => void; t: ReturnType<typeof useT> }) {
-  return (
-    <div className="flex items-start lg:flex-col" data-testid="reports-fields-rail">
-      <IconButton
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={onExpand}
-        aria-label={t('reports.detail.fields.expand', 'Show fields')}
-        aria-expanded={false}
-        data-testid="reports-fields-expand"
-      >
-        <PanelLeftOpen className="size-4" aria-hidden />
-      </IconButton>
-    </div>
   )
 }
 

@@ -17,6 +17,7 @@ import { bindFiltersToParameters, resolveParameters } from './parameters'
 import { translateFlatList } from './query-translator'
 import { readDeferredJoinColumns } from './deferred-join-columns'
 import { resolveEnumLabels, resolveFkLabels } from './fk-labels'
+import { createDictionarySourceReader, type DictionarySourceReader } from './dictionary-source'
 import { applySummaryFormulaCurrency, rowFormulaCurrency } from './formula-currency'
 import { readFieldValue, type Row } from './aggregator'
 import { loadDataset } from './datasets-registry'
@@ -890,7 +891,13 @@ export async function executeReport(
   queryEngine: QueryEngine,
   input: ExecutionInput,
 ): Promise<ExecutionResult> {
-  const out = await executeReportRows(queryEngine, input)
+  const dictionaries = createDictionarySourceReader(queryEngine, {
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    userId: input.userId,
+    userFeatures: input.userFeatures,
+  })
+  const out = await executeReportRows(queryEngine, input, dictionaries)
   if (input.resolveFkLabels === false) return out
   const labelContext = {
     dataset: input.dataset,
@@ -904,9 +911,9 @@ export async function executeReport(
   const detailContext = out.details?.rows.length ? { ...labelContext, columns: out.details.columns, rows: out.details.rows } : null
   const fkLabels = {
     ...(await resolveFkLabels(queryEngine, labelContext)),
-    ...(await resolveEnumLabels(queryEngine, labelContext)),
+    ...(await resolveEnumLabels(queryEngine, labelContext, dictionaries)),
     ...(detailContext ? await resolveFkLabels(queryEngine, detailContext) : {}),
-    ...(detailContext ? await resolveEnumLabels(queryEngine, detailContext) : {}),
+    ...(detailContext ? await resolveEnumLabels(queryEngine, detailContext, dictionaries) : {}),
   }
   return Object.keys(fkLabels).length ? { ...out, meta: { ...out.meta, fkLabels } } : out
 }
@@ -1004,6 +1011,7 @@ function applyCurrencyInfo(
 async function executeReportRows(
   queryEngine: QueryEngine,
   input: ExecutionInput,
+  dictionaries: DictionarySourceReader,
 ): Promise<ExecutionResult> {
   if (input.definition.type === 'flat_list') {
     const out = await executeFlatList(queryEngine, input)
@@ -1035,7 +1043,7 @@ async function executeReportRows(
           organizationId: input.organizationId,
           userId: input.userId,
           userFeatures: input.userFeatures,
-        }))
+        }, dictionaries))
         : new Map()
       shape.dimensions = shape.dimensions.map((dimension) => {
         const order = dimension.granularity ? undefined : orders.get(dimension.field)

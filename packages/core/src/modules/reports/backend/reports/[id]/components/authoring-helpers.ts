@@ -583,12 +583,14 @@ export function buildRunRequestBody(args: {
   drill?: readonly DrillFilter[]
   details?: boolean
   cursor?: string | null
+  refresh?: boolean
 }): Record<string, unknown> {
   const body: Record<string, unknown> = { mode: args.mode, tier: 'run', timeZone: browserTimeZone() }
   if (args.cursor) body.cursor = args.cursor
   body.params = args.params
   if (args.drill && args.drill.length) body.drill = [...args.drill]
   if (args.details) body.details = true
+  if (args.refresh) body.refresh = true
   return body
 }
 
