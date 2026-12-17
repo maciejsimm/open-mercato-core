@@ -81,6 +81,8 @@ interface ChartTooltipContentProps {
   label?: string
   labelFormatter?: (label: string, payload: unknown[]) => React.ReactNode
   valueFormatter?: (value: number) => string
+  /** Per-entry formatter (by `dataKey`); wins over `valueFormatter` when given. */
+  entryValueFormatter?: (value: number, dataKey: string | undefined) => string
   hideLabel?: boolean
   indicator?: 'line' | 'dot' | 'dashed'
   nameKey?: string
@@ -93,6 +95,7 @@ export function ChartTooltipContent({
   label,
   labelFormatter,
   valueFormatter = (value) => value.toLocaleString(),
+  entryValueFormatter,
   hideLabel = false,
   indicator = 'dot',
   nameKey,
@@ -112,7 +115,10 @@ export function ChartTooltipContent({
       <div className="flex flex-col gap-1">
         {payload.map((item, index) => {
           const rawName = nameKey && item.payload ? String(item.payload[nameKey]) : item.name
-          const name = categoryLabels?.[rawName] ?? rawName
+          // Cartesian series carry their stable key in `dataKey`; their `name` may
+          // already be the display label, which can collide with another series' key.
+          const lookupKey = !nameKey && typeof item.dataKey === 'string' ? item.dataKey : rawName
+          const name = categoryLabels?.[lookupKey] ?? categoryLabels?.[rawName] ?? rawName
           return (
             <div key={index} className="flex items-center justify-between gap-8">
               <div className="flex items-center gap-2">
@@ -137,7 +143,7 @@ export function ChartTooltipContent({
                 <span className="text-sm text-muted-foreground">{name}</span>
               </div>
               <span className="text-sm font-medium tabular-nums">
-                {valueFormatter(item.value)}
+                {entryValueFormatter ? entryValueFormatter(item.value, item.dataKey) : valueFormatter(item.value)}
               </span>
             </div>
           )

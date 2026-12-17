@@ -5,8 +5,12 @@ import {
   buildReportCacheTags,
   buildReportInvalidationTags,
   buildUserFeatureFingerprint,
+  datasetDataTag,
   executeReportCached,
+  peekReportCache,
+  resolveCacheTtlMs,
   invalidateReportCache,
+  resolveReportsCache,
   type ReportsCacheService,
 } from '../lib/result-cache'
 import type { ExecutionInput, ExecutionResult } from '../lib/execute'
@@ -265,19 +269,20 @@ describe('executeReportCached', () => {
     expect(cache.setCalls).toHaveLength(0)
   })
 
-  it('uses different cache keys for different users (feature fingerprint)', async () => {
+  it('uses different cache keys for users with different field visibility', async () => {
     const cache = makeCache()
     const executor = jest.fn().mockResolvedValue(successResult)
-    await executeReportCached(queryEngineStub, makeInput({ userFeatures: new Set(['reports.view']) }), {
+    const aclDataset = { ...dataset, rowScope: 'organization' as const, fieldAcl: { firstName: ['customers.pii.view'] } }
+    await executeReportCached(queryEngineStub, makeInput({ dataset: aclDataset, userFeatures: new Set(['reports.view']) }), {
       cache,
       reportId: 'r1',
-      dataset,
+      dataset: aclDataset,
       executor,
     })
-    await executeReportCached(queryEngineStub, makeInput({ userFeatures: new Set(['*']) }), {
+    await executeReportCached(queryEngineStub, makeInput({ dataset: aclDataset, userFeatures: new Set(['*']) }), {
       cache,
       reportId: 'r1',
-      dataset,
+      dataset: aclDataset,
       executor,
     })
     expect(executor).toHaveBeenCalledTimes(2)
@@ -305,5 +310,201 @@ describe('invalidateReportCache', () => {
     const removed = await invalidateReportCache(cache, [])
     expect(removed).toBe(0)
     expect(cache.invalidations).toEqual([])
+  })
+})
+
+describe('executeReportCached — visibility fingerprint', () => {
+  const orgDataset = { ...dataset, rowScope: 'organization' as const, fieldAcl: { firstName: ['customers.pii.view'] } }
+
+  it('shares one entry between users with the same relevant features on an organization-scoped dataset', async () => {
+    const cache = makeCache()
+    const executor = jest.fn().mockResolvedValue(successResult)
+    const run = (userId: string, features: string[]) =>
+      executeReportCached(queryEngineStub, makeInput({ dataset: orgDataset, userId, userFeatures: new Set(features) }), {
+        cache,
+        reportId: 'r1',
+        dataset: orgDataset,
+        executor,
+      })
+    await run('u1', ['reports.view', 'customers.pii.view'])
+    const second = await run('u2', ['reports.view', 'customers.pii.view', 'sales.view'])
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(second.meta.cached).toBe(true)
+    expect(second.meta.asOf).toEqual(expect.any(String))
+  })
+
+  it('never shares entries between users on a user-scoped dataset', async () => {
+    const cache = makeCache()
+    const executor = jest.fn().mockResolvedValue(successResult)
+    const userDataset = { ...orgDataset, rowScope: 'user' as const }
+    for (const userId of ['u1', 'u2']) {
+      await executeReportCached(queryEngineStub, makeInput({ dataset: userDataset, userId, userFeatures: new Set(['*']) }), {
+        cache,
+        reportId: 'r1',
+        dataset: userDataset,
+        executor,
+      })
+    }
+    expect(executor).toHaveBeenCalledTimes(2)
+  })
+
+  it('tags entries with the tenant-scoped dataset data tag', async () => {
+    const cache = makeCache()
+    await executeReportCached(queryEngineStub, makeInput(), {
+      cache,
+      reportId: 'r1',
+      dataset,
+      executor: jest.fn().mockResolvedValue(successResult),
+    })
+    expect(cache.setCalls[0].tags).toContain(datasetDataTag('tenant-1', 'customers:person'))
+  })
+})
+
+describe('resolveCacheTtlMs', () => {
+  it('defaults to 5 minutes and clamps to 1 min – 24 h', () => {
+    expect(resolveCacheTtlMs(null)).toBe(5 * 60_000)
+    expect(resolveCacheTtlMs(10)).toBe(60_000)
+    expect(resolveCacheTtlMs(600)).toBe(600_000)
+    expect(resolveCacheTtlMs(10 * 24 * 3600)).toBe(24 * 3600 * 1000)
+  })
+})
+
+describe('resolveReportsCache (DELIV-04)', () => {
+  const cache = { get: jest.fn(), set: jest.fn(), deleteByTags: jest.fn() }
+  const containerWith = (tokens: Record<string, unknown>) => ({
+    resolve: <T,>(name: string): T => {
+      if (name in tokens) return tokens[name] as T
+      throw new Error(`Could not resolve '${name}'`)
+    },
+  })
+
+  it('resolves the cache under its registered DI token `cache`', () => {
+    expect(resolveReportsCache(containerWith({ cache }))).toBe(cache)
+  })
+
+  it('falls back to a legacy `cacheService` registration', () => {
+    expect(resolveReportsCache(containerWith({ cacheService: cache }))).toBe(cache)
+  })
+
+  it('returns null when nothing usable is registered', () => {
+    expect(resolveReportsCache(containerWith({}))).toBeNull()
+    expect(resolveReportsCache(containerWith({ cache: { get: jest.fn() } }))).toBeNull()
+  })
+
+  it('no reports code resolves the unregistered `cacheService` token directly', () => {
+    const { readFileSync, readdirSync, statSync } = jest.requireActual<typeof import('node:fs')>('node:fs')
+    const { join } = jest.requireActual<typeof import('node:path')>('node:path')
+    const root = join(__dirname, '..')
+    const offenders: string[] = []
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name)
+        if (name === '__tests__' || name === '__integration__' || name === 'node_modules') continue
+        if (statSync(full).isDirectory()) walk(full)
+        else if (/\.(ts|tsx)$/.test(name) && /resolve(<[^>]*>)?\(\s*'cacheService'/.test(readFileSync(full, 'utf8'))) offenders.push(full)
+      }
+    }
+    walk(root)
+    expect(offenders).toEqual([])
+  })
+})
+
+
+describe('concurrent identical runs share one execution', () => {
+  const opts = (cache: ReportsCacheService, executor: (...args: unknown[]) => Promise<ExecutionResult>) =>
+    ({ cache, reportId: 'r-shared', dataset, executor: executor as never })
+  function deferred() {
+    let resolve!: (value: ExecutionResult) => void
+    let reject!: (err: unknown) => void
+    const promise = new Promise<ExecutionResult>((res, rej) => { resolve = res; reject = rej })
+    return { promise, resolve, reject }
+  }
+
+  test('a second run of the same key waits for the first instead of executing', async () => {
+    const cache = makeCache()
+    const gate = deferred()
+    const executor = jest.fn(() => gate.promise)
+    const first = executeReportCached(queryEngineStub, makeInput(), opts(cache, executor))
+    const second = executeReportCached(queryEngineStub, makeInput(), opts(cache, executor))
+    await Promise.resolve()
+    gate.resolve(successResult)
+    const [a, b] = await Promise.all([first, second])
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(a.rows).toEqual(successResult.rows)
+    expect(b.rows).toEqual(successResult.rows)
+    expect(b.meta.cached).toBe(true)
+  })
+
+  test('a failed shared run makes the waiter run on its own', async () => {
+    const cache = makeCache()
+    const gate = deferred()
+    const executor = jest.fn()
+      .mockImplementationOnce(() => gate.promise)
+      .mockImplementationOnce(async () => successResult)
+    const first = executeReportCached(queryEngineStub, makeInput(), opts(cache, executor))
+    const second = executeReportCached(queryEngineStub, makeInput(), opts(cache, executor))
+    gate.reject(new Error('aborted'))
+    await expect(first).rejects.toThrow('aborted')
+    await expect(second).resolves.toMatchObject({ rows: successResult.rows })
+    expect(executor).toHaveBeenCalledTimes(2)
+  })
+
+  test('peek waits for a run in flight, but not past the caller budget', async () => {
+    const cache = makeCache()
+    const gate = deferred()
+    const running = executeReportCached(queryEngineStub, makeInput(), opts(cache, () => gate.promise))
+    await Promise.resolve()
+    await expect(peekReportCache(makeInput({ timeoutMs: 20 }), { cache, reportId: 'r-shared', dataset })).resolves.toBeNull()
+    const waiting = peekReportCache(makeInput({ timeoutMs: 5_000 }), { cache, reportId: 'r-shared', dataset })
+    gate.resolve(successResult)
+    await expect(waiting).resolves.toMatchObject({ rows: successResult.rows })
+    await running
+  })
+
+  test('different visibility never shares a run', async () => {
+    const cache = makeCache()
+    const gate = deferred()
+    const executor = jest.fn(() => gate.promise)
+    const a = executeReportCached(queryEngineStub, makeInput({ userId: 'u1' }), opts(cache, executor))
+    const b = executeReportCached(queryEngineStub, makeInput({ userId: 'u2' }), opts(cache, executor))
+    gate.resolve(successResult)
+    await Promise.all([a, b])
+    expect(executor).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('refresh', () => {
+  test('skips the cached entry, recomputes and stores the fresh result', async () => {
+    const cache = makeCache()
+    const stale: ExecutionResult = { ...successResult, rows: [{ id: 'a', firstName: 'Old' }] }
+    await executeReportCached(queryEngineStub, makeInput(), { cache, reportId: 'r-refresh', dataset, executor: (async () => stale) as never })
+    const executor = jest.fn(async () => successResult)
+    const fresh = await executeReportCached(queryEngineStub, makeInput(), { cache, reportId: 'r-refresh', dataset, refresh: true, executor: executor as never })
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect(fresh.rows).toEqual(successResult.rows)
+    const next = await executeReportCached(queryEngineStub, makeInput(), { cache, reportId: 'r-refresh', dataset, executor: (async () => stale) as never })
+    expect(next.meta.cached).toBe(true)
+    expect(next.rows).toEqual(successResult.rows)
+  })
+
+  test('peek with refresh ignores the stored entry but shares a run in flight', async () => {
+    const cache = makeCache()
+    await executeReportCached(queryEngineStub, makeInput(), { cache, reportId: 'r-refresh-peek', dataset, executor: (async () => successResult) as never })
+    expect(await peekReportCache(makeInput(), { cache, reportId: 'r-refresh-peek', dataset, refresh: true })).toBeNull()
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const fresh: ExecutionResult = { ...successResult, rows: [{ id: 'b', firstName: 'Fresh' }] }
+    const running = executeReportCached(queryEngineStub, makeInput(), {
+      cache,
+      reportId: 'r-refresh-peek',
+      dataset,
+      refresh: true,
+      executor: (async () => { await gate; return fresh }) as never,
+    })
+    const peeked = peekReportCache(makeInput(), { cache, reportId: 'r-refresh-peek', dataset, refresh: true })
+    release()
+    await running
+    expect((await peeked)?.rows).toEqual(fresh.rows)
   })
 })

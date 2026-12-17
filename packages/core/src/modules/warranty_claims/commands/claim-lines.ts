@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type FindOneOptions } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -560,6 +560,7 @@ async function validateLineRestore(
   const scope = { tenantId: state.claim.tenantId, organizationId: state.claim.organizationId }
   try {
     await validateClaimReferences(ctx, scope, {
+      customerId: state.claim.customerId,
       lineOrderRefs: [{ orderLineId: before.orderLineId, orderId: state.claim.orderId ?? null }],
     })
     if (before.lineStatus === 'rejected') return
@@ -585,12 +586,13 @@ async function requireScopedLine(
   em: EntityManager,
   lineId: string,
   scope: WarrantyClaimScope,
+  options: Pick<FindOneOptions<WarrantyClaimLine>, 'lockMode' | 'refresh'> = {},
 ): Promise<WarrantyClaimLine> {
   const line = await findOneWithDecryption(
     em,
     WarrantyClaimLine,
     { id: lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { populate: ['claim'] },
+    { populate: ['claim'], ...options },
     scope,
   )
   if (!line) throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
@@ -713,6 +715,7 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
         assertParentMutable(claim)
         if (input.orderLineId) {
           await validateClaimReferences(ctx, scope, {
+            customerId: claim.customerId,
             lineOrderRefs: [{ orderLineId: input.orderLineId, orderId: claim.orderId ?? null }],
           })
         }
@@ -787,26 +790,27 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
     const input = parseCommandInput(claimLineUpdateSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = claimOf(line) ?? await requireScopedClaim(em, input.claimId ?? claimIdOf(line), scope)
-    if (input.claimId && input.claimId !== claim.id) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
-    }
-    assertParentMutable(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
-    const effectiveOrderLineId = hasOwn(input, 'orderLineId') ? (input.orderLineId ?? null) : (line.orderLineId ?? null)
-    if (hasOwn(input, 'disposition')) {
-      assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
-      assertDispositionAllowedForGrade(toConditionGrade(line.conditionGrade), input.disposition ?? null)
-    }
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
     const guardsClaimedQty = hasOwn(input, 'qtyClaimed') || hasOwn(input, 'orderLineId')
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        if (input.claimId && input.claimId !== claim.id) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
+        }
         assertParentMutable(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+        const effectiveOrderLineId = hasOwn(input, 'orderLineId') ? (input.orderLineId ?? null) : (line.orderLineId ?? null)
+        if (hasOwn(input, 'disposition')) {
+          assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
+          assertDispositionAllowedForGrade(toConditionGrade(line.conditionGrade), input.disposition ?? null)
+        }
         if (input.lineNo !== undefined) await assertClaimLineNumberAvailable(em, claim, input.lineNo, line.id, true)
-        if (effectiveOrderLineId && (claim.orderId || effectiveOrderLineId !== (line.orderLineId ?? null))) {
+        if (effectiveOrderLineId && (claim.orderId || claim.customerId || effectiveOrderLineId !== (line.orderLineId ?? null))) {
           await validateClaimReferences(ctx, scope, {
+            customerId: claim.customerId,
             lineOrderRefs: [{
               orderLineId: effectiveOrderLineId,
               orderId: claim.orderId ?? null,
@@ -881,16 +885,17 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     const input = parseCommandInput(lineDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = claimOf(line) ?? await requireScopedClaim(em, input.claimId ?? claimIdOf(line), scope)
-    if (input.claimId && input.claimId !== claim.id) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
-    }
-    assertParentMutable(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        if (input.claimId && input.claimId !== claim.id) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
+        }
+        assertParentMutable(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
       },
       () => {
         line.deletedAt = new Date()
@@ -946,10 +951,8 @@ const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: s
     const input = parseCommandInput(claimLineReceiveSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = await requireScopedClaim(em, claimIdOf(line), scope)
-    assertReceivingStatus(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
 
     const grade: ConditionGrade = input.conditionGrade
     const effectiveSettings = await resolveEffectiveWarrantyClaimSettings(em, scope)
@@ -957,7 +960,10 @@ const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: s
 
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        assertReceivingStatus(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
       },
       () => {
         line.conditionGrade = grade
@@ -1050,14 +1056,15 @@ const releaseClaimLineQuarantineCommand: CommandHandler<ClaimLineReleaseQuaranti
     const input = parseCommandInput(claimLineReleaseQuarantineSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = await requireScopedClaim(em, claimIdOf(line), scope)
-    assertReceivingStatus(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
 
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        assertReceivingStatus(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
       },
       () => {
         line.quarantineStatus = 'released'
@@ -1120,14 +1127,15 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
     const input = parseCommandInput(lineSetAssessmentSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = claimOf(line) ?? await requireScopedClaim(em, claimIdOf(line), scope)
-    assertParentMutable(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
 
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        assertParentMutable(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
       },
       () => {
         line.assessmentPayload = input.assessmentPayload
@@ -1139,7 +1147,7 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
             action: 'ai_assessment_recorded',
             lineId: line.id,
           },
-          actorUserId: ctx.auth?.sub ?? null,
+          actorUserId: ctx.auth?.isApiKey ? null : (ctx.auth?.sub ?? null),
         })
       },
     ], { transaction: true, label: 'warranty_claims.claim_line.set_assessment' })

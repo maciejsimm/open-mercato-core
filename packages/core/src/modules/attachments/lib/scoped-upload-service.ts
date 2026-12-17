@@ -1,10 +1,12 @@
+import { resolveAttachmentPartition } from './partitionScope'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
+import { Attachment } from '../data/entities'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
 import type { StorageDriverFactory } from './drivers'
 import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } from './drivers/storageValidation'
@@ -13,7 +15,8 @@ import { ensureAttachmentPartitionProtection } from './access-protection'
 import { ensureDefaultPartitions, resolveDefaultPartitionCode } from './partitions'
 import { extractAttachmentContent } from './textExtraction'
 import { requestOcrProcessing } from './ocrQueue'
-import { OcrService, shouldUseLlmOcr } from './ocrService'
+import { shouldUseLlmOcr } from './ocrService'
+import { isAttachmentOcrAvailable } from './ocrHost'
 import { assertAttachmentScopeInvariant } from './access'
 import {
   mergeAttachmentMetadata,
@@ -29,8 +32,27 @@ import {
 } from './security'
 import { resolveAttachmentMaxBytes } from './upload-limits'
 import type { AttachmentQuotaService } from './quota-service'
+import { resolveUploadSource, storeUploadSource, type ResolvedUploadSource } from './uploadSource'
 
 const logger = createLogger('attachments')
+
+function isStorageObjectAlreadyExistsError(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_already_exists') return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    code?: unknown
+    Code?: unknown
+    name?: unknown
+    details?: { errorCode?: unknown }
+  }
+  return [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].some(
+    (value) =>
+      value === 'EEXIST' ||
+      value === 'PreconditionFailed' ||
+      value === 'BlobAlreadyExists' ||
+      value === 'object_already_exists',
+  )
+}
 
 export type ScopedAttachmentUploadErrorCode =
   | 'dangerous_executable'
@@ -81,7 +103,14 @@ export type ScopedAttachmentUploadInput = {
   recordId: string
   fileName: string
   declaredMimeType?: string | null
-  buffer: Buffer
+  /** File bytes in memory. Pass this or `sourcePath`, not both. */
+  buffer?: Buffer
+  /**
+   * A file on local disk, streamed to the storage driver instead of loaded into
+   * memory (large system-generated files). The caller keeps ownership: the file
+   * is not moved or removed.
+   */
+  sourcePath?: string
   tags?: string[]
   assignments?: AttachmentAssignment[]
   partitionCode?: string | null
@@ -94,6 +123,13 @@ export type ScopedAttachmentUploadInput = {
    * by this tenant and organization, whether or not the flag is set.
    */
   requirePrivatePartition?: boolean
+  requireConfiguredDriver?: boolean
+  /**
+   * Skip text extraction and OCR even when the partition asks for them: a
+   * system-generated file (a report export) is data, not a document to
+   * search, and extracting a large one copies it into the attachment row.
+   */
+  skipTextExtraction?: boolean
   /**
    * Persists a module-owned link row inside the same transaction as the
    * Attachment, so a link failure cannot leave a committed orphan attachment.
@@ -122,24 +158,25 @@ export class ScopedAttachmentUploadService {
     if (hasDangerousExecutableExtension(safeName)) {
       throw new ScopedAttachmentUploadError('dangerous_executable', 400)
     }
-    if (input.buffer.length > (input.maxBytes ?? resolveAttachmentMaxBytes())) {
+    let source: ResolvedUploadSource
+    try {
+      source = await resolveUploadSource({ buffer: input.buffer, sourcePath: input.sourcePath })
+    } catch (error) {
+      logger.error('Scoped attachment source could not be read', { err: error })
+      throw new ScopedAttachmentUploadError('storage_failed', 500)
+    }
+    if (source.size > (input.maxBytes ?? resolveAttachmentMaxBytes())) {
       throw new ScopedAttachmentUploadError('max_upload_size', 413)
     }
-    const mimeType = detectAttachmentMimeType(input.buffer, safeName, input.declaredMimeType ?? '')
-    if (isActiveContentAttachment(input.buffer, safeName, mimeType)) {
+    const mimeType = detectAttachmentMimeType(source.head, safeName, input.declaredMimeType ?? '')
+    if (isActiveContentAttachment(source.head, safeName, mimeType)) {
       throw new ScopedAttachmentUploadError('active_content', 400)
     }
 
     const { em, storageDriverFactory, attachmentQuotaService, attachmentQuotaRecoveryScheduler } = this.deps
     if (getAttachmentStoragePolicy() === 'legacy') await ensureDefaultPartitions(em)
     const partitionCode = input.partitionCode ?? resolveDefaultPartitionCode(input.entityId)
-    const partition = await em.findOne(AttachmentPartition, {
-      code: partitionCode,
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId: input.tenantId, organizationId: input.organizationId },
-      ],
-    })
+    const partition = await resolveAttachmentPartition(em, partitionCode, input)
     assertAttachmentStoragePartitionExists(Boolean(partition))
     if (!partition) throw new ScopedAttachmentUploadError('partition_unavailable', 400)
     if (input.requirePrivatePartition && partition.isPublic) {
@@ -151,6 +188,9 @@ export class ScopedAttachmentUploadService {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     })
+    if (input.requireConfiguredDriver && driver.key !== (partition.storageDriver || 'local')) {
+      throw new ScopedAttachmentUploadError('partition_unavailable', 503)
+    }
     const preparedStoragePath = driver.prepareStoragePath?.({
       partitionCode: partition.code,
       orgId: input.organizationId,
@@ -166,7 +206,7 @@ export class ScopedAttachmentUploadService {
       reservation = await attachmentQuotaService.reserve({
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-        bytes: input.buffer.length,
+        bytes: source.size,
         source: 'attachment',
         storageDriver: driver.key,
         storagePath: preparedStoragePath,
@@ -192,27 +232,30 @@ export class ScopedAttachmentUploadService {
 
     let storedPath = preparedStoragePath
     try {
-      const stored = await driver.store({
+      const stored = await storeUploadSource(driver, {
         partitionCode: partition.code,
         orgId: input.organizationId,
         tenantId: input.tenantId,
         fileName: safeName,
-        buffer: input.buffer,
         storagePath: preparedStoragePath,
-      })
+      }, source)
       storedPath = stored.storagePath
       await attachmentQuotaService.markStored(reservation.id, reservation.leaseToken)
     } catch (error) {
+      if (isStorageObjectAlreadyExistsError(error)) {
+        await attachmentQuotaService.release(reservation.id, reservation.leaseToken).catch(() => undefined)
+        throw new ScopedAttachmentUploadError('quota_target_exists', 409)
+      }
       await this.compensateStorage(driver, partition.code, storedPath, reservation)
       logger.error('Scoped attachment storage failed', { err: error })
       throw new ScopedAttachmentUploadError('storage_failed', 500)
     }
 
     let extractedContent: string | null = null
-    const wantsLlmOcr = partition.requiresOcr && shouldUseLlmOcr(mimeType, safeName)
-    const ocrService = wantsLlmOcr ? new OcrService() : null
-    const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
-    if (partition.requiresOcr && !useLlmOcr) {
+    const shouldExtractText = partition.requiresOcr && !input.skipTextExtraction
+    const wantsLlmOcr = shouldExtractText && shouldUseLlmOcr(mimeType, safeName)
+    const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
+    if (shouldExtractText && !useLlmOcr) {
       try {
         const { filePath, cleanup } = await driver.toLocalPath(partition.code, storedPath)
         try {
@@ -244,9 +287,9 @@ export class ScopedAttachmentUploadService {
           tenantId: input.tenantId,
           fileName: sanitizeAttachmentDisplayName(input.fileName),
           mimeType,
-          fileSize: input.buffer.length,
+          fileSize: source.size,
           partitionCode: partition.code,
-          storageDriver: partition.storageDriver || 'local',
+          storageDriver: driver.key || partition.storageDriver || 'local',
           storagePath: storedPath,
           url: buildAttachmentFileUrl(attachmentId),
           content: extractedContent,
@@ -301,7 +344,16 @@ export class ScopedAttachmentUploadService {
     reservation: { id: string; leaseToken: string },
   ): Promise<void> {
     try {
-      await (driver.deleteStrict?.(partitionCode, storagePath) ?? driver.delete(partitionCode, storagePath))
+      const driverWithPending = driver as {
+        deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void>
+      }
+      if (typeof driverWithPending.deletePendingUpload === 'function') {
+        await driverWithPending.deletePendingUpload(partitionCode, storagePath)
+      } else if (typeof driver.deleteStrict === 'function') {
+        await driver.deleteStrict(partitionCode, storagePath)
+      } else {
+        await driver.delete(partitionCode, storagePath)
+      }
       await this.deps.attachmentQuotaService.release(reservation.id, reservation.leaseToken)
     } catch (error) {
       logger.error('Scoped attachment compensation failed', { err: error })

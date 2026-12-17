@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server'
+import { resolveReportsRequestAccess } from '../../lib/access'
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { deleteByIdAction } from '../../lib/crud-delete'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { Report, ReportFolder, ReportFolderShare } from '../../data/entities'
-import { canViewFolder, resolveArtifactPermission, type FolderAclContext } from '../../lib/folder-acl'
+import { Report } from '../../data/entities'
+import { resolveArtifactPermission } from '../../lib/folder-acl'
+import { listableFolderIds, loadVisibleFolders } from '../../lib/visible-folders'
 import { reportsTag, reportsErrorSchema } from '../openapi'
+import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 
 const listQuerySchema = z
   .object({
@@ -57,18 +58,15 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       mapInput: ({ parsed }) => parsed,
       response: () => ({ ok: true }),
     },
-    delete: {
-      commandId: 'reports.report.delete',
-      response: () => ({ ok: true }),
-    },
+    delete: deleteByIdAction('reports.report.delete'),
   },
 })
 
 export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
-    return NextResponse.json({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }, { status: 401 })
-  }
+  const resolved = await resolveReportsRequestAccess(req)
+  if (!resolved.ok) return resolved.response
+  const { auth, access, container, em } = resolved
+  const organizationId = access.organizationId
 
   const url = new URL(req.url)
   const parsed = listQuerySchema.safeParse({
@@ -84,63 +82,33 @@ export async function GET(req: Request) {
     return NextResponse.json({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }, { status: 400 })
   }
 
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const rbac = container.resolve('rbacService') as RbacService
-
-  const aclData = await rbac.loadAcl(auth.sub, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
-  })
-  const userFeatures = new Set<string>(aclData.isSuperAdmin ? ['*'] : aclData.features)
-
   const where: Record<string, unknown> = {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? undefined,
+    tenantId: access.tenantId,
+    organizationId,
     deletedAt: null,
   }
   if (parsed.data.id) where.id = parsed.data.id
-  if (parsed.data.folderId) where.folderId = parsed.data.folderId
   if (parsed.data.datasetId) where.datasetId = parsed.data.datasetId
   if (parsed.data.type) where.type = parsed.data.type
-  if (parsed.data.q) where.name = { $ilike: `%${parsed.data.q}%` }
+  if (parsed.data.q) where.name = { $ilike: buildIlikeTerm(parsed.data.q) }
 
-  const all = await em.find(Report, where as any, { orderBy: { updatedAt: 'DESC' } })
-
-  const folderIds = Array.from(new Set(all.map((r) => r.folderId)))
-  const folders = folderIds.length
-    ? await em.find(ReportFolder, { id: { $in: folderIds } } as Record<string, unknown>)
-    : []
-  const folderById = new Map(folders.map((f) => [f.id, f]))
-  const shares = folderIds.length
-    ? await em.find(ReportFolderShare, { folderId: { $in: folderIds } } as Record<string, unknown>)
-    : []
-
-  const ctx: FolderAclContext = {
-    userId: auth.sub,
-    roleIds: new Set<string>(Array.isArray(auth.roles) ? auth.roles : []),
-    userFeatures,
-    shares: shares.map((s) => ({
-      id: s.id,
-      folderId: s.folderId,
-      principalType: s.principalType,
-      principalId: s.principalId,
-      permission: s.permission,
-    })),
-  }
+  const visibleFolders = await loadVisibleFolders(em, access)
+  const folderIds = listableFolderIds(visibleFolders, parsed.data.folderId)
+  const pageSize = parsed.data.pageSize
+  const empty = { items: [], total: 0, page: parsed.data.page, pageSize, totalPages: 1 }
+  if (!folderIds.length) return NextResponse.json(empty)
+  where.folderId = { $in: folderIds }
+  const [all, total] = await em.findAndCount(Report, where as Record<string, unknown>, {
+    orderBy: { updatedAt: 'DESC', id: 'DESC' } as never,
+    limit: pageSize,
+    offset: (parsed.data.page - 1) * pageSize,
+  })
+  const ctx = visibleFolders.ctx
 
   const visible = all
     .map((r) => {
-      const folder = folderById.get(r.folderId)
-      if (!folder) return null
-      const folderRec = {
-        id: folder.id,
-        kind: folder.kind,
-        ownerUserId: folder.ownerUserId ?? null,
-        organizationId: folder.organizationId,
-        tenantId: folder.tenantId,
-      }
-      if (!canViewFolder(folderRec, ctx)) return null
+      const folderRec = visibleFolders.folders.get(r.folderId)
+      if (!folderRec) return null
       const perm = resolveArtifactPermission({
         folder: folderRec,
         artifactOwnerUserId: r.ownerUserId,
@@ -155,7 +123,7 @@ export async function GET(req: Request) {
         datasetId: r.datasetId,
         folderId: r.folderId,
         ownerUserId: r.ownerUserId,
-        visibility: folder.kind,
+        visibility: folderRec.kind,
         permission: perm,
         definition: r.definitionJson ?? null,
         parameters: r.parametersJson ?? [],
@@ -167,15 +135,12 @@ export async function GET(req: Request) {
     })
     .filter((x): x is NonNullable<typeof x> => x !== null)
 
-  const total = visible.length
-  const start = (parsed.data.page - 1) * parsed.data.pageSize
-  const items = visible.slice(start, start + parsed.data.pageSize)
   return NextResponse.json({
-    items,
+    items: visible,
     total,
     page: parsed.data.page,
-    pageSize: parsed.data.pageSize,
-    totalPages: Math.max(1, Math.ceil(total / parsed.data.pageSize)),
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
   })
 }
 

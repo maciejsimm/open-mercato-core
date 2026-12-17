@@ -133,7 +133,7 @@ describe('bindFiltersToParameters', () => {
     }
   })
 
-  test('preserves group filters and strips empty branches', () => {
+  test('an unset parameter inside an OR group leaves the group unconstrained (spec 7)', () => {
     const filters: FilterExpr[] = [
       {
         kind: 'group',
@@ -144,12 +144,58 @@ describe('bindFiltersToParameters', () => {
         ],
       },
     ]
+    expect(bindFiltersToParameters(filters, new Map(), NOW)).toEqual([])
+  })
+
+  test('an unset parameter inside an AND group is dropped, the rest stays', () => {
+    const filters: FilterExpr[] = [
+      {
+        kind: 'group',
+        op: 'and',
+        children: [
+          { kind: 'parameter', field: 'a', op: 'eq', parameter: 'missing' },
+          { kind: 'literal', field: 'b', op: 'eq', value: 1 },
+          { kind: 'literal', field: 'c', op: 'eq', value: 2 },
+        ],
+      },
+    ]
     const bound = bindFiltersToParameters(filters, new Map(), NOW)
-    expect(bound).toHaveLength(1)
-    const group = bound[0]
-    expect(group.kind).toBe('group')
-    if (group.kind === 'group') {
-      expect(group.children).toEqual([{ kind: 'literal', field: 'b', op: 'eq', value: 1 }])
-    }
+    expect(bound).toEqual([
+      { kind: 'group', op: 'and', children: [{ kind: 'literal', field: 'b', op: 'eq', value: 1 }, { kind: 'literal', field: 'c', op: 'eq', value: 2 }] },
+    ])
+  })
+
+
+  it('skips literal filters that have no value yet instead of matching null', () => {
+    const filters: FilterExpr[] = [
+      { kind: 'literal', field: 'status', op: 'eq', value: '' },
+      { kind: 'literal', field: 'status', op: 'in', value: [] },
+      { kind: 'literal', field: 'amount', op: 'between', value: { from: 10, to: '' } },
+      { kind: 'literal', field: 'owner', op: 'eq', value: null },
+      { kind: 'literal', field: 'closed_at', op: 'is_null', value: null },
+      { kind: 'literal', field: 'amount', op: 'gte', value: 0 },
+      { kind: 'literal', field: 'won', op: 'eq', value: false },
+    ]
+    expect(bindFiltersToParameters(filters, new Map(), NOW)).toEqual([
+      { kind: 'literal', field: 'closed_at', op: 'is_null', value: null },
+      { kind: 'literal', field: 'amount', op: 'gte', value: 0 },
+      { kind: 'literal', field: 'won', op: 'eq', value: false },
+    ])
+  })
+
+  it('drops an OR group with a blank literal, like a missing parameter', () => {
+    const filters: FilterExpr[] = [
+      { kind: 'group', op: 'or', children: [
+        { kind: 'literal', field: 'a', op: 'eq', value: 'x' },
+        { kind: 'literal', field: 'b', op: 'eq', value: '  ' },
+      ] },
+      { kind: 'group', op: 'and', children: [
+        { kind: 'literal', field: 'c', op: 'eq', value: 'y' },
+        { kind: 'literal', field: 'd', op: 'nin', value: [] },
+      ] },
+    ]
+    expect(bindFiltersToParameters(filters, new Map(), NOW)).toEqual([
+      { kind: 'literal', field: 'c', op: 'eq', value: 'y' },
+    ])
   })
 })

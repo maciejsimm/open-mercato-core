@@ -154,6 +154,23 @@ describe('translateFlatList', () => {
     ])
   })
 
+  test('escapes LIKE wildcards typed by the user', () => {
+    const def: ReportDefinition = {
+      type: 'flat_list',
+      fields: ['id'],
+      filters: [
+        { kind: 'literal', field: 'email', op: 'contains', value: '50%_off' },
+        { kind: 'literal', field: 'email', op: 'starts_with', value: 'a\\b' },
+      ],
+      sort: [],
+    }
+    const opts = translateFlatList(def, dataset, CTX)
+    expect(opts.filters).toEqual([
+      { field: 'email', op: 'ilike', value: '%50\\%\\_off%' },
+      { field: 'email', op: 'ilike', value: 'a\\\\b%' },
+    ])
+  })
+
   test('expands between into a gte+lte pair', () => {
     const def: ReportDefinition = {
       type: 'flat_list',

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { TZDate } from '@date-fns/tz'
 import dynamic from 'next/dynamic'
 import { addDays } from 'date-fns/addDays'
 import { isSameDay } from 'date-fns/isSameDay'
@@ -15,9 +16,12 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { countByCategory } from '../../lib/calendar/categories'
 import { findConflicts } from '../../lib/calendar/conflicts'
 import { getVisibleRange } from '../../lib/calendar/range'
+import { calendarStaffAvailabilityCandidates, findStaffAvailabilityConflicts, formatStaffAvailabilityConflict } from '../../lib/calendar/staffAvailability'
 import { AgendaList } from './AgendaList'
 import { CalendarFooter } from './CalendarFooter'
 import { CalendarHeader } from './CalendarHeader'
@@ -28,6 +32,7 @@ import { ShortcutsDialog } from './ShortcutsDialog'
 import { TimeGrid } from './TimeGrid'
 import { UpcomingCards } from './UpcomingCards'
 import { CalendarSettingsModal } from './CalendarSettingsModal'
+import { useStaffAvailability } from './useStaffAvailability'
 import { useCalendarPreferences } from './useCalendarPreferences'
 import { MAX_WINDOW_ITEMS, useCalendarItems } from './useCalendarItems'
 import type {
@@ -84,9 +89,8 @@ function useCanManageInteractions(): boolean {
   return canManage
 }
 
-function buildTimezoneLabel(): string {
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-  const offsetMinutes = -new Date().getTimezoneOffset()
+function buildTimezoneLabel(timeZone: string): string {
+  const offsetMinutes = -new TZDate(Date.now(), timeZone).getTimezoneOffset()
   const sign = offsetMinutes >= 0 ? '+' : '-'
   const absolute = Math.abs(offsetMinutes)
   const hours = Math.floor(absolute / 60)
@@ -116,14 +120,29 @@ export type CalendarScreenProps = {
 
 export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }: CalendarScreenProps = {}) {
   const t = useT()
-  const [view, setView] = React.useState<CalendarView>('week')
-  const [anchor, setAnchor] = React.useState<Date>(() => new Date())
+  const activeOrganizationId = useCurrentOrganization()?.id ?? null
+  const [view, setCurrentView] = React.useState<CalendarView>('week')
+  const setView = React.useCallback((next: CalendarView) => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('view', next)
+    window.history.replaceState(null, '', url)
+    setCurrentView(next)
+  }, [])
+  const timeZone = useDisplayTimeZone()
+  const [anchorInstant, setAnchor] = React.useState<Date>(() => new Date())
+  const anchor = React.useMemo(() => new TZDate(anchorInstant.getTime(), timeZone), [anchorInstant, timeZone])
   const [agendaHorizonDays, setAgendaHorizonDays] = React.useState(DEFAULT_AGENDA_HORIZON_DAYS)
   const [preset, setPreset] = React.useState<CalendarRangePreset | null>('thisWeek')
 
   React.useEffect(() => {
-    if (window.innerWidth >= PHONE_BREAKPOINT_PX) return
-    setView('day')
+    const selected = new URLSearchParams(window.location.search).get('view')
+    if (selected === 'day' || selected === 'week' || selected === 'month' || selected === 'agenda') {
+      setCurrentView(selected)
+    } else if (window.innerWidth < PHONE_BREAKPOINT_PX) {
+      setCurrentView('day')
+    } else {
+      return
+    }
     setPreset(null)
   }, [])
   const [tab, setTab] = React.useState<CalendarTab>('all')
@@ -139,9 +158,10 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const [hasLoadedOnce, setHasLoadedOnce] = React.useState(false)
   const { preferences, setPreferences, hydrated: preferencesHydrated, userId: currentUserId } = useCalendarPreferences()
 
+  const weekStartsOn = useWeekStartsOn()
   const range = React.useMemo(
-    () => getVisibleRange(view, anchor, agendaHorizonDays),
-    [view, anchor, agendaHorizonDays],
+    () => getVisibleRange(view, anchor, agendaHorizonDays, weekStartsOn),
+    [view, anchor, agendaHorizonDays, weekStartsOn],
   )
   const { items, isLoading, error, truncated, typeLabels, typeColors, typeIcons, refetch } = useCalendarItems(range)
 
@@ -215,7 +235,35 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     () => findConflicts(baseItems, { scope: preferences.conflictScope, currentUserId }),
     [baseItems, preferences.conflictScope, currentUserId],
   )
-  const conflictIds = React.useMemo(() => new Set(conflictMap.keys()), [conflictMap])
+  const staffCandidates = React.useMemo(
+    () => preferences.conflictWarnings ? calendarStaffAvailabilityCandidates(baseItems, preferences.conflictScope, currentUserId) : [],
+    [baseItems, preferences.conflictScope, preferences.conflictWarnings, currentUserId],
+  )
+  const staffRange = React.useMemo(() => (
+    staffCandidates.length ? {
+      from: new Date(Math.min(...staffCandidates.map(({ item }) => item.start.getTime()))),
+      to: new Date(Math.max(...staffCandidates.map(({ item }) => item.end.getTime()))),
+    } : null
+  ), [staffCandidates])
+  const availability = useStaffAvailability({
+    userIds: staffCandidates.flatMap(({ people }) => people.map((person) => person.userId)),
+    range: staffRange,
+    organizationId: activeOrganizationId,
+  })
+  const staffConflicts = React.useMemo(() => {
+    return new Map(staffCandidates.flatMap(({ item, people, organizationId }) => {
+      const conflicts = findStaffAvailabilityConflicts(availability, { from: item.start, to: item.end }, organizationId, people)
+      return conflicts.length ? [[item.id, conflicts] as const] : []
+    }))
+  }, [availability, staffCandidates])
+  const conflictDescriptions = React.useMemo(() => {
+    return new Map([...staffConflicts].map(([itemId, conflicts]) => {
+      const labels = conflicts.map((conflict) => formatStaffAvailabilityConflict(conflict, t))
+      if (conflictMap.has(itemId)) labels.unshift(t('customers.calendar.availability.eventOverlap', 'Overlaps with a calendar event'))
+      return [itemId, labels.join(' · ')]
+    }))
+  }, [conflictMap, staffConflicts, t])
+  const conflictIds = React.useMemo(() => new Set([...conflictMap.keys(), ...staffConflicts.keys()]), [conflictMap, staffConflicts])
 
   const upcomingCards = React.useMemo<UpcomingCard[]>(() => {
     const now = new Date()
@@ -225,18 +273,18 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       .sort((first, second) => first.start.getTime() - second.start.getTime())
       .slice(0, UPCOMING_CARDS_COUNT)
       .map((item) => {
-        const conflictCount = preferences.conflictWarnings ? (conflictMap.get(item.id)?.length ?? 0) : 0
+        const conflictCount = preferences.conflictWarnings ? (conflictMap.get(item.id)?.length ?? 0) + (staffConflicts.get(item.id)?.length ?? 0) : 0
         const kind: UpcomingCard['kind'] =
           item.status === 'canceled'
             ? 'cancelled'
             : conflictCount > 0
               ? 'conflicted'
-              : isSameDay(item.start, now)
+              : isSameDay(new TZDate(item.start.getTime(), timeZone), now)
                 ? 'today'
                 : 'future'
         return { item, kind, conflictCount }
       })
-  }, [baseItems, conflictMap, preferences.conflictWarnings])
+  }, [baseItems, conflictMap, staffConflicts, preferences.conflictWarnings, timeZone])
 
   const typeOptions = React.useMemo(() => {
     const values = new Set<string>(Object.keys(typeLabels))
@@ -265,7 +313,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       .sort((first, second) => first.label.localeCompare(second.label))
   }, [visibleItems])
 
-  const timezoneLabel = React.useMemo(() => buildTimezoneLabel(), [])
+  const timezoneLabel = React.useMemo(() => buildTimezoneLabel(timeZone), [timeZone])
 
   const canManage = useCanManageInteractions()
 
@@ -324,7 +372,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       setView('agenda')
       setAgendaHorizonDays(next === 'next30' ? 30 : DEFAULT_AGENDA_HORIZON_DAYS)
     }
-  }, [])
+  }, [setView])
 
   const handleAnchorChange = React.useCallback((date: Date) => {
     setAnchor(date)
@@ -334,25 +382,25 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   const handleViewChange = React.useCallback((next: CalendarView) => {
     setView(next)
     setPreset(null)
-  }, [])
+  }, [setView])
 
   const handleTimeGridNavigate = React.useCallback((deltaDays: number) => {
-    setAnchor((current) => addDays(current, deltaDays))
+    setAnchor((current) => addDays(new TZDate(current.getTime(), timeZone), deltaDays))
     setPreset(null)
-  }, [])
+  }, [timeZone])
 
   const handleDayOpen = React.useCallback((date: Date) => {
     setView('day')
     setAnchor(date)
     setPreset(null)
-  }, [])
+  }, [setView])
 
   const handleSeeConflict = React.useCallback((item: CalendarItem) => {
     setView('week')
     setAnchor(item.start)
     setPreset(null)
     setHighlightItemId(item.id)
-  }, [])
+  }, [setView])
 
   const handleJoin = React.useCallback((item: CalendarItem) => {
     const url = resolveJoinUrl(item.location)
@@ -476,7 +524,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [editorOpen, focusSearch, openCreateEditor])
+  }, [editorOpen, focusSearch, openCreateEditor, setView])
 
   const showInitialLoading = (isLoading && !hasLoadedOnce) || !preferencesHydrated
 
@@ -496,7 +544,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
     viewArea = <LoadingMessage label={t('customers.calendar.loading', 'Loading calendar…')} />
   } else if (view === 'month') {
     viewArea = (
-      <MonthGrid anchor={anchor} items={viewItems} onItemClick={openEditEditor} onDayOpen={handleDayOpen} />
+      <MonthGrid anchor={anchor} items={viewItems} conflictDescriptions={conflictDescriptions} onItemClick={openEditEditor} onDayOpen={handleDayOpen} />
     )
   } else if (view === 'agenda') {
     viewArea = (
@@ -504,6 +552,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
         anchor={anchor}
         horizonDays={agendaHorizonDays}
         items={viewItems}
+        conflictDescriptions={conflictDescriptions}
         typeLabels={typeLabels}
         onItemClick={openEditEditor}
       />
@@ -515,6 +564,7 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
         anchor={anchor}
         items={viewItems}
         conflictIds={conflictIds}
+        conflictDescriptions={conflictDescriptions}
         showWeekends={preferences.showWeekends}
         showConflicts={preferences.conflictWarnings}
         aiSummaries={preferences.aiSummaries}

@@ -13,7 +13,7 @@ const scopedSchema = z.object({
 const warehouseLocationTypeSchema = z.enum(['zone', 'aisle', 'rack', 'bin', 'slot', 'dock', 'staging'])
 const inventoryStrategySchema = z.enum(['fifo', 'lifo', 'fefo'])
 const inventoryLotStatusSchema = z.enum(['available', 'hold', 'quarantine', 'expired'])
-const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual'])
+const inventoryReservationSourceTypeSchema = z.enum(['order', 'transfer', 'manual', 'checkout'])
 const inventoryReservationStatusSchema = z.enum(['active', 'released', 'fulfilled'])
 const inventoryMovementTypeSchema = z.enum([
   'receipt',
@@ -130,15 +130,15 @@ const inventoryLotBaseSchema = scopedSchema.extend({
   sku: z.string().trim().min(1).max(120),
   lotNumber: z.string().trim().min(1).max(120),
   batchNumber: z.string().trim().max(120).optional(),
-  manufacturedAt: z.coerce.date().optional(),
-  bestBeforeAt: z.coerce.date().optional(),
-  expiresAt: z.coerce.date().optional(),
+  manufacturedAt: z.coerce.date().nullable().optional(),
+  bestBeforeAt: z.coerce.date().nullable().optional(),
+  expiresAt: z.coerce.date().nullable().optional(),
   status: inventoryLotStatusSchema.optional(),
   metadata: metadataSchema,
 })
 
 const enforceLotDateOrdering = (
-  payload: { manufacturedAt?: Date; bestBeforeAt?: Date; expiresAt?: Date },
+  payload: { manufacturedAt?: Date | null; bestBeforeAt?: Date | null; expiresAt?: Date | null },
   ctx: z.RefinementCtx,
 ) => {
   if (payload.manufacturedAt && payload.bestBeforeAt && payload.bestBeforeAt < payload.manufacturedAt) {
@@ -187,7 +187,7 @@ type InventoryLotDateKey = 'manufacturedAt' | 'bestBeforeAt' | 'expiresAt'
 
 const inventoryLotDateKeys: InventoryLotDateKey[] = ['manufacturedAt', 'bestBeforeAt', 'expiresAt']
 
-export function keepClearedInventoryLotDates<T extends Partial<Record<InventoryLotDateKey, Date>>>(
+export function keepClearedInventoryLotDates<T extends Partial<Record<InventoryLotDateKey, Date | null>>>(
   raw: unknown,
   parsed: T,
 ): Omit<T, InventoryLotDateKey> & Partial<Record<InventoryLotDateKey, Date | null>> {
@@ -716,6 +716,7 @@ export const operationalDashboardResponseSchema = z.object({
   monthlyTrends: z.array(
     z.object({
       month: z.string(),
+      monthStart: z.string().optional(),
       receive: z.number(),
       allocate: z.number(),
     }),

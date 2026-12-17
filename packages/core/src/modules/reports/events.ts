@@ -11,6 +11,7 @@ const events = [
   { id: 'reports.dashboard.created', label: 'Dashboard Created', entity: 'dashboard', category: 'crud' },
   { id: 'reports.dashboard.updated', label: 'Dashboard Updated', entity: 'dashboard', category: 'crud' },
   { id: 'reports.dashboard.deleted', label: 'Dashboard Deleted', entity: 'dashboard', category: 'crud' },
+  { id: 'reports.dashboard.run_as_changed', label: 'Dashboard Run-As Changed', entity: 'dashboard', category: 'lifecycle' },
 
   // Folders
   { id: 'reports.folder.created', label: 'Folder Created', entity: 'folder', category: 'crud' },
@@ -23,6 +24,13 @@ const events = [
   { id: 'reports.schedule.updated', label: 'Schedule Updated', entity: 'schedule', category: 'crud' },
   { id: 'reports.schedule.deleted', label: 'Schedule Deleted', entity: 'schedule', category: 'crud' },
   { id: 'reports.schedule.delivered', label: 'Schedule Delivered', entity: 'schedule', category: 'lifecycle' },
+
+  // Snapshots + alerts (spec 8)
+  { id: 'reports.snapshot.created', label: 'Snapshot Created', entity: 'snapshot', category: 'crud' },
+  { id: 'reports.snapshot.updated', label: 'Snapshot Updated', entity: 'snapshot', category: 'crud' },
+  { id: 'reports.snapshot.deleted', label: 'Snapshot Deleted', entity: 'snapshot', category: 'crud' },
+  { id: 'reports.snapshot.captured', label: 'Snapshot Captured', entity: 'snapshot', category: 'lifecycle' },
+  { id: 'reports.alert.triggered', label: 'Report Alert Triggered', entity: 'alert', category: 'lifecycle' },
 
   // Embeds
   { id: 'reports.embed.created', label: 'Embed Created', entity: 'embed', category: 'crud' },

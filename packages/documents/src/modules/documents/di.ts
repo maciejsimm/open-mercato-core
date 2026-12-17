@@ -1,4 +1,5 @@
-import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
@@ -14,6 +15,9 @@ import {
   DocumentVersion,
   DocumentWatcher,
 } from './data/entities'
+import { pdfRendererService } from './lib/pdfRenderer'
+import { createDocumentsPrivacyHandler } from './lib/privacy'
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
 export function register(container: AppContainer) {
   container.register({
@@ -28,6 +32,13 @@ export function register(container: AppContainer) {
     DocumentTemplate: asValue(DocumentTemplate),
     DocumentVersion: asValue(DocumentVersion),
     DocumentWatcher: asValue(DocumentWatcher),
+    pdfRenderer: asValue(pdfRendererService),
+    documentsActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    documentsPrivacyHandler: asScopedService((scope) =>
+      createDocumentsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

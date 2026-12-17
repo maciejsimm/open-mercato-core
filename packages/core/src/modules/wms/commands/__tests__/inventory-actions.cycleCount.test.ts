@@ -70,6 +70,7 @@ function createCtx(em: ReturnType<typeof createEm>) {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },
     },
@@ -120,6 +121,7 @@ describe('wms inventory cycle count command', () => {
           tenantId: TENANT,
           organizationId: ORG,
           warehouse: { id: WAREHOUSE_ID },
+          isActive: true,
         }
       }
       if (entity === InventoryBalance) {
@@ -189,7 +191,7 @@ describe('wms inventory cycle count command', () => {
       findOneWithDecryption.mockImplementation((_em, entity) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
-          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID } }
+          return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
         if (entity === InventoryBalance) return balance
         return null
@@ -284,6 +286,7 @@ describe('wms inventory cycle count command', () => {
       expect(emitWmsEvent).toHaveBeenCalledWith(
         'wms.inventory.reconciled',
         expect.objectContaining({ adjustmentDelta: '-92' }),
+        { tenantId: TENANT, organizationId: ORG },
       )
     })
 
