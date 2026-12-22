@@ -8,7 +8,7 @@ import {
 describe('readPruneConfigFromEnv', () => {
   it('uses defaults when env is empty', () => {
     expect(readPruneConfigFromEnv({})).toEqual({
-      retentionDays: 30,
+      retentionDays: 7,
       asyncTimeoutMs: 15 * 60_000,
     })
   })
@@ -28,7 +28,7 @@ describe('readPruneConfigFromEnv', () => {
         OM_REPORTS_EXECUTION_RETENTION_DAYS: 'abc',
         OM_REPORTS_ASYNC_TIMEOUT_MS: '-10',
       }),
-    ).toEqual({ retentionDays: 30, asyncTimeoutMs: 15 * 60_000 })
+    ).toEqual({ retentionDays: 7, asyncTimeoutMs: 15 * 60_000 })
   })
 
   it('floors fractional days and enforces the 1-day floor', () => {
@@ -37,7 +37,7 @@ describe('readPruneConfigFromEnv', () => {
     ).toEqual({ retentionDays: 7, asyncTimeoutMs: 15 * 60_000 })
     expect(
       readPruneConfigFromEnv({ OM_REPORTS_EXECUTION_RETENTION_DAYS: '0' }),
-    ).toEqual({ retentionDays: 30, asyncTimeoutMs: 15 * 60_000 })
+    ).toEqual({ retentionDays: 7, asyncTimeoutMs: 15 * 60_000 })
   })
 })
 

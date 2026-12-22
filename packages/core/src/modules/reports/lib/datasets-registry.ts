@@ -1,4 +1,14 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { hasAnyReportFeature } from './feature-access'
 import type { Dataset } from '@open-mercato/shared/modules/reports/dsl'
+import type { ReportsAccess } from './access'
+import { isSnapshotDatasetId } from './snapshots'
+
+/**
+ * Request scope for datasets that live in the database rather than in code
+ * (snapshot datasets, spec 8). Without it only registered datasets resolve.
+ */
+export type DatasetScope = { em: EntityManager; access: ReportsAccess }
 
 export type DatasetSource = {
   list(): Dataset[]
@@ -6,11 +16,45 @@ export type DatasetSource = {
   ids(): string[]
 }
 
+export type ReportsDatasetConfigEntry = { moduleId: string; datasets: readonly Dataset[] }
+
 let cachedSource: DatasetSource | null = null
 
 /**
+ * Process-wide registry filled at bootstrap (`bootstrap-registrations.generated.ts`
+ * calls `registerReportsDatasets`). Kept on `globalThis` so the Next bundle and
+ * the plain-Node queue worker share one registry even when this module is
+ * loaded twice.
+ */
+const REGISTRY_KEY = '__openMercatoReportsDatasetRegistry__'
+
+function registeredSource(): DatasetSource | null {
+  return ((globalThis as Record<string, unknown>)[REGISTRY_KEY] as DatasetSource | undefined) ?? null
+}
+
+/** Bootstrap registration of every module's `reports.ts` datasets (generator plugin `reports.datasets`). */
+export function registerReportsDatasets(entries: readonly ReportsDatasetConfigEntry[]): void {
+  const all: Dataset[] = []
+  for (const entry of entries ?? []) {
+    if (Array.isArray(entry?.datasets)) all.push(...entry.datasets)
+  }
+  const byId = new Map(all.map((dataset) => [dataset.id, dataset]))
+  const source: DatasetSource = {
+    list: () => all,
+    get: (id) => byId.get(id),
+    ids: () => Array.from(byId.keys()),
+  }
+  ;(globalThis as Record<string, unknown>)[REGISTRY_KEY] = source
+}
+
+/** Test seam: drop the bootstrap registration. */
+export function __resetRegisteredDatasets(): void {
+  delete (globalThis as Record<string, unknown>)[REGISTRY_KEY]
+}
+
+/**
  * Override the source (used by tests). Pass `null` to fall back to the
- * generated registry.
+ * registered (or generated) registry.
  */
 export function __setDatasetSource(source: DatasetSource | null): void {
   cachedSource = source
@@ -18,6 +62,10 @@ export function __setDatasetSource(source: DatasetSource | null): void {
 
 async function resolveSource(): Promise<DatasetSource> {
   if (cachedSource) return cachedSource
+  const registered = registeredSource()
+  if (registered) return registered
+  // Fallback for hosts that did not run the bootstrap registrations. The `@/`
+  // alias resolves only inside the Next bundle, never in plain Node workers.
   const mod = (await import('@/.mercato/generated/reports-datasets.generated')) as {
     allReportsDatasets: Dataset[]
     getReportsDataset: (id: string) => Dataset | undefined
@@ -30,14 +78,23 @@ async function resolveSource(): Promise<DatasetSource> {
   }
 }
 
+/** Every registered dataset, unfiltered (system paths: cache invalidation, validation). */
+export async function listAllDatasets(): Promise<Dataset[]> {
+  const src = await resolveSource()
+  return src.list()
+}
+
 /**
  * Load every dataset visible to a user with `userFeatures`.
  * Filters by `dataset.requiredFeatures` (any-of). Datasets with no
  * required features are visible to everyone.
  */
-export async function listVisibleDatasets(userFeatures: ReadonlySet<string>): Promise<Dataset[]> {
+export async function listVisibleDatasets(userFeatures: ReadonlySet<string>, scope?: DatasetScope): Promise<Dataset[]> {
   const src = await resolveSource()
-  return src.list().filter((d) => isDatasetVisible(d, userFeatures))
+  const registered = src.list().filter((d) => isDatasetVisible(d, userFeatures))
+  if (!scope) return registered
+  const { listSnapshotDatasets } = await import('./snapshot-datasets')
+  return [...registered, ...(await listSnapshotDatasets(userFeatures, scope))]
 }
 
 /**
@@ -47,7 +104,13 @@ export async function listVisibleDatasets(userFeatures: ReadonlySet<string>): Pr
 export async function loadDataset(
   id: string,
   userFeatures: ReadonlySet<string>,
+  scope?: DatasetScope,
 ): Promise<Dataset | undefined> {
+  if (isSnapshotDatasetId(id)) {
+    if (!scope) return undefined
+    const { resolveSnapshotDataset } = await import('./snapshot-datasets')
+    return resolveSnapshotDataset(id, userFeatures, scope)
+  }
   const src = await resolveSource()
   const ds = src.get(id)
   if (!ds) return undefined
@@ -57,14 +120,5 @@ export async function loadDataset(
 export function isDatasetVisible(dataset: Dataset, userFeatures: ReadonlySet<string>): boolean {
   const required = dataset.requiredFeatures
   if (!required?.length) return true
-  return required.some((feat) => userFeatures.has(feat) || hasWildcard(feat, userFeatures))
-}
-
-function hasWildcard(required: string, userFeatures: ReadonlySet<string>): boolean {
-  if (userFeatures.has(required)) return true
-  const parts = required.split('.')
-  for (let i = parts.length - 1; i > 0; i--) {
-    if (userFeatures.has(parts.slice(0, i).join('.') + '.*')) return true
-  }
-  return userFeatures.has('*')
+  return hasAnyReportFeature(userFeatures, required)
 }
